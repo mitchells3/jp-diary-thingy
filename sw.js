@@ -1,5 +1,5 @@
 // sw.js — versioned cache-first app shell. Gemini requests are never cached.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = `hanashi-nikki-${VERSION}`;
 const SHELL = [
   './',
@@ -11,6 +11,7 @@ const SHELL = [
   './icons/icon-maskable-512.png',
   './icons/apple-touch-icon.png',
   './js/app.js',
+  './js/targets.js',
   './js/db.js',
   './js/util.js',
   './js/srs.js',

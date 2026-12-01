@@ -3,6 +3,7 @@ import { html, raw, formatDateJa, formatDuration, localDateStr } from '../util.j
 import { getPromptForDate, promptIndexForDate, randomPromptIndex, PROMPTS } from '../prompts.js';
 import { icons } from './icons.js';
 import { entryItem } from './common.js';
+import { MASTER_AFTER as T_MASTER } from '../targets.js';
 
 const RING_R = 70;
 const RING_C = 2 * Math.PI * RING_R;
@@ -50,6 +51,8 @@ export async function render(root, app) {
       <p class="prompt-ja" lang="ja" data-pja></p>
       <p class="prompt-en" data-pen></p>
     </section>
+
+    <section class="card target-card" data-target hidden aria-labelledby="target-label"></section>
 
     <section class="recorder" aria-label="Recorder">
       <div class="rec-wrap">
@@ -110,7 +113,52 @@ export async function render(root, app) {
       ? list.map((e) => String(entryItem(e, minSec))).join('')
       : `<li class="muted empty-line">No entries yet today. お題について話してみましょう。</li>`;
   }
-  paintPrompt(); paintStreak(); paintList();
+  let target = null;
+  const KIND_LABEL = { grammar: 'Grammar', word: 'Word', expression: 'Expression', correction: 'Say it right' };
+  async function paintTarget() {
+    const el = $('[data-target]');
+    target = await app.todayTarget();
+    if (!target) {
+      const show = app.settings.targetsEnabled !== false;
+      el.hidden = !show;
+      el.innerHTML = show ? String(html`<p class="muted small"><b>今日の目標 · Use this today</b><br>After your first analyzed entry, a grammar point or word from your feedback will appear here for you to practise.</p>`) : '';
+      return;
+    }
+    const done = target.correctDates?.length || 0;
+    const dots = Array.from({ length: T_MASTER }, (_, i) => `<i class="tdot${i < done ? ' on' : ''}"></i>`).join('');
+    el.hidden = false;
+    el.innerHTML = String(html`
+      <div class="prompt-head">
+        <span id="target-label" class="label">今日の目標 · Use this today <span class="tkind">${KIND_LABEL[target.kind] || ''}</span></span>
+        <span class="target-actions">
+          <button class="icon-btn" data-tswap aria-label="Show a different target" title="Another target">${raw(icons.shuffle)}</button>
+        </span>
+      </div>
+      <p class="target-ja" lang="ja">${target.ja}</p>
+      ${target.meaning ? html`<p class="target-meaning">${target.meaning}</p>` : ''}
+      ${target.example ? html`<details class="target-ex"><summary>Example</summary><p lang="ja">${target.example}</p>${target.exampleEn ? html`<p class="muted small">${target.exampleEn}</p>` : ''}</details>` : ''}
+      ${target.why ? html`<p class="target-why small muted">${target.why}</p>` : ''}
+      <div class="target-foot">
+        <span class="tdots" aria-label="${done} of ${T_MASTER} correct uses">${raw(dots)}<span class="small muted">${done}/${T_MASTER} days used correctly</span></span>
+        <button class="btn btn-ghost btn-small" data-tknow>I know this</button>
+      </div>`);
+  }
+  paintPrompt(); paintStreak(); paintList(); paintTarget();
+  offs.push(app.on('targets', () => { if (!ctrl) paintTarget(); }));
+
+  $('[data-target]').addEventListener('click', async (ev) => {
+    if (ctrl || !target) return;
+    if (ev.target.closest('[data-tswap]')) {
+      const next = await app.swapTodayTarget();
+      if (next?.id === target.id) app.toast('This is your only active target right now.');
+      paintTarget();
+    } else if (ev.target.closest('[data-tknow]')) {
+      const ok = await app.confirm({ title: `Retire 「${target.ja}」?`, body: 'It won’t be suggested as a daily target again.', ok: 'Retire' });
+      if (!ok) return;
+      await app.setTargetStatus(target.id, 'retired');
+      paintTarget();
+    }
+  });
 
   $('[data-shuffle]').addEventListener('click', async () => {
     if (ctrl) return;
@@ -238,7 +286,7 @@ export async function render(root, app) {
       if (step === 'ai' && state === 'skip') outcome.needsKey = !app.settings.apiKey;
     };
     try {
-      entryId = await app.saveRecording(result, prompt, onStep);
+      entryId = await app.saveRecording(result, prompt, onStep, target);
     } catch (e) {
       console.error(e);
       showRecError(e?.code === 'quota' ? e.message : `Could not save the entry: ${e?.message || e}`);

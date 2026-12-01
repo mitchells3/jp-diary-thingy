@@ -2,6 +2,7 @@
 import * as db from './db.js';
 import { localDateStr, computeStreaks, collectRecentMistakes, nextPaint, escapeHtml, sleep } from './util.js';
 import { cardsFromAnalysis } from './srs.js';
+import * as T from './targets.js';
 import { checkReminder } from './reminders.js';
 import { icons } from './views/icons.js';
 import * as todayView from './views/today.js';
@@ -59,6 +60,37 @@ export const app = {
     app.emit('entries'); app.emit('cards');
   },
   getEntry(id) { return app.entries.find((e) => e.id === id) || null; },
+
+  // ---------- practice targets ("use this today") ----------
+  targets() { return Array.isArray(app.settings.targets) ? app.settings.targets : []; },
+  async saveTargets(list) { await app.setSetting('targets', list); app.emit('targets'); },
+  /** Today's target (stable for the day). Seeds from past corrections the first time, if needed. */
+  async todayTarget() {
+    if (app.settings.targetsEnabled === false) return null;
+    let list = app.targets();
+    if (!list.length) {
+      const corrections = app.entries.slice().sort((a, b) => b.createdAt - a.createdAt)
+        .flatMap((e) => (e.analysis?.corrections || []).map((c) => ({ ...c, entryId: e.id })));
+      const seeded = T.seedFromCorrections(list, corrections);
+      if (seeded.length) { list = seeded; await app.saveTargets(list); }
+    }
+    const today = localDateStr();
+    const t = T.pickTarget(list, today, app.settings.todayTarget);
+    if (t && (app.settings.todayTarget?.date !== today || app.settings.todayTarget?.id !== t.id)) {
+      await app.setSetting('todayTarget', { date: today, id: t.id });
+    }
+    return t;
+  },
+  async swapTodayTarget() {
+    const cur = app.settings.todayTarget?.id;
+    const next = T.nextTarget(app.targets(), cur);
+    if (next) await app.setSetting('todayTarget', { date: localDateStr(), id: next.id });
+    return next;
+  },
+  async setTargetStatus(id, status) {
+    await app.saveTargets(T.setStatus(app.targets(), id, status));
+    if (app.settings.todayTarget?.id === id && status !== 'active') await app.setSetting('todayTarget', null);
+  },
   async patchEntry(id, patch) {
     const next = await db.updateEntry(id, patch);
     if (next) {
@@ -92,13 +124,14 @@ export const app = {
  * Save a finished recording immediately (status 'saved'), then measure + analyze.
  * onStep(step, state, info) where step ∈ save|decode|measure|ai and state ∈ active|done|skip|error.
  */
-async function saveRecording({ blob, mimeType, durationSec }, prompt, onStep = () => {}) {
+async function saveRecording({ blob, mimeType, durationSec }, prompt, onStep = () => {}, target = null) {
   const createdAt = Date.now();
   const date = localDateStr(new Date(createdAt));
   const id = `${date}-${createdAt}`;
   const entry = {
     id, date, createdAt, durationSec: Math.round((Number(durationSec) || 0) * 10) / 10,
     prompt: prompt ? { ja: prompt.ja, en: prompt.en } : null, audioId: id,
+    target: target ? { id: target.id, ja: target.ja, meaning: target.meaning || '' } : null,
     metrics: null, analysis: null, status: 'saved', error: null,
   };
   onStep('save', 'active');
@@ -218,6 +251,8 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
         prompt: entry.prompt || { ja: '', en: '' },
         level: level || 'N3',
         recentMistakes: collectRecentMistakes(others, 15),
+        target: entry.target || null,
+        activeTargets: app.targets().filter((t) => t.status === 'active').map((t) => t.ja),
         signal,
         onProgress: (info) => {
           const prev = app.progress.get(id);
@@ -226,6 +261,13 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
           onStep('ai', 'active', info.attempt > 1 ? `First model busy, trying ${info.model}…` : '');
         },
       });
+      // Update practice targets first, so an entry marked 'done' always has its targets saved.
+      try {
+        let list = app.targets();
+        if (entry.target?.id && analysis.targetCheck) list = T.applyCheck(list, entry.target.id, analysis.targetCheck, { entryId: id, date: entry.date });
+        list = T.mergeSuggestions(list, analysis.nextTargets, { entryId: id });
+        await app.saveTargets(list);
+      } catch (err) { console.warn('targets update failed', err); }
       await app.patchEntry(id, { analysis, status: 'done', error: null });
       const newCards = cardsFromAnalysis(analysis?.cards, id, app.cards);
       if (newCards.length) {

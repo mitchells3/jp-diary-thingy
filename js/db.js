@@ -11,6 +11,9 @@ export const DEFAULT_SETTINGS = {
   minSeconds: 60,
   reminderTime: '20:00',
   lastExportAt: null,
+  targetsEnabled: true,
+  targets: [],
+  todayTarget: null,
 };
 
 export class StorageError extends Error {

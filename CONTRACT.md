@@ -106,6 +106,8 @@ Analysis = {
   strengths: string[],
   focusNext: string,             // one concrete thing to work on tomorrow
   cards: { front:string, back:string, note:string, kind:'correction'|'vocab'|'pronunciation'|'pitch' }[],
+  targetCheck: { used:boolean, correct:boolean, quote:string, time:number, feedback:string }, // vs entry.target
+  nextTargets: { kind:'grammar'|'word'|'expression', ja, meaning, example, exampleEn, why }[], // 0-3
 }
 ```
 Feedback language: English explanations, Japanese examples. Level N3: no furigana needed except for
@@ -147,3 +149,9 @@ Export/import: one JSON file with entries+cards+settings (minus apiKey), audio a
 - PWA: manifest, icons (generate PNGs 192/512 + maskable + apple-touch), service worker caching the
   app shell (cache-first, versioned), never caching Gemini requests.
 - Look: calm, notebook-like, dark-mode aware. Japanese font stack: system (Hiragino / Noto Sans JP).
+
+## Practice targets ("今日の目標 · Use this today") — js/targets.js (pure)
+Targets live in settings key `targets` (array) with `todayTarget {date,id}` and `targetsEnabled`.
+Created from `analysis.nextTargets` (or seeded from past corrections if none exist). One active target
+is shown on Today; `entry.target {id, ja, meaning}` snapshots it at record time and is sent to Gemini,
+which returns `targetCheck`. Mastered after MASTER_AFTER (3) correct uses on different days.

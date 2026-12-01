@@ -86,7 +86,8 @@ export class AIError extends Error {
 
 export const CORRECTION_TYPES = ['grammar', 'particle', 'conjugation', 'vocab', 'word_choice', 'register', 'other'];
 export const PRON_CATEGORIES = ['long_vowel', 'sokuon', 'n', 'r', 'tsu_su', 'vowel', 'devoicing', 'other'];
-export const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch'];
+export const TARGET_KINDS = ['grammar', 'word', 'expression'];
+const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch'];
 
 const str = (description) => ({ type: 'string', description });
 const num = (description) => ({ type: 'number', description });
@@ -200,10 +201,38 @@ export const ANALYSIS_SCHEMA = {
         required: ['front', 'back', 'note', 'kind'],
       },
     },
+    targetCheck: {
+      type: 'object',
+      properties: {
+        used: { type: 'boolean', description: 'Did the learner attempt today\'s target at least once?' },
+        correct: { type: 'boolean', description: 'Was it used correctly (form AND meaning)? false if not used.' },
+        quote: str('The sentence fragment where it was used, verbatim from the transcript; empty if not used.'),
+        time: num('Seconds from audio start where it was used; 0 if not used.'),
+        feedback: str('1-2 English sentences: praise a correct use, fix an incorrect one, or show how it could have fitted into what they said.'),
+      },
+      required: ['used', 'correct', 'quote', 'time', 'feedback'],
+    },
+    nextTargets: {
+      type: 'array',
+      minItems: 0,
+      maxItems: 3,
+      items: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: TARGET_KINDS },
+          ja: str('The pattern or word to use, short: e.g. "〜ことにする", "せっかく", "〜てしまう".'),
+          meaning: str('Short English meaning/usage.'),
+          example: str('One natural example sentence about the learner\'s own life, in Japanese.'),
+          exampleEn: str('English translation of the example.'),
+          why: str('Why this, tied to what the learner actually said in this entry.'),
+        },
+        required: ['kind', 'ja', 'meaning', 'example', 'exampleEn', 'why'],
+      },
+    },
   },
   required: [
     'transcript', 'corrections', 'naturalRewrite', 'translation', 'pronunciation', 'pitchAccent',
-    'fluency', 'scores', 'strengths', 'summary', 'focusNext', 'cards',
+    'fluency', 'scores', 'strengths', 'summary', 'focusNext', 'cards', 'targetCheck', 'nextTargets',
   ],
 };
 
@@ -228,7 +257,9 @@ Rules:
 9. strengths: 1-4 specific things done well. summary: 2-4 English sentences, honest and encouraging. focusNext: ONE concrete, doable thing to practise tomorrow.
 10. cards: 3-8 review cards from THIS entry's mistakes and useful vocabulary (prefer real errors, then recurring mistakes, then pronunciation/pitch, then useful words from the rewrite). front = a Japanese cue the learner should produce or recognise (e.g. a sentence with a blank, or an English meaning plus "→ 日本語?"); back = the answer plus a brief why; note = optional context such as the original mistake; kind = correction | vocab | pronunciation | pitch.
 11. Recurring mistakes: if the learner repeats one of their recent mistakes (listed below), point it out in the explanation/summary and make a card for it.
-12. Honesty: if the audio is silent, unclear, too short, mostly noise, or not Japanese, say so plainly in summary, return empty arrays for transcript/corrections/pronunciation/pitchAccent/fillers (and at most a few generic cards or none), low or zero scores as appropriate, and do not invent content.`;
+12. targetCheck: if a "Today's target" is given below, check whether the learner used it. used = they attempted it at least once (any reasonable conjugated form counts); correct = form and meaning were right. quote/time point to the attempt. feedback: if correct, say what was good; if wrong, give the fix; if not used, show in one example how it could have fitted into what they actually said. If no target is given, return used=false, correct=false, quote="", time=0, feedback="".
+13. nextTargets: 1-3 grammar patterns, words or set expressions the learner should consciously USE in upcoming entries. Choose from (a) a mistake they made in this entry (the correct pattern), (b) a pattern that would have made something they said more natural (often visible in naturalRewrite), or (c) useful ${level}-level grammar or vocabulary for the topics they talk about. Must be usable in a spoken diary, at or slightly above ${level}. ja is the bare pattern or word (e.g. "〜ことにする", "せっかく"), not a full sentence. Do not repeat anything in the learner's current target list below.
+14. Honesty: if the audio is silent, unclear, too short, mostly noise, or not Japanese, say so plainly in summary, return empty arrays for transcript/corrections/pronunciation/pitchAccent/fillers (and at most a few generic cards or none), targetCheck.used=false, nextTargets=[], low or zero scores as appropriate, and do not invent content.`;
 }
 
 const f1 = (n) => (Number.isFinite(n) ? Math.round(n * 10) / 10 : '?');
@@ -262,7 +293,7 @@ export function summariseMetrics(m) {
   return lines.join('\n');
 }
 
-export function buildUserPrompt({ metrics, prompt, level = 'N3', recentMistakes = [], durationSec } = {}) {
+export function buildUserPrompt({ metrics, prompt, level = 'N3', recentMistakes = [], durationSec, target = null, activeTargets = [] } = {}) {
   const dur = Number.isFinite(durationSec) ? durationSec : metrics?.durationSec;
   const topic = prompt && (prompt.ja || prompt.en)
     ? `Today's diary prompt: ${prompt.ja || ''}${prompt.en ? ` (${prompt.en})` : ''}. The learner may drift from it; that is fine.`
@@ -282,6 +313,13 @@ export function buildUserPrompt({ metrics, prompt, level = 'N3', recentMistakes 
     mistakes.length
       ? `Recent mistakes from previous entries (watch for repeats):\n${mistakes.join('\n')}`
       : 'Recent mistakes from previous entries: none recorded.',
+    '',
+    target && target.ja
+      ? `Today's target (the learner was asked to use this): ${String(target.ja).slice(0, 80)}${target.meaning ? ` — ${String(target.meaning).slice(0, 160)}` : ''}`
+      : "Today's target: none.",
+    (Array.isArray(activeTargets) && activeTargets.length)
+      ? `Learner's current target list (don't suggest these again): ${activeTargets.slice(0, 15).map((t) => String(t).slice(0, 40)).join(' / ')}`
+      : "Learner's current target list: empty.",
     '',
     'Listen to the attached recording and return the analysis JSON.',
   ].join('\n');
@@ -308,12 +346,12 @@ export function thinkingConfigFor(model = '') {
  */
 export function buildRequestBody({
   audio, metrics, prompt, level = 'N3', recentMistakes = [], durationSec, model = DEFAULT_MODEL,
-  schemaStyle = 'responseFormat', thinking = true,
+  schemaStyle = 'responseFormat', thinking = true, target = null, activeTargets = [],
 } = {}) {
   const parts = [];
   if (audio?.fileUri) parts.push({ fileData: { mimeType: audio.mimeType || 'audio/wav', fileUri: audio.fileUri } });
   else if (audio?.data) parts.push({ inlineData: { mimeType: audio.mimeType || 'audio/wav', data: audio.data } });
-  parts.push({ text: buildUserPrompt({ metrics, prompt, level, recentMistakes, durationSec }) });
+  parts.push({ text: buildUserPrompt({ metrics, prompt, level, recentMistakes, durationSec, target, activeTargets }) });
   return {
     systemInstruction: { parts: [{ text: buildSystemInstruction(level) }] },
     contents: [{ role: 'user', parts }],
@@ -505,7 +543,41 @@ export function normaliseAnalysis(raw, { model = '', durationSec } = {}) {
     strengths,
     focusNext: text(raw.focusNext),
     cards,
+    targetCheck: normaliseTargetCheck(raw.targetCheck, dur),
+    nextTargets: normaliseNextTargets(raw.nextTargets),
   };
+}
+
+function normaliseTargetCheck(tc, maxT) {
+  if (!tc || typeof tc !== 'object') return { used: false, correct: false, quote: '', time: 0, feedback: '' };
+  const bool = (v) => v === true || v === 'true';
+  const used = bool(tc.used);
+  let time = toNumber(tc.time);
+  if (!Number.isFinite(time) || time < 0) time = 0;
+  if (Number.isFinite(maxT) && maxT > 0) time = Math.min(time, maxT);
+  return {
+    used,
+    correct: used && bool(tc.correct),
+    quote: used ? String(tc.quote ?? '').trim().slice(0, 200) : '',
+    time: used ? Math.round(time * 10) / 10 : 0,
+    feedback: String(tc.feedback ?? '').trim().slice(0, 500),
+  };
+}
+
+function normaliseNextTargets(list) {
+  const seen = new Set();
+  return (Array.isArray(list) ? list : [])
+    .filter((t) => t && typeof t === 'object' && typeof t.ja === 'string' && t.ja.trim())
+    .map((t) => ({
+      kind: TARGET_KINDS.includes(t.kind) ? t.kind : 'grammar',
+      ja: t.ja.trim().slice(0, 80),
+      meaning: String(t.meaning ?? '').trim().slice(0, 160),
+      example: String(t.example ?? '').trim().slice(0, 200),
+      exampleEn: String(t.exampleEn ?? '').trim().slice(0, 200),
+      why: String(t.why ?? '').trim().slice(0, 240),
+    }))
+    .filter((t) => { const k = t.ja.replace(/[\s〜~～]/g, ''); if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 3);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -824,6 +896,7 @@ async function generate(apiKey, model, makeBody, signal, state) {
  */
 export async function analyzeEntry({
   apiKey, model, wavBlob, metrics, prompt, level = 'N3', recentMistakes = [], signal, onProgress,
+  target = null, activeTargets = [],
 } = {}) {
   const progress = (info) => { try { onProgress?.(info); } catch { /* UI callback must not break analysis */ } };
   if (!apiKey || !String(apiKey).trim()) throw new AIError('auth', 'No Gemini API key set');
@@ -832,7 +905,7 @@ export async function analyzeEntry({
 
   const mimeType = wavBlob.type || 'audio/wav';
   const durationSec = Number.isFinite(metrics?.durationSec) ? metrics.durationSec : (mimeType.includes('wav') ? (wavBlob.size - 44) / 32000 : undefined);
-  const base = { metrics, prompt, level, recentMistakes, durationSec };
+  const base = { metrics, prompt, level, recentMistakes, durationSec, target, activeTargets };
 
   let uploaded = null;
   let audio;

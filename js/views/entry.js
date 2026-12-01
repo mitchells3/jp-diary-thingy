@@ -1,5 +1,6 @@
 // entry.js — entry detail: player, contour chart, scores, transcript + corrections, notes.
 // Everything from Gemini is untrusted: rendered only through html`` (auto-escaped) or textContent.
+import { MASTER_AFTER as T_MASTER } from '../targets.js';
 import { html, raw, formatDateJa, formatTime, formatDuration, round, diffChars, averageScore, isQualifying } from '../util.js';
 import { contourChart } from '../charts.js';
 import { icons } from './icons.js';
@@ -78,6 +79,33 @@ function fluencyStats(m, analysis) {
   ];
   if (analysis?.fluency) rows.splice(5, 0, ['Fillers (ええと, あの…)', `${analysis.fluency.fillerCount ?? analysis.fluency.fillers?.length ?? 0}`, '']);
   return html`<dl class="stats">${rows.map(([k, v, d]) => html`<div class="stat"><dt>${k}</dt><dd><b>${v}</b>${d ? html`<span class="muted"> · ${d}</span>` : ''}</dd></div>`)}</dl>`;
+}
+
+const T_KIND = { grammar: 'Grammar', word: 'Word', expression: 'Expression', correction: 'Say it right' };
+
+/** "Use this today" result for this entry + new targets suggested from it. */
+function targetSection(entry, a, app) {
+  if (!a) return '';
+  const tc = a.targetCheck;
+  const t = entry.target;
+  let check = '';
+  if (t && tc) {
+    const live = app.targets().find((x) => x.id === t.id);
+    const done = live?.correctDates?.length || 0;
+    const verdict = tc.used && tc.correct ? ['ok', '✓ Used correctly']
+      : tc.used ? ['warn', '△ Used, but not quite right'] : ['miss', '— Not used this time'];
+    check = html`<div class="tcheck tcheck-${verdict[0]}">
+      <p class="tcheck-head"><span class="label">今日の目標</span> <b lang="ja">${t.ja}</b>${t.meaning ? html` <span class="muted small">${t.meaning}</span>` : ''}</p>
+      <p class="tcheck-verdict"><b>${verdict[1]}</b>${tc.used && tc.quote ? html` ${seekBtn(tc.time)} <span lang="ja">「${tc.quote}」</span>` : ''}</p>
+      ${tc.feedback ? html`<p>${tc.feedback}</p>` : ''}
+      ${live ? html`<p class="small muted">${live.status === 'mastered' ? `🎉 Mastered — used correctly on ${T_MASTER} different days.` : `${done}/${T_MASTER} days used correctly.`}</p>` : ''}
+    </div>`;
+  }
+  const next = Array.isArray(a.nextTargets) ? a.nextTargets : [];
+  const nextList = next.length ? html`<div class="tnext"><span class="label">Coming up in “Use this today”</span>
+    <ul>${next.map((n) => html`<li><b lang="ja">${n.ja}</b> <span class="tkind">${T_KIND[n.kind] || ''}</span>${n.meaning ? html` — ${n.meaning}` : ''}${n.why ? html`<br><span class="small muted">${n.why}</span>` : ''}</li>`)}</ul></div>` : '';
+  if (!check && !nextList) return '';
+  return html`<section class="card target-result"><h2 class="card-title">Practice target <span lang="ja" class="muted">目標</span></h2>${check}${nextList}</section>`;
 }
 
 export async function render(root, app, id) {
@@ -170,6 +198,7 @@ export async function render(root, app, id) {
       ${a.strengths?.length ? html`<ul class="strengths">${a.strengths.map((s) => html`<li>${raw(icons.check)}<span>${s}</span></li>`)}</ul>` : ''}
       ${a.focusNext ? html`<div class="focus"><span class="label">Tomorrow, focus on</span><p>${a.focusNext}</p></div>` : ''}
     </section>` : ''}
+    ${targetSection(entry, a, app)}
     ${transcript}
     ${rewrite}
     ${pron}
@@ -259,6 +288,7 @@ export async function render(root, app, id) {
   });
 
   offs.push(app.on('entry', (e) => { if (e?.id === entry.id) { entry = e; paint(); } }));
+  offs.push(app.on('targets', () => { if (!app.inFlight.has(entry.id)) paint(); }));
   // Live elapsed time + which model is being tried, while a request runs.
   const tickProgress = () => {
     const p = app.progress.get(entry.id);

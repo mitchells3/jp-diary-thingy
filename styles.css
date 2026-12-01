@@ -482,3 +482,32 @@ details:not([open]) summary::after { transform: rotate(-90deg); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- 今日の目標 · practice targets ---------- */
+.target-card { border-left: 4px solid var(--accent); }
+.target-card .prompt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.target-ja { font-family: var(--font-serif); font-size: 1.5rem; font-weight: 700; margin: 4px 0 2px; color: var(--accent); }
+.target-meaning { margin: 0 0 6px; }
+.target-why { margin: 6px 0 0; }
+.target-ex summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
+.target-ex p { margin: 4px 0; }
+.target-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.tdots { display: inline-flex; align-items: center; gap: 5px; }
+.tdot { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--accent); display: inline-block; }
+.tdot.on { background: var(--accent); }
+.tdots .small { margin-left: 4px; }
+.tkind { font-size: 0.72rem; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); margin-left: 4px; white-space: nowrap; }
+.target-result .tcheck { border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; background: var(--card-2); }
+.target-result .tcheck-ok { background: var(--good-soft); }
+.target-result .tcheck-warn { background: var(--warn-soft); }
+.tcheck p { margin: 4px 0; }
+.tcheck-ok .tcheck-verdict b { color: var(--good); }
+.tcheck-warn .tcheck-verdict b { color: var(--warn); }
+.tnext ul { margin: 6px 0 0; padding-left: 18px; }
+.tnext li { margin: 6px 0; }
+.target-list { list-style: none; padding: 0; margin: 10px 0 0; }
+.target-list li { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.target-list li > button { grid-column: 2; grid-row: 1 / span 2; }
+.tstatus { font-size: 0.75rem; color: var(--muted); }
+.tstatus-mastered { color: var(--good); }
+label.check { display: flex; gap: 8px; align-items: flex-start; }

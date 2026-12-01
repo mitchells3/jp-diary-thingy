@@ -1,10 +1,27 @@
 // settings.js — API key, model, level, min length, reminders, data management.
+import { MASTER_AFTER as T_MASTER } from '../targets.js';
 import { html, raw, formatBytes, localDateStr } from '../util.js';
 import { downloadICS, requestNotificationPermission, notificationsSupported } from '../reminders.js';
 import { icons } from './icons.js';
 
 const LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
 const MIN_OPTIONS = [30, 45, 60, 90, 120, 180, 300];
+
+const T_STATUS = { active: 'Practising', mastered: 'Mastered', retired: 'Retired' };
+
+function targetsCardFor(app) {
+  const s = app.settings;
+  const list = app.targets().slice().sort((a, b) => ['active', 'mastered', 'retired'].indexOf(a.status) - ['active', 'mastered', 'retired'].indexOf(b.status) || b.createdAt - a.createdAt);
+  return html`<h2 class="card-title">今日の目標 · Practice targets</h2>
+    <label class="check"><input type="checkbox" data-tenabled ${s.targetsEnabled === false ? '' : 'checked'}> Show a grammar point or word from past feedback to use each day</label>
+    ${list.length ? html`<ul class="target-list">${list.map((t) => html`<li>
+        <span><b lang="ja">${t.ja}</b>${t.meaning ? html` <span class="muted small">${t.meaning}</span>` : ''}</span>
+        <span class="tstatus tstatus-${t.status}">${T_STATUS[t.status] || t.status} · ${(t.correctDates || []).length}/${T_MASTER}</span>
+        ${t.status === 'active'
+          ? html`<button class="btn btn-ghost btn-small" data-tretire="${t.id}">Retire</button>`
+          : html`<button class="btn btn-ghost btn-small" data-treact="${t.id}">Practise again</button>`}
+      </li>`)}</ul>` : html`<p class="muted small">No targets yet — they’re created from Gemini’s feedback on your entries.</p>`}`;
+}
 
 export async function render(root, app) {
   let s = app.settings;
@@ -63,6 +80,8 @@ export async function render(root, app) {
         <label class="field"><span>Minimum length for streak</span>
           <select class="input" data-min>${MIN_OPTIONS.map((m) => html`<option value="${m}" ${Number(s.minSeconds) === m ? 'selected' : ''}>${m < 60 ? `${m} seconds` : `${m / 60} minute${m > 60 ? 's' : ''}`}</option>`)}</select></label>
       </section>
+
+      <section class="card" data-targets-card>${targetsCardFor(app)}</section>
 
       <section class="card">
         <h2 class="card-title">${raw(icons.bell)} Daily reminder</h2>
@@ -125,7 +144,15 @@ export async function render(root, app) {
     el.className = `key-status small ${kind || ''}`;
   }
 
+  const repaintTargets = () => { const c = root.querySelector('[data-targets-card]'); if (c) c.innerHTML = String(targetsCardFor(app)); };
   root.addEventListener('click', async (ev) => {
+    const tr = ev.target.closest('[data-tretire],[data-treact]');
+    if (tr) {
+      if (tr.dataset.tretire) await app.setTargetStatus(tr.dataset.tretire, 'retired');
+      else await app.setTargetStatus(tr.dataset.treact, 'active');
+      repaintTargets();
+      return;
+    }
     const b = ev.target.closest('button');
     if (!b) return;
     if (b.matches('[data-toggle]')) {
@@ -206,6 +233,7 @@ export async function render(root, app) {
     const t = ev.target;
     if (t.matches('[data-model]')) { await app.setSetting('model', t.value); app.toast(`Model: ${t.value}`); }
     else if (t.matches('[data-level]')) await app.setSetting('level', t.value);
+    else if (t.matches('[data-tenabled]')) { await app.setSetting('targetsEnabled', t.checked); }
     else if (t.matches('[data-min]')) { await app.setSetting('minSeconds', Number(t.value)); }
     else if (t.matches('[data-time]')) { await app.setSetting('reminderTime', t.value || '20:00'); app.toast('Reminder time saved. Re-add the calendar reminder if you used one.'); }
     else if (t.matches('[data-import]') && t.files?.[0]) {

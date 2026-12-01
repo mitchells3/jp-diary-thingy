@@ -8,6 +8,8 @@ pronunciation and pitch-accent notes you can tap to replay, filler counts, score
 - Runs as an installable web app on iPhone, Android and desktop. No build step, no dependencies.
 - All entries are stored on your device (IndexedDB). Only the Gemini request leaves the phone.
 - Daily prompt, minimum length (default 60 s), streak + calendar, reminders, SRS review, trends.
+- 今日の目標 · Use this today: a grammar point or word picked from your past feedback to use in each entry.
+  Gemini checks whether you used it correctly; after 3 correct days it counts as mastered.
 
 ## 1. Put it online for free (GitHub Pages, ~5 min)
 1. Create a new public repo on GitHub (e.g. `hanashi-nikki`) and upload every file in this folder.
