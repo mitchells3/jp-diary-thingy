@@ -87,7 +87,7 @@ export class AIError extends Error {
 export const CORRECTION_TYPES = ['grammar', 'particle', 'conjugation', 'vocab', 'word_choice', 'register', 'other'];
 export const PRON_CATEGORIES = ['long_vowel', 'sokuon', 'n', 'r', 'tsu_su', 'vowel', 'devoicing', 'other'];
 export const TARGET_KINDS = ['grammar', 'word', 'expression'];
-const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch'];
+export const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch'];
 
 const str = (description) => ({ type: 'string', description });
 const num = (description) => ({ type: 'number', description });
@@ -359,29 +359,30 @@ export function buildRequestBody({
   };
 }
 
-function generationConfig({ model, schemaStyle, thinking }) {
-  const gc = { maxOutputTokens: config.maxOutputTokens };
+/** generationConfig for structured JSON output. schema defaults to ANALYSIS_SCHEMA. */
+export function generationConfig({ model, schemaStyle = 'responseFormat', thinking = true, schema = ANALYSIS_SCHEMA, maxOutputTokens = config.maxOutputTokens } = {}) {
+  const gc = { maxOutputTokens };
   if (schemaStyle === 'legacy') {
     gc.responseMimeType = 'application/json';
-    gc.responseJsonSchema = ANALYSIS_SCHEMA;
+    gc.responseJsonSchema = schema;
   } else {
-    gc.responseFormat = { text: { mimeType: 'application/json', schema: ANALYSIS_SCHEMA } };
+    gc.responseFormat = { text: { mimeType: 'application/json', schema } };
   }
   const tc = thinking ? thinkingConfigFor(model) : null;
   if (tc) gc.thinkingConfig = tc;
   return gc;
 }
 
-function buildRepairBody({ brokenText, parseError, model, schemaStyle, thinking }) {
+function buildRepairBody({ brokenText, parseError, model, schemaStyle, thinking, schema = ANALYSIS_SCHEMA, maxOutputTokens, what = 'a Japanese speaking-practice analysis' }) {
   return {
     systemInstruction: { parts: [{ text: 'You repair malformed JSON. Output only the corrected JSON object.' }] },
     contents: [{
       role: 'user',
       parts: [{
-        text: `The text below was meant to be ONE JSON object matching the response schema (a Japanese speaking-practice analysis) but it could not be parsed (${parseError}). Return the corrected JSON object, preserving all content. If it was cut off, drop the incomplete last item and close all brackets.\n\n${String(brokenText).slice(0, 200000)}`,
+        text: `The text below was meant to be ONE JSON object matching the response schema (${what}) but it could not be parsed (${parseError}). Return the corrected JSON object, preserving all content. If it was cut off, drop the incomplete last item and close all brackets.\n\n${String(brokenText).slice(0, 200000)}`,
       }],
     }],
-    generationConfig: generationConfig({ model, schemaStyle, thinking }),
+    generationConfig: generationConfig({ model, schemaStyle, thinking, schema, maxOutputTokens }),
   };
 }
 
@@ -402,7 +403,7 @@ export function toNumber(v) {
 
 const text = (v) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
 const arr = (v) => (Array.isArray(v) ? v : []);
-const enumOr = (v, allowed, dflt) => {
+export const enumOr = (v, allowed, dflt) => {
   const s = text(v).toLowerCase().replace(/[\s-]+/g, '_');
   return allowed.includes(s) ? s : dflt;
 };
@@ -564,7 +565,7 @@ function normaliseTargetCheck(tc, maxT) {
   };
 }
 
-function normaliseNextTargets(list) {
+export function normaliseNextTargets(list) {
   const seen = new Set();
   return (Array.isArray(list) ? list : [])
     .filter((t) => t && typeof t === 'object' && typeof t.ja === 'string' && t.ja.trim())
@@ -676,7 +677,7 @@ async function readBody(res) {
 }
 
 /** fetch + JSON + error mapping, with ONE automatic retry on 500/503 (and 504). */
-async function requestJson(url, init, signal, { timeoutMs = 0 } = {}) {
+export async function requestJson(url, init, signal, { timeoutMs = 0 } = {}) {
   for (let attempt = 0; ; attempt++) {
     // Per-attempt timeout, linked to the caller's signal. A timeout is reported as a 504-style
     // server error (so analyzeEntry moves on to the next model); a user cancel stays 'aborted'.
@@ -711,7 +712,7 @@ async function requestJson(url, init, signal, { timeoutMs = 0 } = {}) {
   }
 }
 
-const keyHeaders = (apiKey) => ({ 'x-goog-api-key': String(apiKey || '').trim() });
+export const keyHeaders = (apiKey) => ({ 'x-goog-api-key': String(apiKey || '').trim() });
 const modelPath = (model) => `${API_BASE}/v1beta/models/${encodeURIComponent(String(model).replace(/^models\//, ''))}`;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -854,7 +855,13 @@ export function parseJsonLoose(s) {
   }
 }
 
-const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+export const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+/** Trimmed string from string|number, else ''. */
+export const asText = text;
+/** Array or []. */
+export const asArray = arr;
+/** Blob -> base64 (for inline audio). */
+export async function blobToBase64(blob) { return bytesToBase64(await blob.arrayBuffer()); }
 
 // ---------------------------------------------------------------------------------------------------------------
 // analyzeEntry
@@ -872,7 +879,7 @@ async function generate(apiKey, model, makeBody, signal, state) {
         method: 'POST',
         headers: { ...keyHeaders(apiKey), 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-      }, signal, { timeoutMs: config.requestTimeoutMs });
+      }, signal, { timeoutMs: state.timeoutMs ?? config.requestTimeoutMs });
       return resp;
     } catch (err) {
       if (!(err instanceof AIError) || err.status !== 400) throw err;
@@ -892,13 +899,75 @@ async function generate(apiKey, model, makeBody, signal, state) {
 }
 
 /**
+ * Shared JSON transport: model fallback (DEFAULT_MODEL + FALLBACK_MODELS) on 404 / 429 / 5xx / timeout,
+ * one 5xx retry per model, per-request timeout, responseFormat -> legacy schema fallback, thinking fallback,
+ * one text-only JSON repair round-trip. Returns the parsed object (NOT normalised) and the model used.
+ *
+ * Either pass makeBody(model, {schemaStyle, thinking}) -> generateContent body, or the simple form
+ * { parts, systemInstruction, schema } (text and/or inlineData parts for one user turn).
+ * @returns {Promise<{data:object, model:string}>}
+ */
+export async function generateJson({
+  apiKey, model, signal, onProgress, makeBody, parts, systemInstruction, schema,
+  timeoutMs = config.requestTimeoutMs, maxOutputTokens = config.maxOutputTokens, maxModels = 4,
+  what = 'a Japanese speaking-practice analysis',
+} = {}) {
+  const progress = (info) => { try { onProgress?.(info); } catch { /* UI callback must not break analysis */ } };
+  if (!apiKey || !String(apiKey).trim()) throw new AIError('auth', 'No Gemini API key set');
+  if (signal?.aborted) throw new AIError('aborted', 'Aborted');
+  const repairSchema = schema || ANALYSIS_SCHEMA;
+  const build = makeBody || ((m, st) => ({
+    ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+    contents: [{ role: 'user', parts }],
+    generationConfig: generationConfig({ model: m, schema: repairSchema, maxOutputTokens, ...st }),
+  }));
+  const models = [model || DEFAULT_MODEL, ...FALLBACK_MODELS].filter((m, i, a) => m && a.indexOf(m) === i);
+  let lastErr;
+  for (const [i, m] of models.slice(0, Math.max(1, maxModels)).entries()) {
+    progress({ model: m, attempt: i + 1, previousError: lastErr ? lastErr.message : null });
+    const state = { schemaStyle: 'responseFormat', thinking: true, timeoutMs };
+    const bodyFor = (st) => build(m, { schemaStyle: st.schemaStyle, thinking: st.thinking });
+    let resp;
+    try {
+      resp = await generate(apiKey, m, bodyFor, signal, state);
+    } catch (err) {
+      // Try the next model when this one is unavailable, overloaded (5xx) or out of its own
+      // per-model free-tier quota (429). Auth / size / abort errors are not model-specific.
+      const retryable = err instanceof AIError && (
+        err.code === 'model' || err.code === 'rate_limit' || (err.code === 'network' && err.status >= 500));
+      if (retryable) { lastErr = err; continue; }
+      throw err;
+    }
+    const { text: out } = extractText(resp);
+    let parsed;
+    try {
+      parsed = parseJsonLoose(out);
+      if (!isObj(parsed)) throw new SyntaxError('not an object');
+    } catch (parseErr) {
+      // One repair round-trip (text only, no audio).
+      const repairResp = await generate(apiKey, m, (st) => buildRepairBody({
+        brokenText: out, parseError: parseErr.message, model: m, schema: repairSchema, what,
+        maxOutputTokens: makeBody ? config.maxOutputTokens : maxOutputTokens, schemaStyle: st.schemaStyle, thinking: st.thinking,
+      }), signal, state);
+      try {
+        parsed = parseJsonLoose(extractText(repairResp).text);
+        if (!isObj(parsed)) throw new SyntaxError('not an object');
+      } catch {
+        throw new AIError('bad_response', 'Gemini returned malformed JSON twice');
+      }
+    }
+    return { data: parsed, model: m };
+  }
+  throw lastErr || new AIError('model', 'No usable Gemini model');
+}
+
+/**
  * @returns {Promise<Analysis>}
  */
 export async function analyzeEntry({
   apiKey, model, wavBlob, metrics, prompt, level = 'N3', recentMistakes = [], signal, onProgress,
   target = null, activeTargets = [],
 } = {}) {
-  const progress = (info) => { try { onProgress?.(info); } catch { /* UI callback must not break analysis */ } };
   if (!apiKey || !String(apiKey).trim()) throw new AIError('auth', 'No Gemini API key set');
   if (!wavBlob || typeof wavBlob.size !== 'number' || !wavBlob.size) throw new AIError('bad_response', 'No audio to analyse');
   if (signal?.aborted) throw new AIError('aborted', 'Aborted');
@@ -917,40 +986,11 @@ export async function analyzeEntry({
       audio = { mimeType: uploaded.mimeType, fileUri: uploaded.uri };
     }
 
-    const models = [model || DEFAULT_MODEL, ...FALLBACK_MODELS].filter((m, i, a) => m && a.indexOf(m) === i);
-    let lastErr;
-    for (const [i, m] of models.slice(0, 4).entries()) {
-      progress({ model: m, attempt: i + 1, previousError: lastErr ? lastErr.message : null });
-      const state = { schemaStyle: 'responseFormat', thinking: true };
-      let resp;
-      try {
-        resp = await generate(apiKey, m, (s) => buildRequestBody({ ...base, audio, model: m, ...s }), signal, state);
-      } catch (err) {
-        // Try the next model when this one is unavailable, overloaded (5xx) or out of its own
-        // per-model free-tier quota (429). Auth / size / abort errors are not model-specific.
-        const retryable = err instanceof AIError && (
-          err.code === 'model' || err.code === 'rate_limit' || (err.code === 'network' && err.status >= 500));
-        if (retryable) { lastErr = err; continue; }
-        throw err;
-      }
-      const { text: out } = extractText(resp);
-      let parsed;
-      try {
-        parsed = parseJsonLoose(out);
-        if (!isObj(parsed)) throw new SyntaxError('not an object');
-      } catch (parseErr) {
-        // One repair round-trip (text only, no audio).
-        const repairResp = await generate(apiKey, m, (s) => buildRepairBody({ brokenText: out, parseError: parseErr.message, model: m, ...s }), signal, state);
-        try {
-          parsed = parseJsonLoose(extractText(repairResp).text);
-          if (!isObj(parsed)) throw new SyntaxError('not an object');
-        } catch {
-          throw new AIError('bad_response', 'Gemini returned malformed JSON twice');
-        }
-      }
-      return normaliseAnalysis(parsed, { model: m, durationSec });
-    }
-    throw lastErr || new AIError('model', 'No usable Gemini model');
+    const { data, model: used } = await generateJson({
+      apiKey, model, signal, onProgress,
+      makeBody: (m, st) => buildRequestBody({ ...base, audio, model: m, ...st }),
+    });
+    return normaliseAnalysis(data, { model: used, durationSec });
   } catch (err) {
     if (err instanceof AIError) throw err;
     if (isAbort(err, signal)) throw new AIError('aborted', 'Aborted', { cause: err });

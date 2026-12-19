@@ -183,6 +183,56 @@ export function collectRecentMistakes(entries, limit = 15) {
   return out;
 }
 
+// ---------- Practice sessions (pure) ----------
+
+/** A user turn that got feedback: not pending/failed, and not an unclear voice turn (heard ''). */
+export function isCompletedUserTurn(t) {
+  return !!t && t.role === 'user' && !t.pending && !t.error && !!String(t.ja || '').trim();
+}
+/** User turns that count (turn count + streak). */
+export function completedUserTurns(session) {
+  return (session?.turns || []).filter(isCompletedUserTurn);
+}
+export function sessionQualifies(session, minTurns = 5) {
+  return completedUserTurns(session).length >= Number(minTurns);
+}
+/**
+ * Streak pseudo-entries for practice sessions: one per qualifying session, with durationSec = minSeconds
+ * so computeStreaks() (unchanged, pure) counts its date. Non-qualifying sessions are left out.
+ */
+export function sessionPseudoEntries(sessions, minTurns = 5, minSeconds = 60) {
+  const out = [];
+  for (const s of sessions || []) {
+    if (!s?.date || !sessionQualifies(s, minTurns)) continue;
+    out.push({ id: s.id, date: s.date, createdAt: s.createdAt || 0, durationSec: Number(minSeconds) || 60, pseudo: 'session' });
+  }
+  return out;
+}
+/** History for practiceTurn: [{role, ja, en?}] — AI turns keep `en` (translate drills put the sentence there);
+ * pending/failed/unclear user turns are skipped. */
+export function sessionHistory(session) {
+  return (session?.turns || []).filter((t) => t.role === 'ai' || isCompletedUserTurn(t))
+    .map((t) => (t.role === 'ai' ? { role: 'ai', ja: String(t.ja || ''), en: String(t.en || '') } : { role: 'user', ja: String(t.ja || '') }));
+}
+/** Turns for summarizeSession: full records minus pending/failed user turns. */
+export function summaryTurns(session) {
+  return (session?.turns || []).filter((t) => t.role === 'ai' || (!t.pending && !t.error))
+    .map(({ pending, error, errorCode, ...rest }) => rest);
+}
+/** Recent practice corrections in collectRecentMistakes' string format, newest first. */
+export function collectSessionMistakes(sessions, limit = 10) {
+  const out = [];
+  const sorted = [...(sessions || [])].sort((a, b) => b.createdAt - a.createdAt);
+  for (const s of sorted) {
+    const turns = (s.turns || []).filter((t) => t.role === 'user' && t.correction?.needed && t.correction.corrected).reverse();
+    for (const t of turns) {
+      out.push(`${t.correction.type || 'other'}: ${t.ja ? t.ja + ' → ' : ''}${t.correction.corrected}`);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}
+
 export function averageScore(scores) {
   if (!scores) return null;
   const v = Object.values(scores).filter((x) => Number.isFinite(x));

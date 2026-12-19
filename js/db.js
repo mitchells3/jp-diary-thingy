@@ -1,8 +1,9 @@
 // db.js — IndexedDB wrapper for 'hanashi-nikki'.
-// Stores: entries (id), audio (id: {id, blob, mimeType}), cards (id), settings (key: {key, value}).
+// Stores: entries (id), audio (id: {id, blob, mimeType}), cards (id), settings (key: {key, value}),
+// sessions (id; v2 — 練習 practice sessions, index 'date'). Voice-turn audio lives in `audio` too.
 
 const DB_NAME = 'hanashi-nikki';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const DEFAULT_SETTINGS = {
   apiKey: '',
@@ -14,6 +15,8 @@ export const DEFAULT_SETTINGS = {
   targetsEnabled: true,
   targets: [],
   todayTarget: null,
+  autoSpeak: true,   // practice: read AI replies aloud
+  ttsRate: 0.95,     // practice: speech rate for replies
 };
 
 export class StorageError extends Error {
@@ -42,6 +45,11 @@ export function openDB() {
         s.createIndex('due', 'due');
       }
       if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings', { keyPath: 'key' });
+      // v2: practice sessions. Purely additive — v1 stores and their data are left untouched.
+      if (!db.objectStoreNames.contains('sessions')) {
+        const s = db.createObjectStore('sessions', { keyPath: 'id' });
+        s.createIndex('date', 'date');
+      }
     };
     req.onsuccess = () => {
       const db = req.result;
@@ -122,6 +130,25 @@ export const deleteEntry = (id) => tx(['entries', 'audio'], 'readwrite', async (
 export const getAudio = (id) => tx(['audio'], 'readonly', (t) => reqP(store(t, 'audio').get(id)));
 export const putAudio = (a) => tx(['audio'], 'readwrite', (t) => reqP(store(t, 'audio').put(a)));
 
+// ---------- practice sessions ----------
+export const getAllSessions = () => tx(['sessions'], 'readonly', (t) => reqP(store(t, 'sessions').getAll()))
+  .then((list) => list.sort((a, b) => a.createdAt - b.createdAt));
+export const getSession = (id) => tx(['sessions'], 'readonly', (t) => reqP(store(t, 'sessions').get(id)));
+export const putSession = (s) => tx(['sessions'], 'readwrite', (t) => reqP(store(t, 'sessions').put(s)));
+/** Save a session and (optionally) one audio record atomically — used for voice turns. */
+export const putSessionWithAudio = (s, audio) => tx(['sessions', 'audio'], 'readwrite', (t) => {
+  if (audio) store(t, 'audio').put(audio);
+  return reqP(store(t, 'sessions').put(s));
+});
+/** Audio ids referenced by a session's voice turns. */
+export const sessionAudioIds = (s) => (s?.turns || []).map((t) => t.audioId).filter(Boolean);
+export const deleteSession = (id) => tx(['sessions', 'audio'], 'readwrite', async (t) => {
+  const s = await reqP(store(t, 'sessions').get(id));
+  store(t, 'sessions').delete(id);
+  for (const a of sessionAudioIds(s)) store(t, 'audio').delete(a);
+});
+export const deleteAudio = (id) => tx(['audio'], 'readwrite', (t) => reqP(store(t, 'audio').delete(id)));
+
 // ---------- cards ----------
 export const getAllCards = () => tx(['cards'], 'readonly', (t) => reqP(store(t, 'cards').getAll()));
 export const putCard = (c) => tx(['cards'], 'readwrite', (t) => reqP(store(t, 'cards').put(c)));
@@ -159,15 +186,17 @@ function base64ToBlob(b64, type) {
 
 /** Build the export as a Blob (streamed in parts so we never hold one giant string). */
 export async function exportAll() {
-  const [entries, cards, settings] = await Promise.all([getAllEntries(), getAllCards(), getSettings()]);
+  const [entries, cards, settings, sessions] = await Promise.all([getAllEntries(), getAllCards(), getSettings(), getAllSessions()]);
   const { apiKey, ...safeSettings } = settings; // never export the key
-  const parts = [`{"app":"hanashi-nikki","version":1,"exportedAt":${Date.now()},`,
+  const parts = [`{"app":"hanashi-nikki","version":2,"exportedAt":${Date.now()},`,
     `"settings":${JSON.stringify(safeSettings)},`,
     `"entries":${JSON.stringify(entries)},`,
+    `"sessions":${JSON.stringify(sessions)},`,
     `"cards":${JSON.stringify(cards)},"audio":[`];
   let first = true;
-  for (const e of entries) {
-    const a = await getAudio(e.audioId);
+  const audioIds = [...new Set([...entries.map((e) => e.audioId), ...sessions.flatMap(sessionAudioIds)])].filter(Boolean);
+  for (const id of audioIds) {
+    const a = await getAudio(id);
     if (!a?.blob) continue;
     const b64 = await blobToBase64(a.blob);
     parts.push(`${first ? '' : ','}{"id":${JSON.stringify(a.id)},"mimeType":${JSON.stringify(a.mimeType || a.blob.type)},"data":"`, b64, '"}');
@@ -182,7 +211,7 @@ export async function importAll(data) {
   if (!data || data.app !== 'hanashi-nikki' || !Array.isArray(data.entries)) {
     throw new StorageError('That file is not a Hanashi Nikki export.', 'format');
   }
-  let entries = 0, cards = 0, audio = 0;
+  let entries = 0, cards = 0, audio = 0, sessions = 0;
   for (const a of data.audio || []) {
     if (!a?.id || typeof a.data !== 'string') continue;
     await putAudio({ id: a.id, blob: base64ToBlob(a.data, a.mimeType), mimeType: a.mimeType });
@@ -191,6 +220,10 @@ export async function importAll(data) {
   for (const e of data.entries) {
     if (!e?.id || !e.date) continue;
     await putEntry(e); entries++;
+  }
+  for (const s of Array.isArray(data.sessions) ? data.sessions : []) {
+    if (!s?.id || !s.date || !Array.isArray(s.turns)) continue;
+    await putSession(s); sessions++;
   }
   if (Array.isArray(data.cards)) {
     const valid = data.cards.filter((c) => c?.id && c.front);
@@ -203,12 +236,12 @@ export async function importAll(data) {
       await setSetting(k, v);
     }
   }
-  return { entries, cards, audio };
+  return { entries, cards, audio, sessions };
 }
 
 export async function deleteAll() {
-  await tx(['entries', 'audio', 'cards', 'settings'], 'readwrite', (t) => {
-    for (const n of ['entries', 'audio', 'cards', 'settings']) store(t, n).clear();
+  await tx(['entries', 'audio', 'cards', 'settings', 'sessions'], 'readwrite', (t) => {
+    for (const n of ['entries', 'audio', 'cards', 'settings', 'sessions']) store(t, n).clear();
   });
 }
 

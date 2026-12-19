@@ -212,12 +212,17 @@ export async function render(root, app, id) {
     ${a?.model ? html`<p class="muted small center">Feedback by ${a.model}. AI feedback can be wrong — trust your teacher and your ears.</p>` : ''}`;
   }
 
+  let audioLoadSeq = 0;
   async function loadAudioSrc(el) {
+    const seq = ++audioLoadSeq;
     const rec = await app.db.getAudio(entry.audioId);
+    if (seq !== audioLoadSeq || !el.isConnected) return; // a newer load superseded this one
     if (!rec?.blob) { el.replaceWith(Object.assign(document.createElement('p'), { className: 'muted', textContent: 'Audio is missing for this entry.' })); return; }
-    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    const old = audioUrl;
     audioUrl = URL.createObjectURL(rec.blob);
     el.src = audioUrl;
+    // Release the previous URL only after the element has switched to the new one.
+    if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
   }
 
   function paint() {

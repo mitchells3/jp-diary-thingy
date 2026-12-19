@@ -2,6 +2,8 @@
 import { html, raw, localDateStr, parseLocalDate, formatMonthTitle, formatDateJa, secondsByDate, pad2, formatDuration } from '../util.js';
 import { icons } from './icons.js';
 import { entryItem, emptyState } from './common.js';
+import { sessionItem } from './practice.js';
+import { sessionQualifies } from '../util.js';
 
 const DOW = ['日', '月', '火', '水', '木', '金', '土'];
 
@@ -16,7 +18,14 @@ export async function render(root, app) {
     const minSec = Number(app.settings.minSeconds) || 60;
     const s = app.streaks();
     const secs = secondsByDate(app.entries);
-    const first = app.entries.length ? app.entries.reduce((m, e) => (e.date < m ? e.date : m), app.entries[0].date) : null;
+    // practice sessions: a qualifying session adds one "minimum" to the day's level; any session marks activity
+    const sessionDays = new Set();
+    for (const ss of app.sessions) {
+      sessionDays.add(ss.date);
+      if (sessionQualifies(ss, app.practiceMinTurns)) secs.set(ss.date, (secs.get(ss.date) || 0) + minSec);
+    }
+    const allDates = [...app.entries.map((e) => e.date), ...app.sessions.map((x) => x.date)];
+    const first = allDates.length ? allDates.reduce((m, d) => (d < m ? d : m), allDates[0]) : null;
     const startDow = new Date(year, month, 1).getDay();
     const days = new Date(year, month + 1, 0).getDate();
     const cells = [];
@@ -25,13 +34,14 @@ export async function render(root, app) {
       const ds = `${year}-${pad2(month + 1)}-${pad2(d)}`;
       const sec = secs.get(ds) || 0;
       const q = s.qualifyingDates.has(ds);
-      const lvl = q ? (sec >= minSec * 3 ? 3 : sec >= minSec * 2 ? 2 : 1) : sec > 0 ? 'p' : 0;
+      const lvl = q ? (sec >= minSec * 3 ? 3 : sec >= minSec * 2 ? 2 : 1) : sec > 0 || sessionDays.has(ds) ? 'p' : 0;
       const missed = !q && ds < today && first && ds >= first;
       const cls = ['cal-cell', `lv-${lvl}`, ds === today && 'today', missed && 'missed', ds === selected && 'sel', ds > today && 'future'].filter(Boolean).join(' ');
-      const label = `${month + 1}月${d}日: ${q ? `done, ${formatDuration(sec)}` : sec ? `${formatDuration(sec)}, too short` : missed ? 'missed' : 'no entry'}`;
+      const label = `${month + 1}月${d}日: ${q ? 'done' : sec || sessionDays.has(ds) ? 'too short' : missed ? 'missed' : 'no entry'}`;
       cells.push(html`<button class="${cls}" data-day="${ds}" aria-label="${label}" ${ds === selected ? raw('aria-pressed="true"') : ''}><span>${d}</span></button>`);
     }
     const dayEntries = app.entries.filter((e) => e.date === selected).sort((a, b) => a.createdAt - b.createdAt);
+    const daySessions = app.sessions.filter((x) => x.date === selected).sort((a, b) => a.createdAt - b.createdAt);
     const isCurMonth = year === t.getFullYear() && month === t.getMonth();
 
     root.innerHTML = String(html`
@@ -55,8 +65,8 @@ export async function render(root, app) {
       </section>
       <section>
         <h2 class="section-title" lang="ja">${formatDateJa(selected)}</h2>
-        ${dayEntries.length ? html`<ul class="entry-list">${dayEntries.map((e) => entryItem(e, minSec))}</ul>`
-          : emptyState(selected === today ? 'Nothing yet today' : 'No entry this day', selected === today ? 'Head to Today and speak for a minute.' : '')}
+        ${dayEntries.length || daySessions.length ? html`<ul class="entry-list">${dayEntries.map((e) => entryItem(e, minSec))}${daySessions.map((x) => sessionItem(x, app, { showDate: false }))}</ul>`
+          : emptyState(selected === today ? 'Nothing yet today' : 'No entry this day', selected === today ? 'Head to Today and speak for a minute, or try a 練習 session.' : '')}
       </section>`);
   }
 
@@ -67,7 +77,7 @@ export async function render(root, app) {
     else if (b.matches('[data-next]')) { month++; if (month > 11) { month = 0; year++; } paint(); }
     else if (b.dataset.day) { selected = b.dataset.day; paint(); }
   });
-  offs.push(app.on('entries', paint), app.on('entry', paint));
+  offs.push(app.on('entries', paint), app.on('entry', paint), app.on('sessions', paint));
   paint();
   return () => offs.forEach((f) => f());
 }

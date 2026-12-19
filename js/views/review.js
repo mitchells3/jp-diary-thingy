@@ -7,6 +7,18 @@ import { emptyState } from './common.js';
 const KIND_LABEL = { correction: 'correction', vocab: 'vocab', pronunciation: 'pronunciation', pitch: 'pitch accent' };
 const GRADE_LABEL = { again: 'Again', hard: 'Hard', good: 'Good', easy: 'Easy' };
 
+/** Link back to where a card came from: a diary entry or a 練習 session (or nothing if it was deleted). */
+function sourceLink(card, app) {
+  const id = card.sourceEntryId;
+  if (!id) return '';
+  if (String(id).startsWith('s-')) {
+    const ses = app.sessions?.find((x) => x.id === id);
+    return ses ? html`<a class="small" href="#/practice/${encodeURIComponent(id)}">From practice: <span lang="ja">${ses.scenario?.titleJa || ''}</span> →</a>`
+      : html`<span class="small muted">From a practice session</span>`;
+  }
+  return html`<a class="small" href="#/entry/${encodeURIComponent(id)}">From your entry →</a>`;
+}
+
 export async function render(root, app) {
   let mode = 'home';
   let queue = [], current = null, flipped = false, done = 0, filter = '';
@@ -44,7 +56,7 @@ export async function render(root, app) {
         <span class="tag tag-${current.kind}">${KIND_LABEL[current.kind] || current.kind}</span>
         <p class="fc-front" lang="ja">${current.front}</p>
         ${flipped ? html`<hr><p class="fc-back" lang="ja">${current.back}</p>${current.note ? html`<p class="fc-note">${current.note}</p>` : ''}
-          ${current.sourceEntryId ? html`<a class="small" href="#/entry/${encodeURIComponent(current.sourceEntryId)}">From your entry →</a>` : ''}`
+          ${sourceLink(current, app)}`
           : html`<p class="muted fc-hint">Say it out loud, then tap to check</p>`}
       </section>
       ${flipped ? html`<div class="grades">${GRADES.map((g) => html`<button class="grade grade-${g}" data-grade="${g}"><b>${GRADE_LABEL[g]}</b><small>${iv[g]}</small></button>`)}</div>`

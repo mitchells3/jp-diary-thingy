@@ -155,3 +155,82 @@ Targets live in settings key `targets` (array) with `todayTarget {date,id}` and 
 Created from `analysis.nextTargets` (or seeded from past corrections if none exist). One active target
 is shown on Today; `entry.target {id, ja, meaning}` snapshots it at record time and is sent to Gemini,
 which returns `targetCheck`. Mastered after MASTER_AFTER (3) correct uses on different days.
+
+---------------------------------------------------------------------------------------------------
+# v2 feature: 練習 Practice tab (output practice in longer, non-diary sessions)
+
+User decisions: the user chooses the format each time (conversation scenario OR drill set); light per-turn
+correction + full end summary; open-ended length (ends when the user taps End); AI replies spoken via free
+browser TTS; uses practice targets; mistakes become review cards; sessions count toward the streak.
+**Key patterns for a session must come from a model ("textbook") response to that scenario/prompt** —
+never random grammar. An existing active target is used only if it genuinely fits that model response.
+
+Work dir for agents: /home/claude/hanashi-nikki (has tests/). Lead syncs to the deploy repo afterwards.
+
+## Ownership
+| Owner | Files |
+|---|---|
+| Practice-AI agent | `js/practice-ai.js` (new), additive exports in `js/ai.js` (don't change existing behaviour), `tests/practice-ai.test.mjs` |
+| Practice-UI agent | `js/views/practice.js`, `js/views/session.js` (new), `js/tts.js` (new), `js/app.js`, `js/db.js`, `js/util.js`, `js/views/calendar.js`, `js/views/review.js`, `js/views/settings.js`, `js/views/icons.js`, `styles.css`, `sw.js`, `tests/mocks/practice-ai.js`, `tests/practice*.py`, `tests/app.test.mjs` |
+
+## js/practice-ai.js (Practice-AI agent)
+```js
+export const SCENARIOS // array, ~12 conversation + ~4 drill sets:
+// { id, kind:'conversation'|'drill', titleJa, titleEn, descEn, register:'casual'|'polite',
+//   aiRole (English, for the model), userRole (English, shown to user), drillType?:'qa'|'translate'|'describe'|'opinion' }
+export const PRACTICE_MIN_TURNS = 5 // user turns needed for a session to count toward the streak
+
+export async function prepareSession({ apiKey, model, scenario, level, activeTargets /*[{id, ja, meaning}]*/, recentMistakes, signal })
+// TEXT-ONLY call. -> SessionPrep:
+// { modelAnswer:{ja,en},      // a natural "textbook" response to the scenario's opening/first prompt at the user's level
+//   keyPatterns:[{ ja, meaning, example, exampleEn, why, targetId|null }],  // 2-4, each MUST appear in modelAnswer.ja;
+//                              // targetId set only when an existing active target genuinely appears in the model answer
+//   opening:{ ja, en },        // the AI's first line (conversation) or first drill prompt (drill; for 'translate' en is the sentence to translate)
+//   showEnFirst:boolean,       // true for translate drills (the English is the prompt)
+//   tip: string }              // one-line English tip for this session
+
+export async function practiceTurn({ apiKey, model, scenario, level, prep, history /*[{role:'ai'|'user', ja}]*/,
+                                     input /*{ text } | { wavBlob, durationSec }*/, signal, onProgress })
+// One call per user turn. Audio turns send the WAV inline + history as text; typed turns are text-only. -> TurnResult:
+// { heard: string,            // the user's turn in Japanese as said/typed (transcribed for audio, verbatim incl. mistakes)
+//   reply: { ja, en, showEn:boolean },   // AI's next line in character / next drill prompt (+ brief reaction)
+//   correction: { needed:boolean, corrected:string, note:string /*1 short English sentence*/,
+//                 type:'grammar'|'particle'|'conjugation'|'vocab'|'word_choice'|'register'|'other'|'none' },
+//   pronunciation: [{ word, issue, tip }],  // audio turns only, 0-2 items, only if clearly heard
+//   patternsUsed: [{ ja, correct:boolean, note }],  // which prep.keyPatterns this turn used
+//   suggestion: { ja, en } }  // one possible thing the user could say next (shown only if they tap Hint)
+
+export async function summarizeSession({ apiKey, model, scenario, level, prep, turns, signal })
+// TEXT-ONLY. turns = full transcript incl. per-turn corrections. -> SessionSummary:
+// { summary, strengths:[], focusNext, scores:{ grammar, vocabulary, fluency, naturalness } /*0-100, N-level calibrated*/,
+//   patternResults:[{ ja, targetId|null, used:boolean, correct:boolean, note }],
+//   cards:[ same shape as Analysis.cards ], nextTargets:[ same shape as Analysis.nextTargets ] }
+```
+Reuse ai.js transport: model fallback on 404/429/5xx/timeouts, AIError codes, x-goog-api-key header,
+responseFormat JSON schema (with the same fallback), thinking low, normalisation (never return garbage).
+
+## Session record — IndexedDB store `sessions` (keyPath `id`, index `date`), DB_VERSION 2 (Practice-UI agent)
+```ts
+Session = { id:`s-${createdAt}`, date:'YYYY-MM-DD', createdAt, endedAt:number|null, scenarioId,
+  scenario:{ titleJa, titleEn, kind }, prep:SessionPrep|null,
+  turns:[{ role:'ai'|'user', ja, en?, showEn?, mode?:'text'|'voice', audioId?, durationSec?, at,
+           correction?, pronunciation?, patternsUsed?, suggestion? }],
+  summary:SessionSummary|null, status:'active'|'ended'|'summarized', error:string|null }
+```
+Voice-turn audio goes in the existing `audio` store (16 kHz WAV). Saved after EVERY turn (closing the app loses nothing;
+menu offers Resume). Export/import/delete-all include sessions. Streak: a session with ≥ PRACTICE_MIN_TURNS user
+turns qualifies its date (app.streaks() feeds pseudo-entries into computeStreaks). Calendar day list shows sessions.
+After summary: patternResults with targetId → targets.applyCheck (entryId = session id); summary.nextTargets →
+mergeSuggestions; summary.cards → review cards (sourceEntryId = session id; Review must not break on it).
+
+## js/tts.js (Practice-UI agent)
+`isTTSAvailable()`, `unlockTTS()` (call inside a user gesture — iOS), `speak(text, {rate})` → Promise, `stopSpeaking()`,
+picks the best ja-JP voice. Settings: `autoSpeak` (default true), `ttsRate` (default 0.95).
+
+## Routes / UI (Practice-UI agent)
+Tab bar gets 練習 Practice as 2nd tab (6 tabs; must fit 375px). `#/practice` = menu (Conversations / Drills,
+Resume banner, past sessions). `#/practice/<sessionId>` = live chat (or read-only review when ended).
+Live chat: prep card (key-pattern chips, model answer behind a "Show model answer" toggle, tip); AI bubbles with ▶ speak
+and EN toggle; user bubbles with a small "✓ / fix" chip that expands the correction; pattern chips light up when used
+correctly; composer with Japanese text box (never send on Enter while IME composing) + mic (tap to start/stop, live level)
++ Hint button; End → summary screen. Same friendly AI error handling + retry for a failed turn (keep the user's input).

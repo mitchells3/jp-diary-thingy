@@ -3,6 +3,7 @@ import { MASTER_AFTER as T_MASTER } from '../targets.js';
 import { html, raw, formatBytes, localDateStr } from '../util.js';
 import { downloadICS, requestNotificationPermission, notificationsSupported } from '../reminders.js';
 import { icons } from './icons.js';
+import { isTTSAvailable, japaneseVoiceInfo, speak, unlockTTS } from '../tts.js';
 
 const LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
 const MIN_OPTIONS = [30, 45, 60, 90, 120, 180, 300];
@@ -81,6 +82,15 @@ export async function render(root, app) {
           <select class="input" data-min>${MIN_OPTIONS.map((m) => html`<option value="${m}" ${Number(s.minSeconds) === m ? 'selected' : ''}>${m < 60 ? `${m} seconds` : `${m / 60} minute${m > 60 ? 's' : ''}`}</option>`)}</select></label>
       </section>
 
+      <section class="card" data-practice-card>
+        <h2 class="card-title">${raw(icons.speaker)} <span lang="ja">練習</span> · Practice voice</h2>
+        <label class="check"><input type="checkbox" data-autospeak ${s.autoSpeak === false ? '' : 'checked'}> Read the AI’s replies aloud automatically</label>
+        <label class="field"><span>Voice speed <b data-ratelabel>${Number(s.ttsRate || 0.95).toFixed(2)}×</b></span>
+          <input class="range" type="range" min="0.6" max="1.3" step="0.05" value="${Number(s.ttsRate || 0.95)}" data-rate aria-label="Voice speed"></label>
+        <button class="btn btn-secondary btn-wide" data-testvoice>Test voice</button>
+        <p class="small muted" data-voicenote>Replies use your phone’s built-in Japanese voice (free, works offline).</p>
+      </section>
+
       <section class="card" data-targets-card>${targetsCardFor(app)}</section>
 
       <section class="card">
@@ -117,8 +127,8 @@ export async function render(root, app) {
     if (pb) { pb.disabled = persisted; pb.textContent = persisted ? 'Storage is persistent ✓' : 'Keep my data safe (persistent storage)'; }
     if (!el) return;
     el.textContent = est
-      ? `${app.entries.length} entries · ${app.cards.length} cards · using ${formatBytes(est.usage)}${est.quota ? ` of ~${formatBytes(est.quota)}` : ''}${persisted ? ' · persistent' : ' · may be cleared by the browser if space runs low'}`
-      : `${app.entries.length} entries · ${app.cards.length} cards`;
+      ? `${app.entries.length} entries · ${app.sessions.length} practice sessions · ${app.cards.length} cards · using ${formatBytes(est.usage)}${est.quota ? ` of ~${formatBytes(est.quota)}` : ''}${persisted ? ' · persistent' : ' · may be cleared by the browser if space runs low'}`
+      : `${app.entries.length} entries · ${app.sessions.length} practice sessions · ${app.cards.length} cards`;
   }
 
   async function loadModels() {
@@ -184,6 +194,19 @@ export async function render(root, app) {
           setKeyStatus(app.friendlyAIError(e), 'bad');
         }
       } finally { b.disabled = false; }
+    } else if (b.matches('[data-testvoice]')) {
+      const note = root.querySelector('[data-voicenote]');
+      if (!isTTSAvailable()) { note.textContent = 'This browser has no speech synthesis, so replies can’t be read aloud. You can still read them.'; note.className = 'small key-status bad'; return; }
+      unlockTTS(); // inside the tap (iOS)
+      const p = speak('こんにちは。今日も一緒に練習しましょう。', { rate: Number(app.settings.ttsRate) || 0.95 });
+      const info = await japaneseVoiceInfo();
+      if (info.available) { note.textContent = `Voice: ${info.voiceName}.`; note.className = 'small muted'; }
+      else {
+        note.textContent = isIOS ? 'No Japanese voice is installed. On iPhone: Settings → Accessibility → Spoken Content → Voices → Japanese → download Kyoko or O-ren (Enhanced sounds best).'
+          : 'No Japanese voice found. Install one in your system’s text-to-speech settings (Android: Settings → System → Languages → Text-to-speech → Google → Install voice data → Japanese).';
+        note.className = 'small key-status warn';
+      }
+      await p;
     } else if (b.matches('[data-clearkey]')) {
       const ok = await app.confirm({ title: 'Remove API key?', body: 'New entries will be saved but not analyzed.', ok: 'Remove', danger: true });
       if (!ok) return;
@@ -220,7 +243,7 @@ export async function render(root, app) {
         app.toast(`Export failed: ${e.message}`, { kind: 'error' });
       } finally { paint(); }
     } else if (b.matches('[data-wipe]')) {
-      const ok = await app.confirm({ title: 'Delete ALL data?', body: 'Every entry, recording, flashcard and setting (including your API key) will be erased from this device. This cannot be undone. Export a backup first if unsure.', ok: 'Delete everything', danger: true });
+      const ok = await app.confirm({ title: 'Delete ALL data?', body: 'Every entry, practice session, recording, flashcard and setting (including your API key) will be erased from this device. This cannot be undone. Export a backup first if unsure.', ok: 'Delete everything', danger: true });
       if (!ok) return;
       await app.db.deleteAll();
       await app.reloadAll();
@@ -229,10 +252,15 @@ export async function render(root, app) {
     }
   });
 
+  root.addEventListener('input', (ev) => {
+    if (ev.target.matches('[data-rate]')) { const l = root.querySelector('[data-ratelabel]'); if (l) l.textContent = `${Number(ev.target.value).toFixed(2)}×`; }
+  });
   root.addEventListener('change', async (ev) => {
     const t = ev.target;
     if (t.matches('[data-model]')) { await app.setSetting('model', t.value); app.toast(`Model: ${t.value}`); }
     else if (t.matches('[data-level]')) await app.setSetting('level', t.value);
+    else if (t.matches('[data-autospeak]')) await app.setSetting('autoSpeak', t.checked);
+    else if (t.matches('[data-rate]')) await app.setSetting('ttsRate', Number(t.value));
     else if (t.matches('[data-tenabled]')) { await app.setSetting('targetsEnabled', t.checked); }
     else if (t.matches('[data-min]')) { await app.setSetting('minSeconds', Number(t.value)); }
     else if (t.matches('[data-time]')) { await app.setSetting('reminderTime', t.value || '20:00'); app.toast('Reminder time saved. Re-add the calendar reminder if you used one.'); }
@@ -242,7 +270,7 @@ export async function render(root, app) {
         const data = JSON.parse(await f.text());
         const r = await app.db.importAll(data);
         await app.reloadAll();
-        app.toast(`Imported ${r.entries} entries, ${r.cards} cards.`);
+        app.toast(`Imported ${r.entries} entries, ${r.sessions || 0} practice sessions, ${r.cards} cards.`);
         paint();
       } catch (e) {
         app.toast(e instanceof SyntaxError ? 'That file isn’t valid JSON.' : `Import failed: ${e.message}`, { kind: 'error' });

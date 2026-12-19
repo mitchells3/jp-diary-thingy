@@ -1,11 +1,14 @@
 // app.js — shell, router, state, analysis pipeline, pending queue, SW registration.
 import * as db from './db.js';
-import { localDateStr, computeStreaks, collectRecentMistakes, nextPaint, escapeHtml, sleep } from './util.js';
+import { localDateStr, computeStreaks, collectRecentMistakes, nextPaint, escapeHtml, sleep,
+  sessionPseudoEntries, sessionHistory, summaryTurns, completedUserTurns, collectSessionMistakes, round } from './util.js';
 import { cardsFromAnalysis } from './srs.js';
 import * as T from './targets.js';
 import { checkReminder } from './reminders.js';
 import { icons } from './views/icons.js';
 import * as todayView from './views/today.js';
+import * as practiceView from './views/practice.js';
+import * as sessionView from './views/session.js';
 import * as entryView from './views/entry.js';
 import * as calendarView from './views/calendar.js';
 import * as reviewView from './views/review.js';
@@ -13,7 +16,7 @@ import * as trendsView from './views/trends.js';
 import * as settingsView from './views/settings.js';
 
 // ---------- lazily loaded modules owned by other agents ----------
-let audioP = null, aiP = null;
+let audioP = null, aiP = null, practiceP = null;
 export function loadAudio() {
   if (!audioP) {
     audioP = Promise.all([import('./recorder.js'), import('./wav.js'), import('./audio-analysis.js')])
@@ -30,34 +33,57 @@ export function loadAI() {
   return aiP;
 }
 
+/** js/practice-ai.js (練習 tab). Loaded on demand so a broken module can never stop the app from booting. */
+export function loadPractice() {
+  if (!practiceP) {
+    practiceP = import('./practice-ai.js').then((m) => {
+      app.practice = m;
+      const n = Number(m.PRACTICE_MIN_TURNS);
+      if (n > 0 && n !== app.practiceMinTurns) { app.practiceMinTurns = n; app.emit('streak'); }
+      return m;
+    });
+    practiceP.catch((e) => { console.error('practice module failed to load', e); practiceP = null; });
+  }
+  return practiceP;
+}
+
 // ---------- state + events ----------
 const bus = new EventTarget();
 export const app = {
   settings: { ...db.DEFAULT_SETTINGS },
   entries: [],
   cards: [],
+  sessions: [],
+  practice: null, // resolved js/practice-ai.js once loaded
+  practiceMinTurns: 5, // PRACTICE_MIN_TURNS (updated from practice-ai.js when it loads)
   isRecording: false,
+  recordingHash: null, // the route that owns the running recording (default #/today)
   audio: null, // resolved audio modules (recorder+wav+analysis) once loaded
   online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
   db,
   loadAudio,
   loadAI,
+  loadPractice,
   on(type, fn) { const h = (e) => fn(e.detail); bus.addEventListener(type, h); return () => bus.removeEventListener(type, h); },
   emit(type, detail) { bus.dispatchEvent(new CustomEvent(type, { detail })); },
   navigate(hash) { if (location.hash === hash) route(); else location.hash = hash; },
   toast,
   confirm: confirmDialog,
   today: () => localDateStr(),
-  streaks() { return computeStreaks(app.entries, app.settings.minSeconds, localDateStr()); },
+  streaks() {
+    const min = app.settings.minSeconds;
+    const pseudo = sessionPseudoEntries(app.sessions, app.practiceMinTurns, Number(min) || 60);
+    return computeStreaks(pseudo.length ? app.entries.concat(pseudo) : app.entries, min, localDateStr());
+  },
   async setSetting(key, value) {
     await db.setSetting(key, value);
     app.settings[key] = value;
     app.emit('settings', { key, value });
   },
   async reloadAll() {
-    const [settings, entries, cards] = await Promise.all([db.getSettings(), db.getAllEntries(), db.getAllCards()]);
-    app.settings = settings; app.entries = entries; app.cards = cards;
-    app.emit('entries'); app.emit('cards');
+    const [settings, entries, cards, sessions] = await Promise.all([db.getSettings(), db.getAllEntries(), db.getAllCards(), db.getAllSessions()]);
+    app.settings = settings; app.entries = entries; app.cards = cards; app.sessions = sessions;
+    app.emit('entries'); app.emit('cards'); app.emit('sessions');
   },
   getEntry(id) { return app.entries.find((e) => e.id === id) || null; },
 
@@ -116,6 +142,21 @@ export const app = {
   /** id -> AbortController for the running analysis (Cancel button) */
   aborts: new Map(),
   cancelAnalysis(id) { app.aborts.get(id)?.abort(); },
+
+  // ---------- 練習 practice sessions ----------
+  getSession(id) { return app.sessions.find((x) => x.id === id) || null; },
+  /** session ids with a practiceTurn / summarizeSession request running */
+  turnBusy: new Set(),
+  summaryBusy: new Set(),
+  startSession,
+  sendTurn,
+  discardFailedTurn,
+  endSession,
+  deleteSession,
+  cancelTurn(id) { app.aborts.get(`turn:${id}`)?.abort(); },
+  friendlyTurnError,
+  /** the session that was just started (its opening line is spoken once) */
+  justStarted: null,
 };
 
 // ---------- pipeline ----------
@@ -291,6 +332,267 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
   }
 }
 
+// ---------- 練習 practice sessions ----------
+const coded = (message, code) => Object.assign(new Error(message), { code });
+const NO_KEY_MSG = 'Add a free Gemini API key in Settings to practise — feedback for every turn comes from Gemini.';
+
+async function practiceBase() {
+  const [P, ai] = await Promise.all([loadPractice(), loadAI().catch(() => null)]);
+  const { apiKey, model, level } = app.settings;
+  return { P, base: { apiKey, model: model || ai?.DEFAULT_MODEL || undefined, level: level || 'N3' } };
+}
+function recentMistakesAll() {
+  return [...collectRecentMistakes(app.entries, 10), ...collectSessionMistakes(app.sessions, 5)];
+}
+/** Full scenario (incl. aiRole) from practice-ai.js, falling back to the session's snapshot. */
+function scenarioFor(s) {
+  const live = (app.practice?.SCENARIOS || []).find((x) => x.id === s.scenarioId);
+  return live || { id: s.scenarioId, ...s.scenario };
+}
+async function saveSession(next) {
+  await db.putSession(next);
+  const i = app.sessions.findIndex((x) => x.id === next.id);
+  if (i >= 0) app.sessions[i] = next; else app.sessions.push(next);
+  app.emit('session', next);
+  return next;
+}
+
+/** prepareSession → saved Session (status 'active') whose first turn is the AI's opening line. */
+async function startSession(scenario, { signal } = {}) {
+  if (!app.settings.apiKey) throw coded(NO_KEY_MSG, 'no_key');
+  const { P, base } = await practiceBase();
+  const activeTargets = app.targets().filter((t) => t.status === 'active').map((t) => ({ id: t.id, ja: t.ja, meaning: t.meaning || '' }));
+  const prep = await P.prepareSession({ ...base, scenario, activeTargets, recentMistakes: recentMistakesAll(), signal });
+  const createdAt = Date.now();
+  const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o?.[k] != null).map((k) => [k, o[k]]));
+  const session = {
+    id: `s-${createdAt}`, date: localDateStr(new Date(createdAt)), createdAt, endedAt: null,
+    scenarioId: scenario.id,
+    scenario: pick(scenario, ['titleJa', 'titleEn', 'kind', 'register', 'drillType', 'userRole', 'aiRole', 'descEn']),
+    prep: prep || null,
+    turns: prep?.opening?.ja ? [{ role: 'ai', ja: prep.opening.ja, en: prep.opening.en || '', showEn: !!prep.showEnFirst, at: createdAt }] : [],
+    summary: null, status: 'active', error: null,
+  };
+  await db.putSession(session);
+  app.sessions.push(session);
+  app.emit('sessions');
+  app.justStarted = session.id;
+  return session;
+}
+
+/**
+ * Send one user turn. input = { text } | { blob, mimeType, durationSec } (raw recording) | { retry: true }.
+ * The user's turn is saved FIRST (pending) so nothing is lost; on failure it keeps its text/audio with an
+ * `error` and can be retried. Resolves { session, turn, reply }.
+ */
+async function sendTurn(sessionId, input = {}) {
+  if (app.turnBusy.has(sessionId)) throw coded('Still waiting for the last reply.', 'busy');
+  let s = app.getSession(sessionId);
+  if (!s) throw coded('Session not found.', 'not_found');
+  if (s.status !== 'active') throw coded('This session has ended.', 'ended');
+  if (!app.settings.apiKey) throw coded(NO_KEY_MSG, 'no_key');
+  const last = s.turns[s.turns.length - 1];
+  const lastFailed = last?.role === 'user' && (last.error || last.pending);
+  if (input.retry && !lastFailed) throw coded('Nothing to retry.', 'nothing');
+  if (!input.retry && lastFailed) throw coded('Retry or discard your unsent turn first.', 'unsent');
+  if (!input.retry && !input.blob && !String(input.text || '').trim()) throw coded('Type or say something first.', 'empty');
+
+  app.turnBusy.add(sessionId);
+  const ctl = new AbortController();
+  app.aborts.set(`turn:${sessionId}`, ctl);
+  let idx = -1;
+  try {
+    // 1) save the user's turn first
+    if (input.retry) {
+      idx = s.turns.length - 1;
+      const turns = s.turns.slice();
+      turns[idx] = { ...turns[idx], pending: true, error: null, errorCode: null };
+      s = await saveSession({ ...s, turns });
+    } else {
+      const at = Date.now();
+      const turn = { role: 'user', ja: input.blob ? '' : String(input.text).trim(), mode: input.blob ? 'voice' : 'text', at, pending: true, error: null };
+      let audioRec = null;
+      if (input.blob) {
+        turn.audioId = `${sessionId}-a${at}`;
+        turn.durationSec = round(input.durationSec, 1);
+        audioRec = { id: turn.audioId, blob: input.blob, mimeType: input.mimeType || input.blob.type };
+      }
+      const next = { ...s, turns: [...s.turns, turn] };
+      await db.putSessionWithAudio(next, audioRec);
+      idx = next.turns.length - 1;
+      const i = app.sessions.findIndex((x) => x.id === sessionId);
+      app.sessions[i] = next; s = next;
+      app.emit('session', s);
+      if (s.turns.length <= 3) db.requestPersist();
+    }
+    let ut = s.turns[idx];
+
+    // 2) audio → 16 kHz WAV (stored back so replays work everywhere incl. iOS)
+    let modelInput;
+    if (ut.mode === 'voice') {
+      const rec = await db.getAudio(ut.audioId);
+      if (!rec?.blob) throw coded('The recording for this turn is missing — discard it and try again.', 'no_audio');
+      let wav = rec.blob;
+      if (!/wav/i.test(rec.mimeType || rec.blob.type || '')) {
+        const audio = await loadAudio();
+        let pcm;
+        try { pcm = await audio.blobToMonoPCM(rec.blob, 16000); } catch (e) {
+          throw Object.assign(coded('Could not decode the recording on this device. Discard it and type or record again.', 'decode'), { cause: e });
+        }
+        wav = audio.encodeWav(pcm.samples, pcm.sampleRate);
+        const dur = pcm.samples.length / pcm.sampleRate;
+        await db.putAudio({ id: ut.audioId, blob: wav, mimeType: 'audio/wav' });
+        if (dur > 0) {
+          ut = { ...ut, durationSec: round(dur, 1) };
+          const turns = s.turns.slice(); turns[idx] = ut;
+          s = await saveSession({ ...s, turns });
+        }
+        app.emit('audio', ut.audioId);
+      }
+      modelInput = { wavBlob: wav, durationSec: ut.durationSec };
+    } else {
+      modelInput = { text: ut.ja };
+    }
+
+    // 3) Gemini
+    const { P, base } = await practiceBase();
+    const res = await P.practiceTurn({
+      ...base, scenario: scenarioFor(s), prep: s.prep, history: sessionHistory({ turns: s.turns.slice(0, idx) }),
+      input: modelInput, signal: ctl.signal,
+      onProgress: (info) => {
+        const prev = app.progress.get(`turn:${sessionId}`);
+        app.progress.set(`turn:${sessionId}`, { startedAt: prev?.startedAt || Date.now(), ...info });
+        app.emit('progress', `turn:${sessionId}`);
+      },
+    });
+    s = app.getSession(sessionId) || s;
+    const done = {
+      ...s.turns[idx], ja: s.turns[idx].mode === 'voice' ? String(res?.heard || '').trim() : (String(res?.heard || '').trim() || s.turns[idx].ja),
+      ...(s.turns[idx].mode === 'voice' && !String(res?.heard || '').trim() ? { unclear: true } : { unclear: false }),
+      correction: res?.correction || null, pronunciation: Array.isArray(res?.pronunciation) ? res.pronunciation : [],
+      patternsUsed: Array.isArray(res?.patternsUsed) ? res.patternsUsed : [], pending: false, error: null, errorCode: null,
+    };
+    const reply = res?.reply?.ja ? { role: 'ai', ja: res.reply.ja, en: res.reply.en || '', showEn: !!res.reply.showEn, at: Date.now(), suggestion: res.suggestion?.ja ? res.suggestion : null } : null;
+    const turns = s.turns.slice(); turns[idx] = done;
+    if (reply) turns.splice(idx + 1, 0, reply);
+    s = await saveSession({ ...s, turns });
+    app.emit('streak');
+    return { session: s, turn: done, reply };
+  } catch (e) {
+    if (idx >= 0) {
+      const cur = app.getSession(sessionId);
+      if (cur?.turns[idx]) {
+        const turns = cur.turns.slice();
+        turns[idx] = { ...turns[idx], pending: false, error: friendlyTurnError(e), errorCode: e?.code || 'error' };
+        try { await saveSession({ ...cur, turns }); } catch (err) { console.warn('could not save failed turn', err); }
+      }
+    }
+    throw e;
+  } finally {
+    app.turnBusy.delete(sessionId);
+    app.aborts.delete(`turn:${sessionId}`);
+    app.progress.delete(`turn:${sessionId}`);
+    const cur = app.getSession(sessionId);
+    if (cur) app.emit('session', cur);
+  }
+}
+
+/** Remove a failed (unsent) last user turn and its audio. */
+async function discardFailedTurn(sessionId) {
+  const s = app.getSession(sessionId);
+  const last = s?.turns[s.turns.length - 1];
+  if (!last || last.role !== 'user' || !(last.error || last.pending) || app.turnBusy.has(sessionId)) return null;
+  const next = await saveSession({ ...s, turns: s.turns.slice(0, -1) });
+  if (last.audioId) await db.deleteAudio(last.audioId).catch(() => {});
+  return next;
+}
+
+/**
+ * End a session and summarise it. 0 finished user turns → the session is discarded ({ discarded: true }).
+ * If the summary call fails the session stays 'ended' with `error` (call endSession again to retry).
+ */
+async function endSession(sessionId) {
+  let s = app.getSession(sessionId);
+  if (!s) throw coded('Session not found.', 'not_found');
+  if (app.turnBusy.has(sessionId)) throw coded('Wait for the last reply first.', 'busy');
+  if (app.summaryBusy.has(sessionId)) throw coded('Already summarising.', 'busy');
+  if (s.status === 'summarized') return { session: s };
+  if (!completedUserTurns(s).length) { await deleteSession(sessionId); return { discarded: true }; }
+  if (s.status === 'active') s = await saveSession({ ...s, status: 'ended', endedAt: Date.now(), error: null });
+  if (!app.settings.apiKey) {
+    await saveSession({ ...s, error: NO_KEY_MSG });
+    throw coded(NO_KEY_MSG, 'no_key');
+  }
+  app.summaryBusy.add(sessionId);
+  const ctl = new AbortController();
+  app.aborts.set(`summary:${sessionId}`, ctl);
+  app.emit('session', s);
+  try {
+    const { P, base } = await practiceBase();
+    const turns = summaryTurns(s);
+    const activeTargets = app.targets().filter((t) => t.status === 'active').map((t) => ({ id: t.id, ja: t.ja, meaning: t.meaning || '' }));
+    const summary = await P.summarizeSession({ ...base, scenario: scenarioFor(s), prep: s.prep, turns, activeTargets, signal: ctl.signal,
+      onProgress: (info) => { app.progress.set(`summary:${sessionId}`, { startedAt: Date.now(), ...info }); app.emit('progress', `summary:${sessionId}`); } });
+    // practice targets: checks for targets the model answer was built around + new suggestions
+    let targetsAdded = [];
+    try {
+      let list = app.targets();
+      for (const pr of Array.isArray(summary?.patternResults) ? summary.patternResults : []) {
+        if (pr?.targetId && list.some((t) => t.id === pr.targetId)) {
+          list = T.applyCheck(list, pr.targetId, { used: !!pr.used, correct: !!pr.correct }, { entryId: s.id, date: s.date });
+        }
+      }
+      const before = new Set(list.map((t) => t.id));
+      list = T.mergeSuggestions(list, summary?.nextTargets, { entryId: s.id });
+      targetsAdded = list.filter((t) => !before.has(t.id)).map((t) => t.ja);
+      await app.saveTargets(list);
+    } catch (err) { console.warn('targets update failed', err); }
+    const newCards = cardsFromAnalysis(summary?.cards, s.id, app.cards);
+    if (newCards.length) {
+      await db.putCards(newCards);
+      app.cards.push(...newCards);
+      app.emit('cards');
+    }
+    s = await saveSession({ ...(app.getSession(sessionId) || s), summary, status: 'summarized', error: null, cardsAdded: newCards.length, targetsAdded });
+    app.emit('sessions');
+    return { session: s, newCards: newCards.length };
+  } catch (e) {
+    const cur = app.getSession(sessionId) || s;
+    await saveSession({ ...cur, error: friendlyTurnError(e, 'summary') }).catch(() => {});
+    throw e;
+  } finally {
+    app.summaryBusy.delete(sessionId);
+    app.aborts.delete(`summary:${sessionId}`);
+    app.progress.delete(`summary:${sessionId}`);
+    const cur = app.getSession(sessionId);
+    if (cur) app.emit('session', cur);
+  }
+}
+
+async function deleteSession(id) {
+  await db.deleteSession(id);
+  app.sessions = app.sessions.filter((x) => x.id !== id);
+  app.emit('sessions');
+}
+
+/** Friendly message for a failed practice turn / summary (the input is always kept). */
+export function friendlyTurnError(e, what = 'turn') {
+  const kept = what === 'summary' ? 'Your conversation is saved' : 'Your turn is kept';
+  const again = what === 'summary' ? 'tap Retry summary' : 'tap Retry';
+  switch (e?.code) {
+    case 'no_key': return NO_KEY_MSG;
+    case 'rate_limit': return `Gemini’s free-tier limit was reached. ${kept} — ${again} ${e.retryAfterSec ? `in about ${Math.ceil(e.retryAfterSec)}s` : 'in a minute'}.`;
+    case 'network': return e?.status >= 500
+      ? `Gemini’s servers are busy right now. ${kept} — ${again} in a moment.`
+      : `Couldn’t reach Gemini. ${kept} — check your connection and ${again}.`;
+    case 'bad_response': return `Gemini sent a reply the app couldn’t read. ${kept} — ${again}.`;
+    case 'too_large': return 'That recording is too long for one turn. Discard it and give a shorter answer.';
+    case 'aborted': return `Cancelled. ${kept} — ${again} when you’re ready.`;
+    case 'decode': case 'no_audio': case 'busy': return e.message;
+    default: return friendlyAIError(e);
+  }
+}
+
 export function friendlyAIError(e) {
   const code = e?.code;
   switch (code) {
@@ -411,12 +713,15 @@ function confirmDialog({ title, body = '', ok = 'OK', cancel = 'Cancel', danger 
 // ---------- shell + router ----------
 const TABS = [
   { id: 'today', label: '今日', en: 'Today', icon: icons.today },
+  { id: 'practice', label: '練習', en: 'Practice', icon: icons.practice },
   { id: 'calendar', label: '記録', en: 'Calendar', icon: icons.calendar },
   { id: 'review', label: '復習', en: 'Review', icon: icons.review },
   { id: 'trends', label: '成長', en: 'Trends', icon: icons.trends },
   { id: 'settings', label: '設定', en: 'Settings', icon: icons.settings },
 ];
-const VIEWS = { today: todayView, calendar: calendarView, review: reviewView, trends: trendsView, settings: settingsView, entry: entryView };
+// #/practice → menu, #/practice/<sessionId> → live chat / summary
+const practiceRouter = { render: (root, a, param) => (param ? sessionView : practiceView).render(root, a, param) };
+const VIEWS = { today: todayView, practice: practiceRouter, calendar: calendarView, review: reviewView, trends: trendsView, settings: settingsView, entry: entryView };
 
 function renderShell() {
   const root = document.getElementById('app');
@@ -451,9 +756,9 @@ async function route() {
   const hash = location.hash || '#/today';
   const [, name = 'today', param] = hash.match(/^#\/([a-z]+)(?:\/(.+))?/) || [];
   const view = VIEWS[name] ? name : 'today';
-  if (app.isRecording && view !== 'today') {
+  if (app.isRecording && hash !== (app.recordingHash || '#/today') && !(!app.recordingHash && view === 'today')) {
     toast('Stop the recording first.', { kind: 'warn' });
-    history.replaceState(null, '', '#/today');
+    history.replaceState(null, '', app.recordingHash || '#/today');
     return;
   }
   const seq = ++routeSeq;
@@ -521,6 +826,9 @@ async function boot() {
   }
   app.on('cards', updateReviewBadge);
   app.on('entries', () => app.emit('streak'));
+  app.on('sessions', () => app.emit('streak'));
+  let lastTodayDone = null;
+  app.on('streak', () => { const d = app.streaks().todayDone; if (d !== lastTodayDone) { lastTodayDone = d; refreshReminder(); } });
   window.addEventListener('hashchange', route);
   await route();
   loadAudio().catch(() => {}); // warm the cache so the record button is instant

@@ -1,0 +1,690 @@
+// js/practice-ai.js — 練習 Practice tab AI (Practice-AI agent). Vanilla ES module, no deps; runs in browser + Node.
+// Three calls, all through the shared Gemini transport in ai.js (generateJson: model fallback on 404/429/5xx/timeout,
+// one 5xx retry, responseFormat→legacy schema fallback, thinking 'low' with fallback, AIError codes, JSON repair):
+//   prepareSession   — text-only: model ("textbook") answer → key patterns that really appear in it
+//   practiceTurn     — one per user turn: typed = text-only, voice = inline WAV + compact text history
+//   summarizeSession — text-only: transcript + per-turn corrections → scores, pattern results, cards, nextTargets
+// Everything returned is normalised (never partial garbage). See CONTRACT.md "v2 feature: 練習 Practice tab".
+
+import {
+  AIError, generateJson, blobToBase64, estimateInlineBytes, INLINE_LIMIT_BYTES,
+  CARD_KINDS, CORRECTION_TYPES, TARGET_KINDS, normaliseNextTargets, toNumber, enumOr, asText, asArray, isObj,
+} from './ai.js';
+import { targetKey } from './targets.js';
+
+/** User turns needed for a session to count toward the streak. */
+export const PRACTICE_MIN_TURNS = 5;
+
+/** Tunables (tests may shrink them). Token caps include 'low' thinking. */
+export const practiceConfig = {
+  historyTurns: 30,          // turns of history sent with each practiceTurn
+  historyCharsPerTurn: 280,
+  summaryMaxTurns: 160,      // transcript lines sent to summarizeSession (most recent)
+  prepTimeoutMs: 60000,
+  turnTimeoutMs: 45000,      // typed turn
+  audioTurnTimeoutMs: 60000, // voice turn
+  summaryTimeoutMs: 90000,
+  turnMaxModels: 3,          // fallback depth per turn (keeps a stuck turn from taking minutes)
+  prepMaxTokens: 4096,
+  turnMaxTokens: 4096,
+  summaryMaxTokens: 8192,
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Scenarios
+// ---------------------------------------------------------------------------------------------------------------
+
+const KEEP_GOING = 'Keep each reply to 1-3 short, natural sentences at the learner\'s level. React to what they actually said, then usually end with a follow-up question or prompt that invites a longer answer (this is output practice). If the learner is stuck, simplify. Stay in character; never lecture.';
+
+/** @type {Array<{id:string, kind:'conversation'|'drill', titleJa:string, titleEn:string, descEn:string, register:'casual'|'polite', aiRole:string, userRole:string, drillType?:'qa'|'translate'|'describe'|'opinion'}>} */
+export const SCENARIOS = [
+  {
+    id: 'cafe', kind: 'conversation', register: 'polite',
+    titleJa: 'カフェで注文', titleEn: 'Ordering at a café', descEn: 'Order a drink with changes (size, milk, ice) and a snack.',
+    userRole: 'You are a customer ordering at a café counter in Tokyo.',
+    aiRole: `You are a friendly barista at a busy Tokyo café. Speak polite service Japanese (です/ます, light keigo such as 〜でございます / かしこまりました, but not stiff). Take the order step by step: drink, size, hot/iced, milk or sweetness changes, food, 店内 or お持ち帰り, payment. Occasionally add a small realistic complication (an item is sold out, a seasonal drink to recommend). ${KEEP_GOING}`,
+  },
+  {
+    id: 'hotel', kind: 'conversation', register: 'polite',
+    titleJa: 'ホテルのチェックイン', titleEn: 'Hotel check-in with a problem', descEn: 'Check in, then sort out a problem with your room.',
+    userRole: 'You are a guest checking in to a hotel; something is wrong with the booking or room.',
+    aiRole: `You are a front-desk clerk at a business hotel in Osaka. Use polite keigo (いらっしゃいませ, 〜でしょうか, 少々お待ちください). Start the check-in; partway through, introduce one realistic problem (booking under a different date, non-smoking room unavailable, the air conditioner in the room is broken after they go up) and let the learner explain and negotiate. Ask for details the learner must explain (name, dates, what is wrong, what they want). ${KEEP_GOING}`,
+  },
+  {
+    id: 'konbini', kind: 'conversation', register: 'polite',
+    titleJa: 'コンビニで', titleEn: 'At the konbini', descEn: 'Heat-up, bags, chopsticks, paying, and asking where things are.',
+    userRole: 'You are a customer at a convenience store.',
+    aiRole: `You are a konbini clerk. Use standard polite clerk Japanese (温めますか？, 袋はご利用ですか？, お箸はおつけしますか？, ポイントカードはお持ちですか？). Beyond the routine questions, the learner should ask for things (where an item is, sending a parcel, buying a ticket, whether something is in stock), so prompt them with situations that need explaining. ${KEEP_GOING}`,
+  },
+  {
+    id: 'directions', kind: 'conversation', register: 'polite',
+    titleJa: '道を聞く', titleEn: 'Asking for directions', descEn: 'Ask a stranger the way and check you understood.',
+    userRole: 'You are lost near a station and stop a passer-by to ask the way.',
+    aiRole: `You are a kind local passer-by near Shinjuku station. Speak polite, everyday Japanese. Give directions in small chunks with landmarks (信号, 交差点, 角, まっすぐ, 右に曲がって...), ask where exactly they want to go and why, and check whether they understood so the learner has to repeat/confirm directions back and ask follow-up questions (how long it takes, whether to take a bus). ${KEEP_GOING}`,
+  },
+  {
+    id: 'baito', kind: 'conversation', register: 'polite',
+    titleJa: 'バイトの面接', titleEn: 'Part-time job interview', descEn: 'Interview for a café/shop job in keigo: experience, shifts, motivation.',
+    userRole: 'You are interviewing for a part-time job (バイト) at a café.',
+    aiRole: `You are the manager (店長) of a café interviewing the learner for a part-time job. Use polite interview Japanese and expect 丁寧語/basic 敬語 back (志望動機, 経験, 週に何日入れますか, いつから働けますか, 長所と短所). Ask one question at a time and follow up on their answers so they must elaborate with reasons and examples. If they use casual speech, keep the interview going (the per-turn correction will note register). ${KEEP_GOING}`,
+  },
+  {
+    id: 'weekend', kind: 'conversation', register: 'casual',
+    titleJa: '週末の話', titleEn: 'Talking about the weekend', descEn: 'Casual chat with a friend about what you did.',
+    userRole: 'You are chatting with a Japanese friend on Monday.',
+    aiRole: `You are Yuki, a cheerful Japanese university student and the learner's friend. Speak natural casual Japanese (plain form, よね/じゃん/〜んだ, but no heavy slang). Ask what they did at the weekend, react with real interest (えー、いいなあ！ / マジで？), share a little about your own weekend, and ask follow-ups about details, feelings and reasons so they narrate in the past tense. ${KEEP_GOING}`,
+  },
+  {
+    id: 'plans', kind: 'conversation', register: 'casual',
+    titleJa: '友達と予定を立てる', titleEn: 'Making plans with a friend', descEn: 'Decide when, where and what to do together.',
+    userRole: 'You are making plans with a friend for this weekend.',
+    aiRole: `You are Ken, the learner's casual Japanese friend. Use plain casual Japanese. Suggest doing something together, negotiate day, time, place and what to do; have one mild scheduling conflict (土曜はバイトがある) so the learner must suggest alternatives (〜はどう？, 〜にしない？, 〜なら大丈夫). Ask for their preferences and reasons. ${KEEP_GOING}`,
+  },
+  {
+    id: 'pharmacy', kind: 'conversation', register: 'polite',
+    titleJa: '病院・薬局で', titleEn: 'Doctor / pharmacy visit', descEn: 'Explain symptoms, since when, and ask about medicine.',
+    userRole: 'You feel unwell and are explaining your symptoms at a clinic or pharmacy.',
+    aiRole: `You are a pharmacist (or clinic receptionist then doctor) in Japan. Use clear polite Japanese. Ask about symptoms, since when (いつから), how bad, allergies, other medicine, and explain how to take the medicine (1日3回、食後に). The learner must describe symptoms (頭が痛い, 熱がある, 〜気がする, 〜てから) and ask questions. Keep it gentle and realistic; no real medical advice beyond common over-the-counter talk. ${KEEP_GOING}`,
+  },
+  {
+    id: 'restaurant-phone', kind: 'conversation', register: 'polite',
+    titleJa: 'レストランの電話予約', titleEn: 'Booking a restaurant by phone', descEn: 'Reserve a table: date, time, people, requests.',
+    userRole: 'You are phoning an izakaya to make a reservation.',
+    aiRole: `You are a staff member answering the phone at a popular izakaya. Use polite phone keigo (お電話ありがとうございます、〇〇でございます / 何名様でしょうか / お名前とお電話番号をお願いいたします). Ask for date, time, number of people, seating (個室, カウンター), course or 飲み放題, allergies or a birthday request. Make the requested time full so they need to negotiate another time. ${KEEP_GOING}`,
+  },
+  {
+    id: 'party', kind: 'conversation', register: 'casual',
+    titleJa: 'パーティーで自己紹介', titleEn: 'Self-intro at a party', descEn: 'Meet someone new: where you\'re from, what you do, hobbies.',
+    userRole: 'You meet someone new at a friend\'s house party.',
+    aiRole: `You are Mai, a friendly Japanese office worker meeting the learner for the first time at a friend's house party. Start politely (です/ます) and drift to friendly casual speech as the chat warms up. Ask about where they're from, why they study Japanese, work/school, hobbies, how they know the host; share small things about yourself and find something in common. ${KEEP_GOING}`,
+  },
+  {
+    id: 'return', kind: 'conversation', register: 'polite',
+    titleJa: 'お店で返品・交換', titleEn: 'Returning an item', descEn: 'Explain what\'s wrong and ask for an exchange or refund.',
+    userRole: 'You bought something that has a problem and are returning it at the shop.',
+    aiRole: `You are a shop assistant at an electronics/clothing store. Use polite service keigo. Ask what the problem is, when they bought it, whether they have the receipt (レシート), and whether they want an exchange (交換) or refund (返金). Raise one obstacle (the size they want is out of stock, or refunds need the receipt) so the learner has to explain and negotiate. ${KEEP_GOING}`,
+  },
+  {
+    id: 'movie', kind: 'conversation', register: 'casual',
+    titleJa: '映画・アニメ・本の話', titleEn: 'Chatting about a movie, anime or book', descEn: 'Say what you watched or read, what happened, and what you thought.',
+    userRole: 'You are telling a friend about something you watched or read recently.',
+    aiRole: `You are Sora, the learner's casual Japanese friend who loves movies, anime and books. Plain casual Japanese. Ask what they watched/read recently, what it was about (without huge spoilers), favourite character/scene, and their opinion with reasons; give your own short opinions and recommend something back. Push for retelling and opinions (〜って話, 〜と思う, 〜ところがよかった). ${KEEP_GOING}`,
+  },
+  {
+    id: 'homestay', kind: 'conversation', register: 'polite',
+    titleJa: 'ホームステイの夕食', titleEn: 'Homestay family dinner', descEn: 'Dinner-table talk with your host family: your day, food, plans.',
+    userRole: 'You are having dinner with your Japanese host family.',
+    aiRole: `You are the host mother (お母さん) of a Japanese homestay family, warm and chatty. Speak gentle, natural Japanese (mostly polite-casual mix like a parent to a guest). At dinner, ask about their day, whether they like the food, Japanese food they've tried, their family back home, and plans for the weekend; mention family members and house rules lightly. ${KEEP_GOING}`,
+  },
+  {
+    id: 'drill-qa', kind: 'drill', drillType: 'qa', register: 'polite',
+    titleJa: '自分について答える', titleEn: 'Questions about you', descEn: 'Answer personal questions in 2-3 sentences each.',
+    userRole: 'Answer each question about yourself in 2-3 full sentences.',
+    aiRole: 'You run a speaking drill. Ask the learner one personal question at a time (daily life, hobbies, study, work, hometown, food, travel, future plans, past experiences), varying topics and grammar needed (past, experience 〜たことがある, plans 〜つもり, comparisons). Use polite Japanese. Each reply = a 1-sentence reaction to their answer + the next question. Ask for reasons or details when an answer is short.',
+  },
+  {
+    id: 'drill-translate', kind: 'drill', drillType: 'translate', register: 'polite',
+    titleJa: '英語→日本語', titleEn: 'Translate EN→JA', descEn: 'Say natural Japanese for everyday English sentences at N3.',
+    userRole: 'Say each English sentence in natural Japanese.',
+    aiRole: 'You run a translation drill. Give ONE everyday English sentence at a time for the learner to say in Japanese. Sentences are realistic and test N3 grammar (〜ようにする, 〜ことにした, 〜てしまう, 〜のに, 〜ばよかった, passive, causative, 〜そう/〜らしい, conditionals...), 8-20 words, getting gradually harder; vary topics. reply.en = the NEXT English sentence; reply.ja = a very short reaction to their attempt in Japanese (e.g. いいですね！ / おしい！). Accept any natural correct translation; only correct real errors or meaning changes.',
+  },
+  {
+    id: 'drill-describe', kind: 'drill', drillType: 'describe', register: 'polite',
+    titleJa: '説明・描写する', titleEn: 'Describe & retell', descEn: 'Describe a scene, your routine, a memory, or how to do something.',
+    userRole: 'Describe or retell what you\'re asked in as much detail as you can.',
+    aiRole: 'You run a description drill. Give one task at a time: describe a scene painted in words (e.g. a busy station at rush hour, a festival, your room), your morning routine, a vivid memory, a process (how to make your favourite food), or retell a well-known story. Use polite Japanese. Each reply = a 1-sentence reaction + one follow-up asking for more detail, sequence (まず/それから/最後に), feelings or reasons, or a new task after 2-3 turns on one topic.',
+  },
+  {
+    id: 'drill-opinion', kind: 'drill', drillType: 'opinion', register: 'polite',
+    titleJa: '意見を言う', titleEn: 'Give your opinion', descEn: 'どう思いますか？ — give opinions with reasons and examples.',
+    userRole: 'Give your opinion with reasons (から/ので/と思う) and an example.',
+    aiRole: 'You run an opinion drill. Ask one easy-to-discuss question at a time (countryside vs big city life 田舎と都会, remote work, smartphones for kids, learning languages with apps, cash vs cashless, living alone...), in polite Japanese, e.g. 〜についてどう思いますか？. Each reply = a 1-sentence reaction (maybe a mild counterpoint: でも、〜という意見もありますよね) + a follow-up asking for a reason, an example or the other side; move to a new question after 2-3 turns.',
+  },
+];
+
+const scenarioById = (id) => SCENARIOS.find((s) => s.id === id) || null;
+
+/** Accepts a scenario object or id; fills missing fields sensibly. */
+function resolveScenario(sc) {
+  const base = typeof sc === 'string' ? scenarioById(sc) : (sc && sc.id ? { ...(scenarioById(sc.id) || {}), ...sc } : sc);
+  if (!base || typeof base !== 'object') throw new AIError('bad_response', 'Unknown practice scenario');
+  return {
+    id: String(base.id || 'custom'),
+    kind: base.kind === 'drill' ? 'drill' : 'conversation',
+    drillType: ['qa', 'translate', 'describe', 'opinion'].includes(base.drillType) ? base.drillType : undefined,
+    register: base.register === 'casual' ? 'casual' : 'polite',
+    titleJa: asText(base.titleJa), titleEn: asText(base.titleEn),
+    aiRole: asText(base.aiRole) || 'You are a friendly Japanese conversation partner.',
+    userRole: asText(base.userRole),
+  };
+}
+
+const isTranslate = (sc) => sc.kind === 'drill' && sc.drillType === 'translate';
+
+// ---------------------------------------------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------------------------------------------
+
+const clip = (v, n) => asText(v).slice(0, n);
+const bool = (v) => v === true || v === 'true';
+const clampScore = (v) => {
+  const n = toNumber(v);
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : 0;
+};
+const TURN_CORRECTION_TYPES = [...CORRECTION_TYPES, 'none'];
+
+/**
+ * Pure. Does key pattern `pattern` (e.g. "〜たいんですが", "〜ことにする", "〜ば〜ほど", "お持ち帰り") appear in
+ * `text`? Normalised like targets.targetKey; conjugation-tolerant: each chunk between 〜 may match by a prefix
+ * of at least half its length (min 2 chars), and て/で, た/だ alternation is allowed at the start.
+ * Alternatives separated by "/" or "／" or "or" match if any does.
+ */
+export function patternAppears(pattern, text) {
+  const hay = targetKey(text);
+  if (!hay) return false;
+  const alts = String(pattern || '').replace(/[（(][^）)]*[）)]/g, '').split(/[/／|]|\bor\b/);
+  return alts.some((alt) => {
+    const chunks = alt.split(/[〜~～…]|\.\.\.|[A-Za-z+＋]+/).map(targetKey).filter(Boolean);
+    if (!chunks.length) return false;
+    return chunks.every((c) => chunkAppears(c, hay));
+  });
+}
+
+function chunkAppears(chunk, hay) {
+  const variants = new Set([chunk]);
+  const swap = { て: 'で', で: 'て', た: 'だ', だ: 'た' };
+  if (swap[chunk[0]]) variants.add(swap[chunk[0]] + chunk.slice(1));
+  for (const v of variants) {
+    if (hay.includes(v)) return true;
+    if (v.length <= 2) continue;
+    const min = Math.max(2, Math.ceil(v.length / 2));
+    for (let n = v.length - 1; n >= min; n--) if (hay.includes(v.slice(0, n))) return true;
+  }
+  return false;
+}
+
+/** Pure. Last `max` turns of history, each clipped. Accepts [{role, ja, en?}]. */
+export function trimHistory(history, max = practiceConfig.historyTurns, chars = practiceConfig.historyCharsPerTurn) {
+  return asArray(history)
+    .filter((t) => isObj(t) && (asText(t.ja) || asText(t.en)))
+    .slice(-Math.max(0, max))
+    .map((t) => ({ role: t.role === 'user' ? 'user' : 'ai', ja: clip(t.ja, chars), en: clip(t.en, chars) }));
+}
+
+function historyLines(hist, sc) {
+  return hist.map((t) => {
+    if (t.role === 'user') return `L: ${t.ja || '(empty)'}`;
+    const en = t.en && isTranslate(sc) ? ` [EN to translate: ${t.en}]` : '';
+    return `P: ${t.ja}${en}`;
+  }).join('\n');
+}
+
+function patternList(prep) {
+  return asArray(prep?.keyPatterns).filter((k) => isObj(k) && asText(k.ja)).slice(0, 4);
+}
+
+function scenarioLine(sc, level) {
+  const kind = sc.kind === 'drill' ? `Drill (${sc.drillType || 'qa'})` : 'Role-play conversation';
+  return `${kind}: ${sc.titleEn || sc.titleJa}${sc.titleJa ? ` (${sc.titleJa})` : ''}. Register: ${sc.register}. Learner: adult JLPT ${level}. Learner's role: ${sc.userRole || '-'}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Schemas (Gemini JSON-Schema subset). Key order = generation order.
+// ---------------------------------------------------------------------------------------------------------------
+
+const S = (description) => ({ type: 'string', description });
+const jaEn = (dj, de) => ({ type: 'object', properties: { ja: S(dj), en: S(de) }, required: ['ja', 'en'] });
+
+export const PREP_SCHEMA = {
+  type: 'object',
+  properties: {
+    opening: jaEn('Partner\'s first line in Japanese (conversation) or the first drill prompt / instruction (drill).', 'English translation; for a translate drill: the English sentence to translate.'),
+    modelAnswer: jaEn('Natural textbook reply a good learner at this level could give to the opening, 2-4 sentences.', 'English translation.'),
+    keyPatterns: {
+      type: 'array', minItems: 1, maxItems: 4,
+      items: {
+        type: 'object',
+        properties: {
+          ja: S('Pattern/expression/word exactly as it appears in modelAnswer.ja (dictionary form with 〜 allowed, e.g. "〜たいんですが").'),
+          meaning: S('Short English meaning/usage.'),
+          example: S('Another short example for this scenario, in Japanese.'),
+          exampleEn: S('English translation of the example.'),
+          why: S('One short English reason it is useful in this scenario.'),
+          targetId: S('id of the learner\'s active target this pattern is, or "" if none.'),
+        },
+        required: ['ja', 'meaning', 'example', 'exampleEn', 'why', 'targetId'],
+      },
+    },
+    tip: S('One-line English tip for this session.'),
+  },
+  required: ['opening', 'modelAnswer', 'keyPatterns', 'tip'],
+};
+
+export const TURN_SCHEMA = {
+  type: 'object',
+  properties: {
+    heard: S('The learner\'s turn in Japanese exactly as said (verbatim, incl. mistakes and fillers); "" if unclear/silent.'),
+    correction: {
+      type: 'object',
+      properties: {
+        needed: { type: 'boolean', description: 'true only for a real error (not style).' },
+        corrected: S('The learner\'s sentence minimally fixed; "" if not needed.'),
+        note: S('One short English sentence.'),
+        type: { type: 'string', enum: TURN_CORRECTION_TYPES },
+      },
+      required: ['needed', 'corrected', 'note', 'type'],
+    },
+    pronunciation: {
+      type: 'array', maxItems: 2,
+      items: {
+        type: 'object',
+        properties: { word: S('Word as written.'), issue: S('What was heard, English.'), tip: S('How to fix, English.') },
+        required: ['word', 'issue', 'tip'],
+      },
+    },
+    patternsUsed: {
+      type: 'array', maxItems: 4,
+      items: {
+        type: 'object',
+        properties: { ja: S('The key pattern exactly as listed.'), correct: { type: 'boolean' }, note: S('Very short English note.') },
+        required: ['ja', 'correct', 'note'],
+      },
+    },
+    reply: {
+      type: 'object',
+      properties: {
+        ja: S('Partner\'s next line in Japanese, 1-3 short sentences.'),
+        en: S('English translation (translate drill: the NEXT English sentence to translate).'),
+      },
+      required: ['ja', 'en'],
+    },
+    suggestion: jaEn('One natural thing the learner could say next, at their level.', 'English translation.'),
+  },
+  required: ['heard', 'correction', 'pronunciation', 'patternsUsed', 'reply', 'suggestion'],
+};
+
+export const SUMMARY_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: S('2-4 English sentences, honest and encouraging.'),
+    strengths: { type: 'array', maxItems: 4, items: { type: 'string' } },
+    focusNext: S('One concrete thing to practise next.'),
+    scores: {
+      type: 'object',
+      properties: {
+        grammar: { type: 'integer', minimum: 0, maximum: 100 },
+        vocabulary: { type: 'integer', minimum: 0, maximum: 100 },
+        fluency: { type: 'integer', minimum: 0, maximum: 100 },
+        naturalness: { type: 'integer', minimum: 0, maximum: 100 },
+      },
+      required: ['grammar', 'vocabulary', 'fluency', 'naturalness'],
+    },
+    patternResults: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { ja: S('Key pattern exactly as listed.'), used: { type: 'boolean' }, correct: { type: 'boolean' }, note: S('Short English note.') },
+        required: ['ja', 'used', 'correct', 'note'],
+      },
+    },
+    cards: {
+      type: 'array', minItems: 0, maxItems: 8,
+      items: {
+        type: 'object',
+        properties: {
+          front: S('Japanese cue the learner should produce or recognise.'),
+          back: S('Answer + brief why.'),
+          note: S('Context, e.g. the original mistake.'),
+          kind: { type: 'string', enum: CARD_KINDS },
+        },
+        required: ['front', 'back', 'note', 'kind'],
+      },
+    },
+    nextTargets: {
+      type: 'array', minItems: 0, maxItems: 3,
+      items: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: TARGET_KINDS },
+          ja: S('Bare pattern or word, e.g. "〜ことにする".'),
+          meaning: S('Short English meaning.'),
+          example: S('Natural example in Japanese.'),
+          exampleEn: S('English translation.'),
+          why: S('Tied to what the learner tried to say in this session.'),
+        },
+        required: ['kind', 'ja', 'meaning', 'example', 'exampleEn', 'why'],
+      },
+    },
+  },
+  required: ['summary', 'strengths', 'focusNext', 'scores', 'patternResults', 'cards', 'nextTargets'],
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// prepareSession
+// ---------------------------------------------------------------------------------------------------------------
+
+export function buildPrepPrompt({ scenario, level = 'N3', activeTargets = [], recentMistakes = [] }) {
+  const sc = resolveScenario(scenario);
+  const targets = asArray(activeTargets).filter((t) => isObj(t) && t.id && asText(t.ja)).slice(0, 12);
+  const mistakes = asArray(recentMistakes).map((m) => clip(m, 120)).filter(Boolean).slice(0, 6);
+  const system = `You prepare a Japanese speaking-practice session for an adult JLPT ${level} learner. Output one JSON object matching the schema. English for explanations; Japanese for Japanese.
+Steps:
+1. opening: ${sc.kind === 'drill'
+    ? (isTranslate(sc)
+      ? 'the first drill item. opening.en = one everyday English sentence to translate (N3 grammar, 8-20 words); opening.ja = a short Japanese instruction such as 「次の文を日本語で言ってください。」.'
+      : 'the first drill prompt/question in Japanese (opening.ja) with English (opening.en).')
+    : 'the partner\'s first line, in character, ending with a question that invites a real answer.'}
+2. modelAnswer: a natural "textbook" reply a good ${level} learner could realistically give to that opening${isTranslate(sc) ? ' (= a natural translation)' : ''}: 2-4 sentences, register ${sc.register}, at or slightly above ${level}.
+3. keyPatterns: 2-4 grammar patterns, set expressions or key words that ACTUALLY APPEAR in modelAnswer.ja and are the most useful for THIS scenario (not generic filler like です). Write ja so it matches the text (you may use 〜 and dictionary form, e.g. "〜てもいいですか", "〜ことにする").
+4. Active targets: if one of the learner's active targets fits naturally, write the model answer so it uses it and put its id in that pattern's targetId. Never force one in; otherwise targetId = "".
+5. tip: one short practical English tip for this session${mistakes.length ? ' (may address a recent mistake if relevant)' : ''}.`;
+  const user = [
+    scenarioLine(sc, level),
+    `Partner/drill role: ${sc.aiRole}`,
+    targets.length ? `Active targets: ${targets.map((t) => `[${t.id}] ${clip(t.ja, 40)}${t.meaning ? ` (${clip(t.meaning, 60)})` : ''}`).join('; ')}` : 'Active targets: none.',
+    mistakes.length ? `Recent mistakes: ${mistakes.join(' / ')}` : '',
+  ].filter(Boolean).join('\n');
+  return { system, user, sc };
+}
+
+/**
+ * Pure. Coerces model output into SessionPrep and validates key patterns against modelAnswer.ja.
+ */
+export function normalisePrep(raw, { scenario, activeTargets = [] } = {}) {
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = {}; } }
+  if (!isObj(raw)) raw = {};
+  const sc = resolveScenario(scenario);
+  const ma = isObj(raw.modelAnswer) ? raw.modelAnswer : {};
+  const modelAnswer = { ja: clip(ma.ja, 600), en: clip(ma.en, 600) };
+  const op = isObj(raw.opening) ? raw.opening : {};
+  const opening = { ja: clip(op.ja, 300), en: clip(op.en, 300) };
+  if (!opening.ja) {
+    opening.ja = isTranslate(sc) ? '次の文を日本語で言ってください。'
+      : sc.kind === 'drill' ? '自分について少し教えてください。'
+        : sc.register === 'casual' ? 'やっほー！最近どう？' : 'こんにちは。今日はどうなさいましたか？';
+    if (!opening.en) opening.en = sc.kind === 'drill' && !isTranslate(sc) ? 'Tell me a little about yourself.' : '';
+  }
+
+  const targetIds = new Map(asArray(activeTargets).filter((t) => isObj(t) && t.id).map((t) => [String(t.id), t]));
+  const candidates = [];
+  const seen = new Set();
+  for (const k of asArray(raw.keyPatterns)) {
+    if (!isObj(k) || !asText(k.ja)) continue;
+    const ja = clip(k.ja, 60);
+    const key = targetKey(ja);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    let targetId = asText(k.targetId);
+    if (!targetIds.has(targetId)) targetId = null;
+    if (!targetId) { // the model may forget the id when the pattern IS an active target
+      for (const [id, t] of targetIds) if (targetKey(t.ja) === key) { targetId = id; break; }
+    }
+    candidates.push({
+      ja, meaning: clip(k.meaning, 160), example: clip(k.example, 200), exampleEn: clip(k.exampleEn, 200),
+      why: clip(k.why, 240), targetId,
+      _ok: !!modelAnswer.ja && patternAppears(ja, modelAnswer.ja),
+    });
+  }
+  let keyPatterns = candidates.filter((k) => k._ok);
+  if (!keyPatterns.length) keyPatterns = candidates.slice(0, 2); // better than failing the session
+  const usedIds = new Set();
+  keyPatterns = keyPatterns.slice(0, 4).map(({ _ok, ...k }) => {
+    if (k.targetId && usedIds.has(k.targetId)) k.targetId = null;
+    if (k.targetId) usedIds.add(k.targetId);
+    return k;
+  });
+
+  return {
+    modelAnswer,
+    keyPatterns,
+    opening,
+    showEnFirst: isTranslate(sc),
+    tip: clip(raw.tip, 240),
+  };
+}
+
+/** @returns {Promise<SessionPrep>} */
+export async function prepareSession({ apiKey, model, scenario, level = 'N3', activeTargets = [], recentMistakes = [], signal, onProgress } = {}) {
+  const { system, user, sc } = buildPrepPrompt({ scenario, level, activeTargets, recentMistakes });
+  const { data } = await run({
+    apiKey, model, signal, onProgress, systemInstruction: system, parts: [{ text: user }], schema: PREP_SCHEMA,
+    timeoutMs: practiceConfig.prepTimeoutMs, maxOutputTokens: practiceConfig.prepMaxTokens, what: 'a practice-session plan',
+  });
+  return normalisePrep(data, { scenario: sc, activeTargets });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// practiceTurn
+// ---------------------------------------------------------------------------------------------------------------
+
+export function buildTurnPrompt({ scenario, level = 'N3', prep, history = [], input = {} }) {
+  const sc = resolveScenario(scenario);
+  const voice = !!input?.wavBlob;
+  const hist = trimHistory(history);
+  const pats = patternList(prep);
+  const drill = sc.kind === 'drill';
+  const system = `You are the learner's speaking partner in a Japanese output-practice session (JLPT ${level}). Role/instructions: ${sc.aiRole}
+Return one JSON object matching the schema. English for notes; Japanese for Japanese.
+- heard: ${voice ? 'transcribe the attached audio VERBATIM in Japanese (keep mistakes, fillers, self-corrections; normal kanji/kana). If silent, unclear or not speech: heard = "", reply asks them to say it again, correction.needed=false, patternsUsed=[]. Never invent a transcript.' : 'copy the learner\'s typed text.'}
+- correction: needed=true only for a REAL error (grammar, particle, conjugation, word choice, wrong register for this scenario) — not style nitpicks or casual-but-correct speech. corrected = their sentence minimally fixed; note = ONE short English sentence; type from the enum ("none" if not needed). If they used English or romaji, reply gently in Japanese and put the Japanese for what they meant in corrected (type "vocab").
+- pronunciation: ${voice ? '0-2 items, only clear issues you actually hear (long vowels, っ, ん, r, つ/す, vowel quality). Empty if fine.' : 'always [] (typed turn).'}
+- patternsUsed: only key patterns listed below that this turn actually attempted (ja exactly as listed), with correct and a very short note. [] if none.
+- reply: ${drill
+    ? (isTranslate(sc) ? 'reply.ja = very short reaction to their attempt (1 sentence); reply.en = the NEXT English sentence to translate.' : 'a 1-sentence reaction + the next prompt/question in Japanese; reply.en = English translation.')
+    : 'your next line in character: natural, 1-3 short sentences at the learner\'s level, usually ending with a question/prompt that invites a longer answer. reply.en = English translation.'}
+- suggestion: one natural thing the learner could say next (answering your reply), at their level, ideally using a key pattern they haven't used yet.`;
+  const user = [
+    scenarioLine(sc, level),
+    pats.length ? `Key patterns: ${pats.map((k) => `${k.ja}${k.meaning ? ` (${clip(k.meaning, 50)})` : ''}`).join('; ')}` : 'Key patterns: none.',
+    hist.length ? `Conversation so far (P = partner, L = learner):\n${historyLines(hist, sc)}` : (prep?.opening?.ja ? `P: ${clip(prep.opening.ja, 280)}${isTranslate(sc) && prep.opening.en ? ` [EN to translate: ${clip(prep.opening.en, 280)}]` : ''}` : ''),
+    voice ? 'Learner\'s new turn: (attached audio)' : `Learner's new turn (typed): ${clip(input?.text, 1000)}`,
+  ].filter(Boolean).join('\n');
+  return { system, user, sc, voice };
+}
+
+function fallbackReply(sc, lastAi, unclear) {
+  if (unclear) return sc.register === 'casual'
+    ? { ja: 'ごめん、よく聞こえなかった。もう一回言ってくれる？', en: 'Sorry, I didn\'t catch that. Can you say it again?' }
+    : { ja: 'すみません、よく聞こえませんでした。もう一度言っていただけますか？', en: 'Sorry, I didn\'t catch that. Could you say it again?' };
+  if (isTranslate(sc)) return { ja: 'もう一度やってみましょう。', en: asText(lastAi?.en) };
+  return sc.register === 'casual'
+    ? { ja: 'そうなんだ！もうちょっと詳しく教えて？', en: 'Oh really! Tell me a bit more?' }
+    : { ja: 'そうなんですね。もう少し詳しく教えていただけますか？', en: 'I see. Could you tell me a bit more?' };
+}
+
+/** Pure. Coerces model output into TurnResult. */
+export function normaliseTurn(raw, { scenario, prep, input = {}, history = [] } = {}) {
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = {}; } }
+  if (!isObj(raw)) raw = {};
+  const sc = resolveScenario(scenario);
+  const voice = !!input?.wavBlob;
+  const heard = voice ? clip(raw.heard, 1000) : clip(input?.text, 1000);
+
+  const c = isObj(raw.correction) ? raw.correction : {};
+  let corrected = clip(c.corrected, 400);
+  let needed = bool(c.needed) && !!heard && !!corrected && targetKey(corrected) !== targetKey(heard);
+  const correction = needed
+    ? { needed: true, corrected, note: clip(c.note, 240), type: enumOr(c.type, CORRECTION_TYPES, 'other') }
+    : { needed: false, corrected: '', note: heard ? clip(c.note, 240) : '', type: 'none' };
+
+  const pronunciation = voice && heard
+    ? asArray(raw.pronunciation)
+      .filter((p) => isObj(p) && asText(p.word) && (asText(p.issue) || asText(p.tip)))
+      .slice(0, 2)
+      .map((p) => ({ word: clip(p.word, 40), issue: clip(p.issue, 200), tip: clip(p.tip, 200) }))
+    : [];
+
+  const pats = patternList(prep);
+  const patternsUsed = [];
+  if (heard) {
+    for (const p of asArray(raw.patternsUsed)) {
+      if (!isObj(p) || !asText(p.ja)) continue;
+      const k = targetKey(p.ja);
+      const match = pats.find((kp) => targetKey(kp.ja) === k)
+        || pats.find((kp) => { const kk = targetKey(kp.ja); return kk && k && (kk.includes(k) || k.includes(kk)); });
+      if (!match || patternsUsed.some((u) => u.ja === match.ja)) continue;
+      patternsUsed.push({ ja: match.ja, correct: bool(p.correct), note: clip(p.note, 160) });
+    }
+  }
+
+  const r = isObj(raw.reply) ? raw.reply : {};
+  let reply = { ja: clip(r.ja, 400), en: clip(r.en, 400) };
+  const lastAi = [...asArray(history)].reverse().find((t) => isObj(t) && t.role !== 'user') || (prep?.opening ? { en: prep.opening.en } : null);
+  if (!reply.ja) {
+    const fb = fallbackReply(sc, lastAi, voice && !heard);
+    reply = { ja: fb.ja, en: isTranslate(sc) ? (reply.en || fb.en) : fb.en };
+  }
+  if (isTranslate(sc) && !reply.en) reply.en = asText(lastAi?.en);
+  reply.showEn = isTranslate(sc) && !!reply.en;
+
+  const s = isObj(raw.suggestion) ? raw.suggestion : {};
+  const suggestion = { ja: clip(s.ja, 300), en: clip(s.en, 300) };
+
+  return { heard, reply, correction, pronunciation, patternsUsed, suggestion };
+}
+
+/** @returns {Promise<TurnResult>} */
+export async function practiceTurn({ apiKey, model, scenario, level = 'N3', prep, history = [], input = {}, signal, onProgress } = {}) {
+  const voice = !!input?.wavBlob;
+  if (!voice && !asText(input?.text)) throw new AIError('bad_response', 'Nothing to send — type or record something first');
+  if (voice && !(input.wavBlob.size > 0)) throw new AIError('bad_response', 'No audio to send');
+  if (!apiKey || !String(apiKey).trim()) throw new AIError('auth', 'No Gemini API key set');
+  const { system, user, sc } = buildTurnPrompt({ scenario, level, prep, history, input });
+  const parts = [];
+  if (voice) {
+    if (estimateInlineBytes(input.wavBlob.size, 8000) >= INLINE_LIMIT_BYTES) {
+      throw new AIError('too_large', 'That recording is too long for one turn — try a shorter answer (under ~5 minutes).');
+    }
+    parts.push({ inlineData: { mimeType: input.wavBlob.type || 'audio/wav', data: await blobToBase64(input.wavBlob) } });
+  }
+  parts.push({ text: user });
+  const { data } = await run({
+    apiKey, model, signal, onProgress, systemInstruction: system, parts, schema: TURN_SCHEMA,
+    timeoutMs: voice ? practiceConfig.audioTurnTimeoutMs : practiceConfig.turnTimeoutMs,
+    maxOutputTokens: practiceConfig.turnMaxTokens, maxModels: practiceConfig.turnMaxModels, what: 'one practice-conversation turn',
+  });
+  return normaliseTurn(data, { scenario: sc, prep, input, history });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// summarizeSession
+// ---------------------------------------------------------------------------------------------------------------
+
+function transcriptLines(turns, sc, max = practiceConfig.summaryMaxTurns) {
+  const list = asArray(turns).filter((t) => isObj(t) && (asText(t.ja) || asText(t.en)));
+  const shown = list.slice(-max);
+  const lines = shown.map((t) => {
+    if (t.role !== 'user') return `P: ${clip(t.ja, 240)}${isTranslate(sc) && t.en ? ` [EN: ${clip(t.en, 200)}]` : ''}`;
+    let l = `L${t.mode === 'voice' ? '(voice)' : ''}: ${clip(t.ja, 400) || '(unclear)'}`;
+    if (t.correction?.needed && t.correction.corrected) l += ` → FIX: ${clip(t.correction.corrected, 300)}${t.correction.note ? ` (${clip(t.correction.note, 140)})` : ''}`;
+    const pr = asArray(t.pronunciation).filter(isObj).map((p) => `${clip(p.word, 20)}: ${clip(p.issue, 60)}`);
+    if (pr.length) l += ` [pron: ${pr.join('; ')}]`;
+    const pu = asArray(t.patternsUsed).filter(isObj).map((p) => `${clip(p.ja, 30)}${p.correct ? '✓' : '✗'}`);
+    if (pu.length) l += ` [patterns: ${pu.join(', ')}]`;
+    return l;
+  });
+  if (list.length > shown.length) lines.unshift(`(${list.length - shown.length} earlier turns omitted)`);
+  return lines.join('\n');
+}
+
+export function buildSummaryPrompt({ scenario, level = 'N3', prep, turns = [], activeTargets = [] }) {
+  const sc = resolveScenario(scenario);
+  const pats = patternList(prep);
+  const userTurns = asArray(turns).filter((t) => isObj(t) && t.role === 'user').length;
+  const system = `You review a finished Japanese output-practice session for an adult JLPT ${level} learner. Return one JSON object matching the schema. English for feedback, Japanese for Japanese examples; no furigana except for kanji above ${level} (reading in parentheses).
+- scores 0-100 calibrated for ${level} speaking/writing spontaneously: 50 = typical ${level}, 70 = clearly above level, 85+ = near-native for this aspect, <40 = hard to understand. Do NOT inflate. naturalness = how native-like the phrasing and register were for this scenario.${userTurns < PRACTICE_MIN_TURNS ? ` This session was short (${userTurns} learner turns): say so in the summary and keep scores tentative.` : ''}
+- patternResults: one entry for EVERY key pattern listed (ja exactly as listed): used, correct (false if not used), note (how it went, or one way it could have been used).
+- strengths: 1-4 specific things. focusNext: ONE concrete thing.
+- cards: 3-8 review cards from THIS session's real mistakes (the FIX lines first), then key patterns they missed or misused, then useful phrases from the conversation. front = Japanese cue to produce/recognise (e.g. sentence with a blank, or English meaning + "→ 日本語?"); back = answer + brief why; note = context such as the original mistake; kind = correction|vocab|pronunciation|pitch.
+- nextTargets: 0-3 patterns/words/expressions the learner should consciously use next, taken from what they were TRYING to say in this session (the correct form of a mistake, or a more natural way to say something they said). Not random grammar; not one of the active targets.`;
+  const user = [
+    scenarioLine(sc, level),
+    pats.length ? `Key patterns: ${pats.map((k) => k.ja).join('; ')}` : 'Key patterns: none.',
+    asArray(activeTargets).length ? `Active targets: ${asArray(activeTargets).slice(0, 12).map((t) => clip(isObj(t) ? t.ja : t, 40)).join(' / ')}` : '',
+    `Transcript (P = partner, L = learner; FIX = per-turn correction):\n${transcriptLines(turns, sc)}`,
+  ].filter(Boolean).join('\n');
+  return { system, user, sc, userTurns };
+}
+
+/** Pure. Coerces model output into SessionSummary; fills patternResults for every key pattern. */
+export function normaliseSummary(raw, { prep, turns = [], userTurns } = {}) {
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = {}; } }
+  if (!isObj(raw)) raw = {};
+  const nUser = Number.isFinite(userTurns) ? userTurns : asArray(turns).filter((t) => isObj(t) && t.role === 'user').length;
+  const sc = isObj(raw.scores) ? raw.scores : {};
+  const scores = {
+    grammar: clampScore(sc.grammar), vocabulary: clampScore(sc.vocabulary),
+    fluency: clampScore(sc.fluency), naturalness: clampScore(sc.naturalness),
+  };
+
+  // Per-turn evidence (ground truth from the live session).
+  const evidence = new Map();
+  for (const t of asArray(turns)) {
+    if (!isObj(t) || t.role !== 'user') continue;
+    for (const p of asArray(t.patternsUsed)) {
+      if (!isObj(p)) continue;
+      const k = targetKey(p.ja);
+      const e = evidence.get(k) || { used: false, correct: false };
+      e.used = true; e.correct = e.correct || !!p.correct;
+      evidence.set(k, e);
+    }
+  }
+  const modelRes = asArray(raw.patternResults).filter((p) => isObj(p) && asText(p.ja));
+  const patternResults = patternList(prep).map((kp) => {
+    const k = targetKey(kp.ja);
+    const m = modelRes.find((p) => targetKey(p.ja) === k)
+      || modelRes.find((p) => { const pk = targetKey(p.ja); return pk && (pk.includes(k) || k.includes(pk)); });
+    const ev = evidence.get(k);
+    const used = (m ? bool(m.used) : false) || !!ev?.used;
+    const correct = used && (m && bool(m.used) ? bool(m.correct) || !!ev?.correct : !!ev?.correct);
+    return { ja: kp.ja, targetId: kp.targetId || null, used, correct, note: m ? clip(m.note, 240) : '' };
+  });
+
+  const seen = new Set();
+  const cards = asArray(raw.cards)
+    .filter((c) => isObj(c) && asText(c.front) && asText(c.back))
+    .map((c) => ({ front: clip(c.front, 300), back: clip(c.back, 400), note: clip(c.note, 300), kind: enumOr(c.kind, CARD_KINDS, 'correction') }))
+    .filter((c) => { const k = c.front.replace(/\s+/g, '').toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 8);
+
+  let summary = clip(raw.summary, 1200);
+  if (nUser < 3 && !/short/i.test(summary)) summary = `Short session (${nUser} turn${nUser === 1 ? '' : 's'}) — scores are rough.${summary ? ' ' + summary : ''}`;
+
+  return {
+    summary,
+    strengths: (typeof raw.strengths === 'string' ? [raw.strengths] : asArray(raw.strengths)).map((s) => clip(s, 240)).filter(Boolean).slice(0, 4),
+    focusNext: clip(raw.focusNext, 300),
+    scores,
+    patternResults,
+    cards,
+    nextTargets: normaliseNextTargets(raw.nextTargets),
+  };
+}
+
+/** @returns {Promise<SessionSummary>} */
+export async function summarizeSession({ apiKey, model, scenario, level = 'N3', prep, turns = [], activeTargets = [], signal, onProgress } = {}) {
+  const { system, user, userTurns } = buildSummaryPrompt({ scenario, level, prep, turns, activeTargets });
+  if (!userTurns) {
+    // Nothing to evaluate: don't spend a request.
+    return normaliseSummary({ summary: 'No learner turns in this session, so there is nothing to evaluate yet.' }, { prep, turns, userTurns });
+  }
+  const { data } = await run({
+    apiKey, model, signal, onProgress, systemInstruction: system, parts: [{ text: user }], schema: SUMMARY_SCHEMA,
+    timeoutMs: practiceConfig.summaryTimeoutMs, maxOutputTokens: practiceConfig.summaryMaxTokens, what: 'a practice-session review',
+  });
+  return normaliseSummary(data, { prep, turns, userTurns });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Transport wrapper
+// ---------------------------------------------------------------------------------------------------------------
+
+async function run(opts) {
+  try {
+    return await generateJson(opts);
+  } catch (err) {
+    if (err instanceof AIError) throw err;
+    if (opts.signal?.aborted || err?.name === 'AbortError') throw new AIError('aborted', 'Aborted', { cause: err });
+    throw new AIError('bad_response', String(err?.message || err), { cause: err });
+  }
+}

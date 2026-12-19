@@ -8,6 +8,12 @@ pronunciation and pitch-accent notes you can tap to replay, filler counts, score
 - Runs as an installable web app on iPhone, Android and desktop. No build step, no dependencies.
 - All entries are stored on your device (IndexedDB). Only the Gemini request leaves the phone.
 - Daily prompt, minimum length (default 60 s), streak + calendar, reminders, SRS review, trends.
+- 練習 Practice tab: longer output sessions by typing or speaking. Pick a conversation scenario (café, hotel,
+  part-time job interview, weekend chat…) or a drill set (Q&A, English→Japanese, describe, opinion). Each session's
+  key patterns come from a model answer to that scenario. You get a small fix under each turn, the AI's replies are
+  read aloud, and tapping End gives a summary with flashcards and target progress. 5+ turns count toward your streak.
+  Spoken replies use your phone's built-in Japanese voice. On iPhone, if none is installed: Settings → Accessibility
+  → Spoken Content → Voices → Japanese.
 - 今日の目標 · Use this today: a grammar point or word picked from your past feedback to use in each entry.
   Gemini checks whether you used it correctly; after 3 correct days it counts as mastered.
 
