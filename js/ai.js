@@ -898,6 +898,71 @@ async function generate(apiKey, model, makeBody, signal, state) {
   throw new AIError('bad_response', 'Gemini rejected the request format');
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Sticky model choice: remember which model last worked and skip models that recently failed, so a request
+// doesn't walk through dead/over-quota models every time. Persisted in localStorage (in-memory in Node).
+
+const HEALTH_KEY = 'hanashi-model-health';
+let memHealth = { lastGood: null, bad: {} };
+
+function readHealth() {
+  try {
+    const raw = globalThis.localStorage?.getItem(HEALTH_KEY);
+    if (raw) {
+      const h = JSON.parse(raw);
+      return { lastGood: typeof h?.lastGood === 'string' ? h.lastGood : null, bad: isObj(h?.bad) ? { ...h.bad } : {} };
+    }
+  } catch { /* storage blocked or corrupt: fall back to memory */ }
+  return { lastGood: memHealth.lastGood, bad: { ...memHealth.bad } };
+}
+
+function writeHealth(h) {
+  memHealth = { lastGood: h.lastGood, bad: { ...h.bad } };
+  try { globalThis.localStorage?.setItem(HEALTH_KEY, JSON.stringify(memHealth)); } catch { /* ignore */ }
+}
+
+/** The model that answered most recently (or null). */
+export function getWorkingModel() { return readHealth().lastGood; }
+
+/** Forget remembered model health (e.g. after the user picks a model in Settings). */
+export function resetModelHealth() {
+  memHealth = { lastGood: null, bad: {} };
+  try { globalThis.localStorage?.removeItem(HEALTH_KEY); } catch { /* ignore */ }
+}
+
+/** ms timestamp of the next midnight in America/Los_Angeles (when Gemini's free daily quota resets). */
+export function nextPacificMidnight(now = Date.now()) {
+  const la = new Date(new Date(now).toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }));
+  const msIntoDay = ((la.getHours() * 60 + la.getMinutes()) * 60 + la.getSeconds()) * 1000 + la.getMilliseconds();
+  return now + (24 * 3600 * 1000 - msIntoDay);
+}
+
+/** How long to skip a model after this error (ms timestamp), or 0 if the error isn't model-specific. */
+export function cooldownUntil(err, now = Date.now()) {
+  if (!(err instanceof AIError)) return 0;
+  if (err.code === 'model') return now + 7 * 24 * 3600 * 1000;                    // retired / not available
+  if (err.code === 'rate_limit') {
+    const daily = /per\s*day|perday|daily/i.test(err.message || '') || (err.retryAfterSec ?? 0) > 3600;
+    if (daily) return nextPacificMidnight(now);                                       // daily free quota used up
+    return now + Math.max(30, Math.min(600, err.retryAfterSec ?? 60)) * 1000;       // per-minute limit
+  }
+  if (err.code === 'network' && err.status >= 500) return now + 3 * 60 * 1000;      // overloaded / timed out
+  return 0;
+}
+
+/**
+ * Order candidate models: the last model that worked first, then the requested one and the fallbacks;
+ * models still cooling down go last (soonest-available first) rather than being dropped.
+ */
+export function orderModels(requested, health = readHealth(), now = Date.now()) {
+  const base = [requested || DEFAULT_MODEL, ...FALLBACK_MODELS];
+  const list = [health.lastGood, ...base].filter((m, i, a) => m && a.indexOf(m) === i);
+  const until = (m) => Number(health.bad?.[m]) || 0;
+  const ready = list.filter((m) => until(m) <= now);
+  const cooling = list.filter((m) => until(m) > now).sort((a, b) => until(a) - until(b));
+  return [...ready, ...cooling];
+}
+
 /**
  * Shared JSON transport: model fallback (DEFAULT_MODEL + FALLBACK_MODELS) on 404 / 429 / 5xx / timeout,
  * one 5xx retry per model, per-request timeout, responseFormat -> legacy schema fallback, thinking fallback,
@@ -921,7 +986,8 @@ export async function generateJson({
     contents: [{ role: 'user', parts }],
     generationConfig: generationConfig({ model: m, schema: repairSchema, maxOutputTokens, ...st }),
   }));
-  const models = [model || DEFAULT_MODEL, ...FALLBACK_MODELS].filter((m, i, a) => m && a.indexOf(m) === i);
+  const health = readHealth();
+  const models = orderModels(model, health, Date.now());
   let lastErr;
   for (const [i, m] of models.slice(0, Math.max(1, maxModels)).entries()) {
     progress({ model: m, attempt: i + 1, previousError: lastErr ? lastErr.message : null });
@@ -935,9 +1001,16 @@ export async function generateJson({
       // per-model free-tier quota (429). Auth / size / abort errors are not model-specific.
       const retryable = err instanceof AIError && (
         err.code === 'model' || err.code === 'rate_limit' || (err.code === 'network' && err.status >= 500));
-      if (retryable) { lastErr = err; continue; }
+      if (retryable) {
+        lastErr = err;
+        const until = cooldownUntil(err);
+        if (until) { health.bad[m] = until; if (health.lastGood === m) health.lastGood = null; writeHealth(health); }
+        continue;
+      }
       throw err;
     }
+    // This model answered: remember it so the next request tries it first.
+    if (health.lastGood !== m || health.bad[m]) { health.lastGood = m; delete health.bad[m]; writeHealth(health); }
     const { text: out } = extractText(resp);
     let parsed;
     try {

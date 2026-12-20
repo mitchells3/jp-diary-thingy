@@ -133,8 +133,9 @@ export async function render(root, app) {
 
   async function loadModels() {
     if (!s.apiKey) return;
+    let ai;
     try {
-      const ai = await app.loadAI();
+      ai = await app.loadAI();
       models = await ai.listModels(s.apiKey);
     } catch (e) {
       models = null;
@@ -145,7 +146,8 @@ export async function render(root, app) {
     const sel = root.querySelector('[data-model]');
     if (sel) sel.innerHTML = String(html`${modelOptions()}`);
     const h = root.querySelector('[data-modelhint]');
-    if (h) h.textContent = `${models.length} models available for your key.`;
+    const working = ai.getWorkingModel?.();
+    if (h) h.textContent = `${models.length} models available for your key.${working ? ` Currently using ${working} (the last one that worked); the app switches automatically if it stops working.` : ''}`;
   }
 
   function setKeyStatus(text, kind) {
@@ -257,7 +259,12 @@ export async function render(root, app) {
   });
   root.addEventListener('change', async (ev) => {
     const t = ev.target;
-    if (t.matches('[data-model]')) { await app.setSetting('model', t.value); app.toast(`Model: ${t.value}`); }
+    if (t.matches('[data-model]')) {
+      await app.setSetting('model', t.value);
+      // An explicit choice should be tried first, so forget the remembered "last working" model.
+      try { (await app.loadAI()).resetModelHealth?.(); } catch { /* ai.js unavailable */ }
+      app.toast(`Model: ${t.value}`);
+    }
     else if (t.matches('[data-level]')) await app.setSetting('level', t.value);
     else if (t.matches('[data-autospeak]')) await app.setSetting('autoSpeak', t.checked);
     else if (t.matches('[data-rate]')) await app.setSetting('ttsRate', Number(t.value));
