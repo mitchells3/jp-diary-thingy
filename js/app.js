@@ -814,6 +814,28 @@ function registerSW() {
 }
 
 // ---------- boot ----------
+/**
+ * One-time fix for cards made before the active-recall rule: where a card's front contains its own answer,
+ * blank that spot out (＿＿). Non-destructive — cards that can't be fixed automatically are left as they are.
+ */
+async function migrateRecallCards() {
+  if (app.settings.cardsRecallFixed) return;
+  const { fixRecallCard } = await loadAI();
+  const changed = [];
+  for (const c of app.cards) {
+    const fixed = fixRecallCard(c);
+    if (fixed && fixed.front !== c.front) changed.push({ ...c, front: fixed.front });
+  }
+  if (changed.length) {
+    await app.db.putCards(changed);
+    const byId = new Map(changed.map((c) => [c.id, c]));
+    app.cards = app.cards.map((c) => byId.get(c.id) || c);
+    app.emit('cards');
+  }
+  await app.setSetting('cardsRecallFixed', true);
+  if (changed.length) app.toast(`Fixed ${changed.length} flashcard${changed.length > 1 ? 's' : ''} that showed the answer on the front.`);
+}
+
 async function boot() {
   renderShell();
   try {
@@ -832,6 +854,7 @@ async function boot() {
   window.addEventListener('hashchange', route);
   await route();
   loadAudio().catch(() => {}); // warm the cache so the record button is instant
+  migrateRecallCards().catch((e) => console.warn('card recall migration skipped', e));
   registerSW();
   refreshReminder();
   setTimeout(runQueue, 1200);

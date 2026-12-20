@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS = {
   reminderTime: '20:00',
   lastExportAt: null,
   targetsEnabled: true,
+  cardsRecallFixed: false,
   targets: [],
   todayTarget: null,
   autoSpeak: true,   // practice: read AI replies aloud

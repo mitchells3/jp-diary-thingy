@@ -8,7 +8,7 @@
 
 import {
   AIError, generateJson, blobToBase64, estimateInlineBytes, INLINE_LIMIT_BYTES,
-  CARD_KINDS, CORRECTION_TYPES, TARGET_KINDS, normaliseNextTargets, toNumber, enumOr, asText, asArray, isObj,
+  CARD_KINDS, CARD_RULE, fixRecallCard, CORRECTION_TYPES, TARGET_KINDS, normaliseNextTargets, toNumber, enumOr, asText, asArray, isObj,
 } from './ai.js';
 import { targetKey } from './targets.js';
 
@@ -332,12 +332,13 @@ export const SUMMARY_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          front: S('Japanese cue the learner should produce or recognise.'),
-          back: S('Answer + brief why.'),
+          front: S('Recall question. Must NOT contain the answer: a fix-it sentence, an English cue + "→ 日本語?", or a ＿＿ cloze.'),
+          answer: S('The exact key Japanese expression being tested.'),
+          back: S('The answer first, then a brief why.'),
           note: S('Context, e.g. the original mistake.'),
           kind: { type: 'string', enum: CARD_KINDS },
         },
-        required: ['front', 'back', 'note', 'kind'],
+        required: ['front', 'answer', 'back', 'note', 'kind'],
       },
     },
     nextTargets: {
@@ -595,7 +596,7 @@ export function buildSummaryPrompt({ scenario, level = 'N3', prep, turns = [], a
 - scores 0-100 calibrated for ${level} speaking/writing spontaneously: 50 = typical ${level}, 70 = clearly above level, 85+ = near-native for this aspect, <40 = hard to understand. Do NOT inflate. naturalness = how native-like the phrasing and register were for this scenario.${userTurns < PRACTICE_MIN_TURNS ? ` This session was short (${userTurns} learner turns): say so in the summary and keep scores tentative.` : ''}
 - patternResults: one entry for EVERY key pattern listed (ja exactly as listed): used, correct (false if not used), note (how it went, or one way it could have been used).
 - strengths: 1-4 specific things. focusNext: ONE concrete thing.
-- cards: 3-8 review cards from THIS session's real mistakes (the FIX lines first), then key patterns they missed or misused, then useful phrases from the conversation. front = Japanese cue to produce/recognise (e.g. sentence with a blank, or English meaning + "→ 日本語?"); back = answer + brief why; note = context such as the original mistake; kind = correction|vocab|pronunciation|pitch.
+- cards: 3-8 review cards from THIS session's real mistakes (the FIX lines first), then key patterns they missed or misused, then useful phrases from the conversation. kind = correction|vocab|pronunciation|pitch. ${CARD_RULE} Prefer say-it and cloze cards built from what the learner actually tried to say in this session.
 - nextTargets: 0-3 patterns/words/expressions the learner should consciously use next, taken from what they were TRYING to say in this session (the correct form of a mistake, or a more natural way to say something they said). Not random grammar; not one of the active targets.`;
   const user = [
     scenarioLine(sc, level),
@@ -643,7 +644,8 @@ export function normaliseSummary(raw, { prep, turns = [], userTurns } = {}) {
   const seen = new Set();
   const cards = asArray(raw.cards)
     .filter((c) => isObj(c) && asText(c.front) && asText(c.back))
-    .map((c) => ({ front: clip(c.front, 300), back: clip(c.back, 400), note: clip(c.note, 300), kind: enumOr(c.kind, CARD_KINDS, 'correction') }))
+    .map((c) => fixRecallCard({ front: clip(c.front, 300), answer: clip(c.answer, 120), back: clip(c.back, 400), note: clip(c.note, 300), kind: enumOr(c.kind, CARD_KINDS, 'correction') }))
+    .filter(Boolean)
     .filter((c) => { const k = c.front.replace(/\s+/g, '').toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
     .slice(0, 8);
 

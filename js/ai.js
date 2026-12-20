@@ -89,6 +89,44 @@ export const PRON_CATEGORIES = ['long_vowel', 'sokuon', 'n', 'r', 'tsu_su', 'vow
 export const TARGET_KINDS = ['grammar', 'word', 'expression'];
 export const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch'];
 
+/** Shared prompt rule for review cards: active recall — the front must never give away the answer. */
+export const CARD_RULE = `ACTIVE RECALL ONLY: the front is a question the learner must answer from memory, and it must NEVER contain the answer (not the corrected form, not the target word or pattern, not its reading). Use one of these fronts:
+  (a) fix-it (for real mistakes): 「<the learner's original wrong sentence>」 — what's wrong? → back: the corrected sentence + why;
+  (b) say-it: an English sentence or situation from what they talked about + "→ 日本語?" (a hint like "(use a 'decide to' pattern)" is fine, but never write the Japanese pattern itself) → back: the Japanese;
+  (c) cloze: a Japanese sentence from their own content with ＿＿ where the target goes + an English hint in parentheses → back: the full sentence with the target in 【】.
+  answer = the exact key Japanese expression being tested (used to check the front doesn't reveal it). back = the answer first, then a short why. note = context such as the original mistake.`;
+
+const recallNorm = (v) => String(v ?? '').replace(/[\s\u3000、。,.!?！？「」『』【】（）()〜~～・…:："'“”‘’]/g, '').toLowerCase();
+
+/**
+ * Enforce active recall on one card. If the front contains the tested answer, turn that spot into a ＿＿
+ * cloze; if that isn't possible (answer not literally present, or nothing left as a cue), drop the card.
+ * Returns the fixed card (without `answer`) or null.
+ */
+export function fixRecallCard(card) {
+  if (!card || typeof card !== 'object') return null;
+  let front = String(card.front ?? '').trim();
+  const back = String(card.back ?? '').trim();
+  if (!front || !back) return null;
+  // The tested expression: explicit `answer`, else the first chunk of the back (before " — ", "(", "：" or a newline).
+  const answer = String(card.answer ?? '').trim() || back.split(/\s[—–-]\s|[（(：:\n]/)[0].trim();
+  const a = recallNorm(answer);
+  // Fix-it cards quote the learner's WRONG sentence, which legitimately differs from the answer.
+  if (a.length >= 2 && recallNorm(front).includes(a)) {
+    if (!front.includes(answer)) return null;          // answer present only with different spacing/punctuation
+    front = front.split(answer).join('＿＿');
+    if (recallNorm(front.replace(/＿＿/g, '')).length < 4) {
+      // Nothing meaningful left to recall from: use the back's explanation (after the answer) as the cue.
+      const expl = back.slice(back.indexOf(answer) >= 0 ? back.indexOf(answer) + answer.length : 0)
+        .replace(/^[\s—–\-:：、(（]+/, '').replace(/[)）]\s*$/, '').trim();
+      if (recallNorm(expl).length < 4 || recallNorm(expl).includes(a)) return null;
+      front = `＿＿ — ${expl}`;
+    }
+  }
+  if (recallNorm(front) === recallNorm(back)) return null;
+  return { front, back, note: String(card.note ?? '').trim(), kind: card.kind };
+}
+
 const str = (description) => ({ type: 'string', description });
 const num = (description) => ({ type: 'number', description });
 const score = (description) => ({ type: 'integer', minimum: 0, maximum: 100, description });
@@ -193,12 +231,13 @@ export const ANALYSIS_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          front: str('Japanese cue/prompt the learner should produce or recognise.'),
-          back: str('Answer + brief why.'),
+          front: str('Recall question. Must NOT contain the answer: a fix-it sentence, an English cue + "→ 日本語?", or a ＿＿ cloze.'),
+          answer: str('The exact key Japanese expression being tested.'),
+          back: str('The answer first, then a brief why.'),
           note: str('Optional context, e.g. the original mistake.'),
           kind: { type: 'string', enum: CARD_KINDS },
         },
-        required: ['front', 'back', 'note', 'kind'],
+        required: ['front', 'answer', 'back', 'note', 'kind'],
       },
     },
     targetCheck: {
@@ -255,7 +294,7 @@ Rules:
 7. fluency: list each filler with its time and the text heard; fillerCount = total fillers heard. The comment must cite the measured numbers (speaking rate, speech ratio, long pauses with their times) and say what they mean for a ${level} speaker.
 8. scores: integers 0-100 calibrated for an ${level} learner speaking spontaneously. 50 = typical ${level} learner, 70 = clearly above level, 85+ = near-native for this aspect, below 40 = hard to understand. Do NOT inflate. Pitch-accent and pronunciation scores reflect what you heard; fluency should agree with the measured metrics.
 9. strengths: 1-4 specific things done well. summary: 2-4 English sentences, honest and encouraging. focusNext: ONE concrete, doable thing to practise tomorrow.
-10. cards: 3-8 review cards from THIS entry's mistakes and useful vocabulary (prefer real errors, then recurring mistakes, then pronunciation/pitch, then useful words from the rewrite). front = a Japanese cue the learner should produce or recognise (e.g. a sentence with a blank, or an English meaning plus "→ 日本語?"); back = the answer plus a brief why; note = optional context such as the original mistake; kind = correction | vocab | pronunciation | pitch.
+10. cards: 3-8 review cards from THIS entry's mistakes and useful vocabulary (prefer real errors, then recurring mistakes, then pronunciation/pitch, then useful words from the rewrite). kind = correction | vocab | pronunciation | pitch. ${CARD_RULE}
 11. Recurring mistakes: if the learner repeats one of their recent mistakes (listed below), point it out in the explanation/summary and make a card for it.
 12. targetCheck: if a "Today's target" is given below, check whether the learner used it. used = they attempted it at least once (any reasonable conjugated form counts); correct = form and meaning were right. quote/time point to the attempt. feedback: if correct, say what was good; if wrong, give the fix; if not used, show in one example how it could have fitted into what they actually said. If no target is given, return used=false, correct=false, quote="", time=0, feedback="".
 13. nextTargets: 1-3 grammar patterns, words or set expressions the learner should consciously USE in upcoming entries. Choose from (a) a mistake they made in this entry (the correct pattern), (b) a pattern that would have made something they said more natural (often visible in naturalRewrite), or (c) useful ${level}-level grammar or vocabulary for the topics they talk about. Must be usable in a spoken diary, at or slightly above ${level}. ja is the bare pattern or word (e.g. "〜ことにする", "せっかく"), not a full sentence. Do not repeat anything in the learner's current target list below.
@@ -515,12 +554,14 @@ export function normaliseAnalysis(raw, { model = '', durationSec } = {}) {
   const seen = new Set();
   const cards = arr(raw.cards)
     .filter((c) => c && typeof c === 'object' && text(c.front) && text(c.back))
-    .map((c) => ({
+    .map((c) => fixRecallCard({
       front: text(c.front),
+      answer: text(c.answer),
       back: text(c.back),
       note: text(c.note),
       kind: enumOr(c.kind, CARD_KINDS, 'correction'),
     }))
+    .filter(Boolean)
     .filter((c) => {
       const k = c.front.replace(/\s+/g, '').toLowerCase();
       if (seen.has(k)) return false;
