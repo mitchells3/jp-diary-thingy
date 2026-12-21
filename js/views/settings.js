@@ -3,7 +3,7 @@ import { MASTER_AFTER as T_MASTER } from '../targets.js';
 import { html, raw, formatBytes, localDateStr } from '../util.js';
 import { downloadICS, requestNotificationPermission, notificationsSupported } from '../reminders.js';
 import { icons } from './icons.js';
-import { isTTSAvailable, japaneseVoiceInfo, speak, unlockTTS, activeEngine } from '../tts.js';
+import { isTTSAvailable, japaneseVoiceInfo, speak, unlockTTS, activeEngine, savedClipStats, clearSavedClips } from '../tts.js';
 import { GEMINI_VOICES } from '../gemini-tts.js';
 
 const LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
@@ -96,6 +96,9 @@ export async function render(root, app) {
         <label class="field"><span>Voice speed <b data-ratelabel>${Number(s.ttsRate || 0.95).toFixed(2)}×</b></span>
           <input class="range" type="range" min="0.6" max="1.3" step="0.05" value="${Number(s.ttsRate || 0.95)}" data-rate aria-label="Voice speed"></label>
         <button class="btn btn-secondary btn-wide" data-testvoice>Test voice</button>
+        <p class="small muted" data-clipstats>${(() => { const st = savedClipStats(); return st.clips
+          ? html`Saved voice clips: ${st.clips} (${(st.bytes / 1048576).toFixed(1)} MB of 25 MB max). <button class="btn btn-ghost btn-small" data-clearclips>Clear</button>`
+          : 'Saved voice clips: none yet. Lines are saved as you hear them (up to 25 MB), so repeats play instantly.'; })()}</p>
         <p class="small muted" data-voicenote>${(s.ttsEngine || 'gemini') === 'gemini'
           ? (s.apiKey ? 'Replies use Gemini’s natural voice (free tier; replays don’t use your limit). If Gemini’s voice limit is reached or you’re offline, it switches to your device’s voice automatically.' : 'Add your Gemini API key above to use the natural voice. Until then your device’s voice is used.')
           : 'Replies use your device’s built-in Japanese voice (free, works offline).'}</p>
@@ -261,11 +264,16 @@ export async function render(root, app) {
       } catch (e) {
         app.toast(`Export failed: ${e.message}`, { kind: 'error' });
       } finally { paint(); }
+    } else if (b.matches('[data-clearclips]')) {
+      await clearSavedClips();
+      const el = root.querySelector('[data-clipstats]');
+      if (el) el.textContent = 'Saved voice clips: none yet. Lines are saved as you hear them (up to 25 MB), so repeats play instantly.';
+      app.toast('Saved voice clips cleared.');
     } else if (b.matches('[data-wipe]')) {
       const ok = await app.confirm({ title: 'Delete ALL data?', body: 'Every entry, practice session, recording, flashcard and setting (including your API key) will be erased from this device. This cannot be undone. Export a backup first if unsure.', ok: 'Delete everything', danger: true });
       if (!ok) return;
       await app.db.deleteAll();
-      try { await caches.delete('hanashi-tts-v1'); localStorage.removeItem('hanashi-tts-index'); } catch { /* saved voice clips */ }
+      await clearSavedClips();
       await app.reloadAll();
       app.toast('All data deleted.');
       app.navigate('#/today');

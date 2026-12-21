@@ -45,7 +45,8 @@ export function isTTSAvailable() { return deviceAvailable() || geminiEnabled(); 
 // ---------- saved voice clips (Cache Storage; survives reloads, not included in backups) ----------
 const DISK_CACHE = 'hanashi-tts-v1';
 const DISK_INDEX = 'hanashi-tts-index';   // localStorage: { hash: lastUsedMs }
-const DISK_MAX = 250;                     // ~ a few MB per 100 short lines
+const DISK_MAX_BYTES = 25 * 1024 * 1024; // total budget for saved clips (~9 min of speech at 16-bit/24 kHz)
+const DISK_MAX_CLIPS = 400;
 
 async function hashKey(key) {
   try {
@@ -56,9 +57,28 @@ async function hashKey(key) {
     return `f${(h >>> 0).toString(16)}${key.length}`;
   }
 }
-function readIndex() { try { return JSON.parse(localStorage.getItem(DISK_INDEX) || '{}') || {}; } catch { return {}; } }
+// Index: { hash: { t: lastUsedMs, b: bytes } } (older builds stored just a number; treated as 96 KB/s float clips).
+function readIndex() {
+  try {
+    const ix = JSON.parse(localStorage.getItem(DISK_INDEX) || '{}') || {};
+    for (const k of Object.keys(ix)) if (typeof ix[k] === 'number') ix[k] = { t: ix[k], b: 400 * 1024 };
+    return ix;
+  } catch { return {}; }
+}
 function writeIndex(ix) { try { localStorage.setItem(DISK_INDEX, JSON.stringify(ix)); } catch { /* */ } }
 const diskUrl = (h) => new URL(`./__tts__/${h}.pcm`, location.href).href;
+
+/** Least-recently-played clips to delete so the store fits the size and count budget (pure; exported for tests). */
+export function clipsToEvict(ix, maxBytes = DISK_MAX_BYTES, maxClips = DISK_MAX_CLIPS) {
+  const keys = Object.keys(ix).sort((x, y) => (ix[x].t || 0) - (ix[y].t || 0)); // oldest first
+  let total = keys.reduce((n, k) => n + (ix[k].b || 0), 0), count = keys.length;
+  const out = [];
+  for (const k of keys) {
+    if (total <= maxBytes && count <= maxClips) break;
+    out.push(k); total -= ix[k].b || 0; count--;
+  }
+  return out;
+}
 
 async function diskGet(key) {
   if (typeof caches === 'undefined') return null;
@@ -68,8 +88,13 @@ async function diskGet(key) {
     const r = await c.match(diskUrl(h));
     if (!r) return null;
     const rate = Number(r.headers.get('x-rate')) || 24000;
-    const samples = new Float32Array(await r.arrayBuffer());
-    const ix = readIndex(); ix[h] = Date.now(); writeIndex(ix);
+    const buf = await r.arrayBuffer();
+    let samples;
+    if (r.headers.get('x-fmt') === 'i16') {
+      const i16 = new Int16Array(buf); samples = new Float32Array(i16.length);
+      for (let i = 0; i < i16.length; i++) samples[i] = i16[i] / 32768;
+    } else samples = new Float32Array(buf); // clips saved by the first version
+    const ix = readIndex(); ix[h] = { t: Date.now(), b: buf.byteLength }; writeIndex(ix);
     return { samples, sampleRate: rate };
   } catch { return null; }
 }
@@ -78,16 +103,26 @@ async function diskPut(key, samples, sampleRate) {
   try {
     const h = await hashKey(key);
     const c = await caches.open(DISK_CACHE);
-    await c.put(diskUrl(h), new Response(samples.buffer.slice(samples.byteOffset, samples.byteOffset + samples.byteLength),
-      { headers: { 'content-type': 'application/octet-stream', 'x-rate': String(sampleRate) } }));
-    const ix = readIndex(); ix[h] = Date.now();
-    const keys = Object.keys(ix);
-    if (keys.length > DISK_MAX) {
-      const old = keys.sort((x, y) => ix[x] - ix[y]).slice(0, keys.length - DISK_MAX);
-      for (const k of old) { delete ix[k]; c.delete(diskUrl(k)).catch(() => {}); }
-    }
+    // 16-bit PCM: half the size of float samples, no audible difference for speech.
+    const i16 = new Int16Array(samples.length);
+    for (let i = 0; i < samples.length; i++) { const v = Math.max(-1, Math.min(1, samples[i])); i16[i] = v < 0 ? v * 32768 : v * 32767; }
+    await c.put(diskUrl(h), new Response(i16.buffer, { headers: { 'content-type': 'application/octet-stream', 'x-rate': String(sampleRate), 'x-fmt': 'i16' } }));
+    const ix = readIndex(); ix[h] = { t: Date.now(), b: i16.byteLength };
+    for (const k of clipsToEvict(ix)) { delete ix[k]; c.delete(diskUrl(k)).catch(() => {}); }
     writeIndex(ix);
   } catch { /* storage full / unavailable: just don't save */ }
+}
+
+/** Size of the saved voice clips: { clips, bytes } (for Settings). */
+export function savedClipStats() {
+  const ix = readIndex();
+  const keys = Object.keys(ix);
+  return { clips: keys.length, bytes: keys.reduce((n, k) => n + (ix[k].b || 0), 0) };
+}
+/** Delete all saved voice clips. */
+export async function clearSavedClips() {
+  try { await caches.delete(DISK_CACHE); } catch { /* */ }
+  try { localStorage.removeItem(DISK_INDEX); } catch { /* */ }
 }
 
 function toBuffer(ctx, samples, sampleRate) {
