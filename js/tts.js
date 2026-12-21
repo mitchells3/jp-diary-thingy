@@ -24,7 +24,7 @@ export function configureTTS(c) { Object.assign(cfg, c || {}); }
 
 let gem = null;               // lazily imported ./gemini-tts.js
 let audioCtx = null;
-let gemCurrent = null;        // { source, resolve, abort }
+let gemCurrent = null;        // { sources, resolve, abort }
 const audioCache = new Map(); // key -> { buffer }
 const CACHE_MAX = 80;
 
@@ -42,52 +42,126 @@ export function activeEngine() { return geminiEnabled() ? 'gemini' : deviceAvail
 
 export function isTTSAvailable() { return deviceAvailable() || geminiEnabled(); }
 
+// ---------- saved voice clips (Cache Storage; survives reloads, not included in backups) ----------
+const DISK_CACHE = 'hanashi-tts-v1';
+const DISK_INDEX = 'hanashi-tts-index';   // localStorage: { hash: lastUsedMs }
+const DISK_MAX = 250;                     // ~ a few MB per 100 short lines
+
+async function hashKey(key) {
+  try {
+    const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+    return [...new Uint8Array(d)].slice(0, 16).map((x) => x.toString(16).padStart(2, '0')).join('');
+  } catch {
+    let h = 2166136261; for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return `f${(h >>> 0).toString(16)}${key.length}`;
+  }
+}
+function readIndex() { try { return JSON.parse(localStorage.getItem(DISK_INDEX) || '{}') || {}; } catch { return {}; } }
+function writeIndex(ix) { try { localStorage.setItem(DISK_INDEX, JSON.stringify(ix)); } catch { /* */ } }
+const diskUrl = (h) => new URL(`./__tts__/${h}.pcm`, location.href).href;
+
+async function diskGet(key) {
+  if (typeof caches === 'undefined') return null;
+  try {
+    const h = await hashKey(key);
+    const c = await caches.open(DISK_CACHE);
+    const r = await c.match(diskUrl(h));
+    if (!r) return null;
+    const rate = Number(r.headers.get('x-rate')) || 24000;
+    const samples = new Float32Array(await r.arrayBuffer());
+    const ix = readIndex(); ix[h] = Date.now(); writeIndex(ix);
+    return { samples, sampleRate: rate };
+  } catch { return null; }
+}
+async function diskPut(key, samples, sampleRate) {
+  if (typeof caches === 'undefined' || !samples?.length) return;
+  try {
+    const h = await hashKey(key);
+    const c = await caches.open(DISK_CACHE);
+    await c.put(diskUrl(h), new Response(samples.buffer.slice(samples.byteOffset, samples.byteOffset + samples.byteLength),
+      { headers: { 'content-type': 'application/octet-stream', 'x-rate': String(sampleRate) } }));
+    const ix = readIndex(); ix[h] = Date.now();
+    const keys = Object.keys(ix);
+    if (keys.length > DISK_MAX) {
+      const old = keys.sort((x, y) => ix[x] - ix[y]).slice(0, keys.length - DISK_MAX);
+      for (const k of old) { delete ix[k]; c.delete(diskUrl(k)).catch(() => {}); }
+    }
+    writeIndex(ix);
+  } catch { /* storage full / unavailable: just don't save */ }
+}
+
+function toBuffer(ctx, samples, sampleRate) {
+  const buf = ctx.createBuffer(1, samples.length, sampleRate);
+  buf.getChannelData(0).set(samples);
+  return buf;
+}
+function remember(key, buffer) {
+  audioCache.delete(key); audioCache.set(key, { buffer });
+  if (audioCache.size > CACHE_MAX) audioCache.delete(audioCache.keys().next().value);
+}
+const voiceKey = (text, { rate = 0.95, style = '' } = {}) => `${cfg.getVoice?.() || 'Kore'}|${style}|${Number(rate).toFixed(2)}|${String(text).trim()}`;
+
+/** Cached audio for this line (memory, then saved clips), or null. */
+async function cachedBuffer(ctx, key) {
+  const m = audioCache.get(key)?.buffer;
+  if (m) { remember(key, m); return m; }
+  const d = await diskGet(key);
+  if (!d) return null;
+  const b = toBuffer(ctx, d.samples, d.sampleRate);
+  remember(key, b);
+  return b;
+}
+
+// Requests in flight (prefetch or speak) per line, so the same line is never generated twice at once.
+const inflight = new Map(); // key -> Promise<{ samples, sampleRate } | null>
+
+function generate(key, text, { rate, style, signal } = {}) {
+  if (inflight.has(key)) return inflight.get(key);
+  const p = (async () => {
+    gem = gem || await import('./gemini-tts.js');
+    if (gem.allTTSCoolingDown()) return null;
+    const ai = await cfg.loadAI();
+    const out = await gem.synthesize({ ai, apiKey: cfg.getApiKey(), text, voice: cfg.getVoice?.() || 'Kore', style, rate, signal });
+    diskPut(key, out.samples, out.sampleRate);
+    return out;
+  })();
+  inflight.set(key, p);
+  p.finally(() => { if (inflight.get(key) === p) inflight.delete(key); }).catch(() => {});
+  return p;
+}
+
+/**
+ * Generate and save a line's audio in the background (no playback) so it plays instantly later,
+ * e.g. a session's opening line while the learner reads the prep card. Silently does nothing on failure.
+ */
+export function prefetchSpeech(text, opts = {}) {
+  if (!geminiEnabled() || !String(text || '').trim()) return;
+  const key = voiceKey(text, opts);
+  if (audioCache.has(key) || inflight.has(key)) return;
+  (async () => {
+    const ctx = getCtx(); if (!ctx) return;
+    if (await cachedBuffer(ctx, key)) return;
+    const out = await generate(key, String(text).trim(), opts).catch(() => null);
+    if (out && !audioCache.has(key)) remember(key, toBuffer(ctx, out.samples, out.sampleRate));
+  })();
+}
+
 function stopGemini() {
   if (!gemCurrent) return;
   const g = gemCurrent; gemCurrent = null;
   try { g.abort?.abort(); } catch { /* */ }
-  try { g.source?.stop(); } catch { /* */ }
+  for (const src of g.sources || []) { try { src.stop(); } catch { /* */ } }
   g.resolve?.(false);
 }
 
-async function speakGemini(text, { rate = 0.95, style = '', onStart } = {}) {
-  const ctx = getCtx();
-  try { ctx?.resume?.(); } catch { /* */ } // inside the tap when called from one (iOS)
-  const voice = cfg.getVoice?.() || 'Kore';
-  const key = `${voice}|${style}|${Number(rate).toFixed(2)}|${text}`;
-  const me = { source: null, resolve: null, abort: new AbortController() };
-  gemCurrent = me;
-  let buffer = audioCache.get(key)?.buffer;
-  if (!buffer) {
-    gem = gem || await import('./gemini-tts.js');
-    if (gem.allTTSCoolingDown()) { if (gemCurrent === me) gemCurrent = null; return 'fallback'; }
-    let out;
-    try {
-      const ai = await cfg.loadAI();
-      out = await gem.synthesize({ ai, apiKey: cfg.getApiKey(), text, voice, style, rate, signal: me.abort.signal });
-    } catch (err) {
-      if (gemCurrent !== me) return false;          // stopped while waiting
-      gemCurrent = null;
-      if (err?.code === 'aborted') return false;
-      try { cfg.onFallback?.(err); } catch { /* */ }
-      return 'fallback';
-    }
-    if (gemCurrent !== me) return false;
-    buffer = ctx.createBuffer(1, out.samples.length, out.sampleRate);
-    buffer.getChannelData(0).set(out.samples);
-    audioCache.set(key, { buffer });
-    if (audioCache.size > CACHE_MAX) audioCache.delete(audioCache.keys().next().value);
-  } else {
-    audioCache.delete(key); audioCache.set(key, { buffer }); // refresh LRU position
-  }
-  if (gemCurrent !== me) return false;
+function playBuffer(ctx, me, buffer, onStart) {
   return new Promise((resolve) => {
     me.resolve = resolve;
     try {
       const src = ctx.createBufferSource();
       src.buffer = buffer;
       src.connect(ctx.destination);
-      me.source = src;
+      me.sources = [src];
       src.onended = () => { if (gemCurrent === me) { gemCurrent = null; resolve(true); } };
       src.start();
       try { onStart?.(); } catch { /* */ }
@@ -96,6 +170,92 @@ async function speakGemini(text, { rate = 0.95, style = '', onStart } = {}) {
       resolve('fallback');
     }
   });
+}
+
+/** Stream: play chunks back-to-back as they arrive. Resolves true / false, or 'retry' if it failed before any audio. */
+async function playStream(ctx, me, key, text, { rate, style, onStart }) {
+  gem = gem || await import('./gemini-tts.js');
+  const ai = await cfg.loadAI();
+  const parts = []; let total = 0, rateHz = 24000, nextAt = 0, started = false, lastSrc = null;
+  me.sources = [];
+  const onChunk = (samples, sr) => {
+    if (gemCurrent !== me) return;
+    rateHz = sr; parts.push(samples); total += samples.length;
+    const src = ctx.createBufferSource();
+    src.buffer = toBuffer(ctx, samples, sr);
+    src.connect(ctx.destination);
+    const now = ctx.currentTime;
+    if (nextAt < now + 0.03) nextAt = now + 0.06; // small cushion so chunks don't click
+    src.start(nextAt);
+    nextAt += src.buffer.duration;
+    me.sources.push(src); lastSrc = src;
+    if (!started) { started = true; try { onStart?.(); } catch { /* */ } }
+  };
+  try {
+    await gem.synthesizeStream({ ai, apiKey: cfg.getApiKey(), text, voice: cfg.getVoice?.() || 'Kore', style, rate, signal: me.abort.signal, onChunk });
+  } catch (err) {
+    if (gemCurrent !== me || err?.code === 'aborted') return false;
+    if (!err?.partial) return 'retry';      // nothing played yet: use the normal (non-streaming) request
+    // Cut off mid-line: let what arrived finish playing, don't save a partial clip.
+  }
+  if (gemCurrent !== me) return false;
+  if (total && parts.length) {
+    const all = new Float32Array(total); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+    remember(key, toBuffer(ctx, all, rateHz));
+    diskPut(key, all, rateHz);
+  }
+  if (!lastSrc) return 'retry';
+  return new Promise((resolve) => {
+    me.resolve = resolve;
+    const left = Math.max(0, nextAt - ctx.currentTime);
+    setTimeout(() => { if (gemCurrent === me) { gemCurrent = null; resolve(true); } }, left * 1000 + 30);
+  });
+}
+
+async function speakGemini(text, { rate = 0.95, style = '', onStart } = {}) {
+  const ctx = getCtx();
+  if (!ctx) return 'fallback';
+  try { ctx.resume?.(); } catch { /* */ } // inside the tap when called from one (iOS)
+  const key = voiceKey(text, { rate, style });
+  const me = { sources: [], resolve: null, abort: new AbortController() };
+  gemCurrent = me;
+
+  // 1) Saved or prefetched audio: instant.
+  let buffer = await cachedBuffer(ctx, key);
+  if (gemCurrent !== me) return false;
+  if (buffer) return playBuffer(ctx, me, buffer, onStart);
+
+  // 2) A prefetch for this exact line is already running: wait for it instead of asking again.
+  gem = gem || await import('./gemini-tts.js');
+  if (!inflight.has(key) && gem.streamingPreferred()) {
+    // 3) Stream: starts playing as soon as the first chunk arrives.
+    const r = await playStream(ctx, me, key, text, { rate, style, onStart });
+    if (r !== 'retry') return r;
+    if (gemCurrent !== me) return false;
+  }
+
+  // 4) Normal request (also the path for the older 3.1 / 2.5 voice models).
+  let out;
+  try {
+    out = await generate(key, text, { rate, style, signal: me.abort.signal });
+  } catch (err) {
+    if (gemCurrent !== me) return false;
+    gemCurrent = null;
+    if (err?.code === 'aborted') return false;
+    try { cfg.onFallback?.(err); } catch { /* */ }
+    return 'fallback';
+  }
+  if (gemCurrent !== me) return false;
+  if (!out) { gemCurrent = null; try { cfg.onFallback?.({ code: 'rate_limit' }); } catch { /* */ } return 'fallback'; }
+  buffer = toBuffer(ctx, out.samples, out.sampleRate);
+  remember(key, buffer);
+  return playBuffer(ctx, me, buffer, onStart);
+}
+
+/** Speaking style matched to a practice scenario's character. */
+export function styleForScenario(sc = {}) {
+  if (sc.kind === 'drill') return 'clear and friendly, like a patient Japanese teacher';
+  return sc.register === 'casual' ? 'casual and warm, like a friend chatting' : 'polite and warm, like friendly staff';
 }
 
 function isJa(v) { return /^ja([-_]|$)/i.test(v?.lang || ''); }

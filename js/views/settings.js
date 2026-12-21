@@ -265,6 +265,7 @@ export async function render(root, app) {
       const ok = await app.confirm({ title: 'Delete ALL data?', body: 'Every entry, practice session, recording, flashcard and setting (including your API key) will be erased from this device. This cannot be undone. Export a backup first if unsure.', ok: 'Delete everything', danger: true });
       if (!ok) return;
       await app.db.deleteAll();
+      try { await caches.delete('hanashi-tts-v1'); localStorage.removeItem('hanashi-tts-index'); } catch { /* saved voice clips */ }
       await app.reloadAll();
       app.toast('All data deleted.');
       app.navigate('#/today');

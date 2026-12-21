@@ -36,20 +36,20 @@ export const ttsConfig = { timeoutMs: 25000, maxChars: 600 };
 
 // ---------- remembered model health (same idea as ai.js: try the one that worked, skip recent failures) ----------
 const HEALTH_KEY = 'hanashi-tts-health';
-let mem = { lastGood: null, bad: {} };
+let mem = { lastGood: null, bad: {}, noStreamUntil: 0 };
 function readHealth() {
   try {
     const raw = globalThis.localStorage?.getItem(HEALTH_KEY);
-    if (raw) { const h = JSON.parse(raw); return { lastGood: h?.lastGood || null, bad: { ...(h?.bad || {}) } }; }
+    if (raw) { const h = JSON.parse(raw); return { lastGood: h?.lastGood || null, bad: { ...(h?.bad || {}) }, noStreamUntil: Number(h?.noStreamUntil) || 0 }; }
   } catch { /* ignore */ }
-  return { lastGood: mem.lastGood, bad: { ...mem.bad } };
+  return { lastGood: mem.lastGood, bad: { ...mem.bad }, noStreamUntil: mem.noStreamUntil || 0 };
 }
 function writeHealth(h) {
-  mem = { lastGood: h.lastGood, bad: { ...h.bad } };
+  mem = { lastGood: h.lastGood, bad: { ...h.bad }, noStreamUntil: Number(h.noStreamUntil) || 0 };
   try { globalThis.localStorage?.setItem(HEALTH_KEY, JSON.stringify(mem)); } catch { /* ignore */ }
 }
 export function resetTTSHealth() {
-  mem = { lastGood: null, bad: {} };
+  mem = { lastGood: null, bad: {}, noStreamUntil: 0 };
   try { globalThis.localStorage?.removeItem(HEALTH_KEY); } catch { /* ignore */ }
 }
 export function orderTTSModels(health = readHealth(), now = Date.now()) {
@@ -184,4 +184,150 @@ export async function synthesize({ ai, apiKey, text, voice = DEFAULT_GEMINI_VOIC
     }
   }
   throw lastErr || new ai.AIError('model', 'No Gemini voice model available');
+}
+
+// ---------- streaming (3.8 Interactions API with "stream": true) ----------
+// Raw REST event framing isn't documented, so the reader is tolerant: it accepts SSE ("data: {...}") lines or
+// newline-delimited JSON, and takes base64 audio from delta.data (SDK: event_type 'step.delta', delta.type 'audio')
+// or any content item carrying audio data. Chunks are headerless 16-bit LE PCM, 24 kHz mono.
+
+/** Pull base64 audio chunks out of one parsed stream event. */
+export function audioFromEvent(ev) {
+  const out = [];
+  if (!ev || typeof ev !== 'object') return out;
+  const d = ev.delta;
+  if (d && typeof d.data === 'string' && (!d.type || /audio/i.test(d.type))) out.push({ data: d.data, mimeType: d.mime_type || d.mimeType || '' });
+  for (const step of Array.isArray(ev.steps) ? ev.steps : ev.step ? [ev.step] : []) {
+    for (const c of Array.isArray(step?.content) ? step.content : []) {
+      if (c && typeof c.data === 'string' && c.data && (!c.type || /audio/i.test(c.type))) out.push({ data: c.data, mimeType: c.mime_type || c.mimeType || '' });
+    }
+  }
+  return out;
+}
+
+/** Split a growing text buffer into complete JSON event strings; returns { events, rest }. */
+export function splitStreamText(buf) {
+  const events = [];
+  const lines = buf.split(/\r?\n/);
+  const rest = lines.pop();
+  for (let line of lines) {
+    line = line.trim();
+    if (!line || line.startsWith(':') || line.startsWith('event:') || line.startsWith('id:')) continue;
+    if (line.startsWith('data:')) line = line.slice(5).trim();
+    if (line === '[DONE]') continue;
+    line = line.replace(/^\[|^,|,$|\]$/g, '').trim(); // tolerate a streamed JSON array
+    if (line) events.push(line);
+  }
+  return { events, rest };
+}
+
+/**
+ * Stream speech from the 3.8 TTS model. Calls onChunk(Float32Array, sampleRate) as audio arrives.
+ * Resolves { model, sampleRate } when done; throws an AIError (nothing played) if the stream fails before any audio.
+ * Only used when the 3.8 model is not cooling down.
+ */
+export async function synthesizeStream({ ai, apiKey, text, voice = DEFAULT_GEMINI_VOICE, style = '', rate = 1, signal, onChunk }) {
+  const m = TTS_MODELS.find((x) => x.api === 'interactions');
+  const health = readHealth();
+  if (!m || (Number(health.bad?.[m.id]) || 0) > Date.now()) throw new ai.AIError('model', 'Streaming voice model unavailable');
+  const body = { ...buildInteractionsBody({ model: m.id, text: String(text).trim(), voice, style, rate }), stream: true,
+    response_format: { type: 'audio', mime_type: 'audio/l16', sample_rate: 24000 } };
+  const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  signal?.addEventListener?.('abort', onAbort, { once: true });
+  let timer = setTimeout(() => ctl.abort(), ttsConfig.timeoutMs);
+  const fail = (err) => {
+    const h = readHealth();
+    if (err?.code === 'bad_response' && err.status === 400) {
+      // The streaming request itself was rejected: stop streaming for a week, keep using the model normally.
+      h.noStreamUntil = Date.now() + 7 * 24 * 3600 * 1000;
+    } else {
+      const until = ai.cooldownUntil(err) || (err?.status === 404 ? Date.now() + 7 * 24 * 3600 * 1000 : 0);
+      if (until) { h.bad[m.id] = until; if (h.lastGood === m.id) h.lastGood = null; }
+    }
+    writeHealth(h);
+    return err;
+  };
+  let got = 0, odd = null, sampleRate = 24000;
+  try {
+    let res;
+    try {
+      res = await fetch(`${ai.API_BASE}/v1beta/interactions`, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...ai.keyHeaders(apiKey) }, body: JSON.stringify(body), signal: ctl.signal,
+      });
+    } catch (e) {
+      if (signal?.aborted) throw new ai.AIError('aborted', 'Aborted');
+      throw new ai.AIError('network', 'Voice stream failed to start', { status: 504, cause: e });
+    }
+    if (!res.ok) {
+      let j = null; try { j = await res.json(); } catch { /* */ }
+      throw fail(ai.mapHttpError(res.status, j, res.headers));
+    }
+    const pushB64 = (b64, mime) => {
+      sampleRate = Number((/rate=(\d+)/i.exec(mime || '') || [])[1]) || sampleRate;
+      let bytes = base64ToBytes(b64);
+      if (odd !== null) { const b = new Uint8Array(bytes.length + 1); b[0] = odd; b.set(bytes, 1); bytes = b; odd = null; }
+      if (bytes.length >= 4 && String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF') { const d = decodePcm(bytes, mime); got += d.samples.length; onChunk?.(d.samples, d.sampleRate); return; }
+      if (bytes.length & 1) { odd = bytes[bytes.length - 1]; bytes = bytes.slice(0, -1); }
+      const { samples } = decodePcm(bytes, `audio/l16;rate=${sampleRate}`);
+      if (samples.length) { got += samples.length; onChunk?.(samples, sampleRate); }
+    };
+    const handle = (txt) => {
+      let ev; try { ev = JSON.parse(txt); } catch { return; }
+      if (ev?.error) throw fail(ai.mapHttpError(ev.error.code || 500, ev, null));
+      for (const a of audioFromEvent(ev)) pushB64(a.data, a.mimeType);
+    };
+    const reader = res.body?.getReader?.();
+    let buf = '';
+    if (reader) {
+      const dec = new TextDecoder();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        clearTimeout(timer); timer = setTimeout(() => ctl.abort(), ttsConfig.timeoutMs); // timeout = silence, not total
+        buf += dec.decode(value, { stream: true });
+        const { events, rest } = splitStreamText(buf);
+        buf = rest;
+        for (const e of events) handle(e);
+      }
+    } else {
+      buf = await res.text();
+    }
+    // Leftover: last line without newline, or a non-streamed single JSON body.
+    const tail = buf.trim().replace(/^data:\s*/, '');
+    if (tail) {
+      let whole = null; try { whole = JSON.parse(tail); } catch { /* */ }
+      if (whole) {
+        if (got === 0 && !audioFromEvent(whole).length) { const a = extractAudio(whole, 'interactions'); if (a) pushB64(a.data, a.mimeType); }
+        else for (const a of audioFromEvent(whole)) pushB64(a.data, a.mimeType);
+      }
+    }
+    if (got < sampleRate * 0.1) {
+      // The model answered but we couldn't read audio out of the stream: stop streaming for a week
+      // (the model itself still works through the normal request).
+      const h = readHealth(); h.noStreamUntil = Date.now() + 7 * 24 * 3600 * 1000; writeHealth(h);
+      throw new ai.AIError('bad_response', 'Voice stream returned no audio', { status: 200 });
+    }
+    const h = readHealth();
+    if (h.lastGood !== m.id || h.bad[m.id]) { h.lastGood = m.id; delete h.bad[m.id]; writeHealth(h); }
+    return { model: m.id, sampleRate };
+  } catch (err) {
+    if (signal?.aborted) throw new ai.AIError('aborted', 'Aborted');
+    if (err instanceof ai.AIError) { err.partial = got > 0; throw err; }
+    if (got === 0) { const h = readHealth(); h.noStreamUntil = Date.now() + 24 * 3600 * 1000; writeHealth(h); } // reader/parse problem
+    const e = new ai.AIError('network', `Voice stream error: ${err?.message || err}`, { status: 504, cause: err });
+    e.partial = got > 0;
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onAbort);
+  }
+}
+
+/** Should the streaming path be tried first? (3.8 not cooling down and not known-worse than another model.) */
+export function streamingPreferred(now = Date.now()) {
+  const h = readHealth();
+  const m = TTS_MODELS.find((x) => x.api === 'interactions');
+  if (!m || (Number(h.bad?.[m.id]) || 0) > now || (Number(h.noStreamUntil) || 0) > now) return false;
+  return !h.lastGood || h.lastGood === m.id;
 }

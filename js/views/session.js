@@ -1,7 +1,7 @@
 // session.js — 練習 live chat (#/practice/<id>) and the read-only summary of an ended session.
 // All model/user text is rendered via html`` (auto-escaped) or textContent — never raw.
 import { html, raw, formatDateJa, formatTime, formatDuration, averageScore, completedUserTurns, isCompletedUserTurn, diffChars } from '../util.js';
-import { speak, stopSpeaking, isTTSAvailable } from '../tts.js';
+import { speak, stopSpeaking, isTTSAvailable, styleForScenario } from '../tts.js';
 import { icons } from './icons.js';
 
 const REC_ERRORS = {
@@ -86,11 +86,7 @@ export async function render(root, app, id) {
   const lastFailed = () => { const t = lastTurn(); return t?.role === 'user' && !!(t.error || t.pending) && !app.turnBusy.has(s.id); };
   const rate = () => Number(app.settings.ttsRate) || 0.95;
   // Delivery style for the Gemini voice, matched to the scenario's character.
-  const voiceStyle = () => {
-    const sc = s?.scenario || {};
-    if (sc.kind === 'drill') return 'clear and friendly, like a patient Japanese teacher';
-    return sc.register === 'casual' ? 'casual and warm, like a friend chatting' : 'polite and warm, like friendly staff';
-  };
+  const voiceStyle = () => styleForScenario(s?.scenario || {});
 
   // ---------- fragments ----------
   function headerHtml(live) {
