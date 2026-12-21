@@ -8,6 +8,13 @@ pronunciation and pitch-accent notes you can tap to replay, filler counts, score
 - Runs as an installable web app on iPhone, Android and desktop. No build step, no dependencies.
 - All entries are stored on your device (IndexedDB). Only the Gemini request leaves the phone.
 - Daily prompt, minimum length (default 60 s), streak + calendar, reminders, SRS review, trends.
+- Two hubs: 出力 Output (Today, Practice, Calendar) and 学習 Learn (Review, Targets, Mistakes, Trends, Lessons —
+  lessons coming soon). Settings is the gear in the header. Japanese now, with the structure ready for Korean.
+- Say it again: under any correction, hear the corrected sentence in the natural voice, say it back, Gemini checks it.
+- Settings → Check my setup: tests your key, models, voice, mic, storage, backups and Anki in one run.
+- Backups: weekly reminder + one-tap download; on desktop Chrome/Edge, automatic daily backups into a folder you pick.
+- Anki: send cards straight into Anki on your computer (AnkiConnect add-on, Anki open; voice attached) or export a
+  file Anki imports (works anywhere).
 - 練習 Practice tab: longer output sessions by typing or speaking. Pick a conversation scenario (café, hotel,
   part-time job interview, weekend chat…) or a drill set (Q&A, English→Japanese, describe, opinion). Each session's
   key patterns come from a model answer to that scenario. You get a small fix under each turn, the AI's replies are

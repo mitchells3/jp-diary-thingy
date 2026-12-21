@@ -234,3 +234,68 @@ Live chat: prep card (key-pattern chips, model answer behind a "Show model answe
 and EN toggle; user bubbles with a small "✓ / fix" chip that expands the correction; pattern chips light up when used
 correctly; composer with Japanese text box (never send on Enter while IME composing) + mic (tap to start/stop, live level)
 + Hint button; End → summary screen. Same friendly AI error handling + retry for a failed turn (keep the user's input).
+
+---------------------------------------------------------------------------------------------------
+# v3: Hubs (出力 Output / 学習 Learn), backups, setup check, Anki, "say it again", language scaffolding
+
+User decisions (2026-12-22): top switch 出力 Output | 学習 Learn, each hub with its own bottom tabs; Settings via a
+gear in the header. Output tabs: Today, Practice, Calendar. Learn tabs: Review, Targets, Mistakes, Trends, Lessons
+(placeholder — the grammar/vocab teaching area will be designed with the user later). Anki: BOTH direct send via
+AnkiConnect (desktop, Anki open) and an export file (any device). Prepare for Korean now: language setting +
+tag records, but everything stays Japanese for now. Backups: weekly nudge + one-tap export + (desktop Chrome/Edge)
+automatic backups into a folder the user picks. "Check my setup" screen. "Say it again" (shadowing) under corrections.
+
+Work dir for agents: /home/claude/hanashi-nikki. Lead integrates (index.html <link>s for new CSS files, sw.js SHELL,
+cross-agent wiring) and syncs to the deploy repo. Each agent: NEW styles go in its OWN css file (listed below), do not
+edit styles.css except where you own it. Run the existing test suites before reporting; all must still pass.
+
+## Ownership
+| Agent | Files |
+|---|---|
+| Hubs agent | `js/app.js` (shell, header, hub switch, TABS per hub, router, VIEWS registry incl. routes for other agents' views), `index.html`, `styles.css`, `js/db.js` (language migration), `js/util.js`, `js/views/review.js`, `js/views/trends.js`, `js/views/calendar.js`, `js/views/today.js`, `js/views/practice.js`, `js/views/icons.js`, NEW `js/views/targets.js`, NEW `js/views/mistakes.js`, NEW `js/views/lessons.js`, NEW `js/lang.js`, `tests/app.test.mjs`, `tests/hubs_smoke.py` |
+| Tools agent | `js/views/settings.js`, NEW `js/backup.js`, NEW `js/anki.js`, NEW `js/views/setup.js`, NEW `css/tools.css`, `tests/tools.test.mjs`, `tests/tools_smoke.py` |
+| Repeat agent | `js/views/entry.js`, `js/views/session.js`, NEW `js/repeat.js` (reusable "say it again" component), additive exports in `js/practice-ai.js` / `js/ai.js` (don't change existing behaviour), NEW `css/repeat.css`, `tests/repeat.test.mjs`, `tests/repeat_smoke.py` |
+Shared read-only for everyone else: tts.js, gemini-tts.js, recorder.js, wav.js, audio-analysis.js, srs.js, targets.js.
+
+## Cross-agent interfaces (implement exactly; mock the others' modules in your own tests if they don't exist yet)
+- Routes (Hubs agent registers): `#/today #/practice #/practice/<id> #/calendar #/entry/<id>` (Output hub);
+  `#/review #/targets #/mistakes #/trends #/lessons` (Learn hub); `#/settings` and `#/setup` (no hub tab highlighted;
+  header shows a back arrow). Views are modules exporting `render(root, app, param)` returning optional cleanup, like
+  the existing views. `#/setup` → `js/views/setup.js` (Tools agent). The hub switch remembers the last tab per hub.
+- `js/lang.js` (Hubs): `export const LANGS = { ja: { name: '日本語', en: 'Japanese', ttsLang: 'ja-JP' }, ko: { name: '한국어', en: 'Korean', ttsLang: 'ko-KR', comingSoon: true } }`,
+  `export function currentLang(app)` → app.settings.language || 'ja'. Settings key `language` default 'ja'.
+  New entries/sessions/cards/targets get `lang: currentLang(app)`; db migration sets `lang:'ja'` on existing records
+  lacking it (no DB version bump needed if done lazily at load + on write; Hubs agent decides, must be safe for
+  existing users). Views show only the current language's records (all 'ja' today).
+- Settings keys added: `language`, `backupDirName` (display only), `lastAutoBackupAt`, `backupNudgeDismissedAt`,
+  `ankiDeck` (default '話し日記 Hanashi Nikki'), `ankiConnectUrl` (default 'http://127.0.0.1:8765'), `ankiLastSyncAt`.
+  Card field added: `ankiNoteId:number|null` (set when sent to Anki).
+- `js/backup.js` (Tools): `exportBackupBlob(app)` → Blob (reuse db export), `downloadBackup(app)`,
+  `supportsFolderBackup()`, `chooseBackupFolder(app)` (showDirectoryPicker; persist handle in IndexedDB via a tiny
+  separate DB `hanashi-handles` so db.js isn't touched), `maybeAutoBackup(app)` (at most daily, only if a folder is
+  set and permission is still granted; writes `hanashi-nikki-backup-YYYY-MM-DD.json`, keeps the last 8),
+  `backupStatus(app)` → { lastExportAt, lastAutoBackupAt, folderName, due:boolean /* >7 days since any backup and data exists */ }.
+  Hubs agent shows a dismissible banner on Today when `backupStatus(app).due` (calls `downloadBackup`), and calls
+  `maybeAutoBackup(app)` once after boot (dynamic import so failures can't block boot).
+- `js/anki.js` (Tools): `exportAnkiFile(app, { onlyNew })` → downloads a tab-separated file importable by Anki
+  (header lines `#separator:tab`, `#html:true`, `#columns:Front	Back	Note	Tags`, `#deck:<ankiDeck>`, `#tags column:4`),
+  `ankiConnectStatus(app)` → { ok, version, error }, `sendToAnki(app, { onlyNew, withAudio })` → { added, skipped, failed }
+  using AnkiConnect v6 (`version`, `createDeck`, `modelNames`, `createModel` for a "Hanashi Nikki" note type with
+  fields Front/Back/Note/Audio if missing, `addNotes` with `options.allowDuplicate:false`, and `audio:[{data(base64 WAV),
+  filename, fields:['Audio']}]` generated from the Gemini voice when withAudio — reuse gemini-tts synthesize via
+  app.loadAI; skip audio silently if unavailable). Marks cards' ankiNoteId. Clear setup help for webCorsOriginList
+  (must include the app's origin, e.g. https://mitchells3.github.io) and the browser's local-network permission
+  prompt; Safari/iPhone → use the file.
+- `js/views/setup.js` (Tools): "Check my setup" — runs each check with live status: API key valid (testKey), chat model
+  (a tiny generateJson call via ai.js; shows the model that answered), Practice module loads, voice: Gemini TTS
+  (synthesize a short line; streaming tried via synthesizeStream; shows model / streaming yes-no / fell back),
+  device Japanese voice installed, microphone permission (navigator.permissions or a 1s test recording on tap),
+  storage (estimate + persisted), backups status, Anki status (if desktop). Each row ✓/⚠/✗ with a one-line fix.
+  Cost-aware: ≤ 3 Gemini requests per run; explains that.
+- `js/repeat.js` (Repeat): `mountRepeat(el, app, { target: { ja, en? }, style, context })` renders a compact
+  "🔊 Hear it · 🎙 Say it" control: plays `target.ja` via tts.speak; records the user (recorder.js, tap start/stop,
+  ≥0.6s), converts to WAV, calls `checkRepeat` and shows result (✓ match / △ close + which word / ✗ + tip), allows
+  retry; returns cleanup. `checkRepeat({ apiKey, model, target, wavBlob, durationSec, level, signal })` (in
+  practice-ai.js) → { heard, match:'exact'|'close'|'different', score:0-100, issues:[{ word, tip }], tip } via the shared
+  generateJson transport with an inline WAV (short timeouts, ≤2 models). Used under: diary entry corrections (each
+  correction's `corrected`), the natural rewrite (sentence by sentence), and Practice user turns' `correction.corrected`.

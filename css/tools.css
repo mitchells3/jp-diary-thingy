@@ -1,0 +1,58 @@
+/* tools.css — Settings sections (backups, Anki, language) and the "Check my setup" screen. Uses styles.css tokens. */
+
+/* ---------- Settings ---------- */
+.tools-toc { display: flex; gap: 6px; overflow-x: auto; margin: -4px 0 12px; padding: 2px 0 4px; scrollbar-width: none; }
+.tools-toc::-webkit-scrollbar { display: none; }
+.tools-toc a { flex: none; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card);
+  color: var(--ink); text-decoration: none; font-weight: 600; }
+.tools-toc a:hover, .tools-toc a:focus-visible { border-color: var(--accent); color: var(--accent); }
+.view-settings section.card { scroll-margin-top: 72px; }
+
+.tools-sub { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.tools-sub-title { margin: 0 0 6px; font-weight: 700; font-size: 0.92rem; }
+.tools-sub .btn-row { margin-top: 6px; }
+.warn-text { color: var(--warn); }
+.tools-fix { margin: 4px 0 10px; color: var(--ink); background: var(--warn-soft); border-radius: 10px; padding: 8px 10px; }
+.tools-setup-link { margin-top: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; }
+.tools-link-line { margin: 12px 0; }
+.tools-link-line a { color: var(--accent); font-weight: 600; text-decoration: none; }
+
+[data-anki-card] .btn-wide { margin-top: 10px; }
+[data-anki-card] label.check { margin-top: 10px; }
+[data-anki-card] label.check .muted { display: inline; }
+.tools-help { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.tools-help summary { cursor: pointer; font-weight: 700; color: var(--accent); padding: 4px 0; list-style-position: inside; }
+.tools-help[open] summary { margin-bottom: 6px; }
+.tools-help .howto { margin-top: 4px; }
+.tools-snippet { white-space: pre; overflow-x: auto; font-size: 0.74rem; line-height: 1.45; background: var(--card-2);
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 6px 0 8px; max-width: 100%; color: var(--ink); }
+
+.tools-langs { display: grid; gap: 8px; }
+.tools-lang { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--card-2); cursor: pointer; }
+.tools-lang span[lang] { font-weight: 700; font-size: 1.02rem; }
+.tools-lang.on { border-color: var(--accent); background: var(--accent-soft); }
+.tools-lang.soon { opacity: 0.6; cursor: not-allowed; }
+.tools-lang input { accent-color: var(--accent); margin: 0; }
+
+/* ---------- Check my setup ---------- */
+.setup-intro .btn-row .btn { flex: 0 1 auto; min-width: 160px; }
+.chk-list { list-style: none; padding: 4px 16px; margin: 0 0 16px; }
+.chk { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.chk:last-child { border-bottom: 0; }
+.chk-mark { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 800;
+  font-size: 0.95rem; margin-top: 1px; background: var(--card-2); color: var(--muted); }
+.chk-ok .chk-mark { background: var(--good-soft); color: var(--good); }
+.chk-warn .chk-mark { background: var(--warn-soft); color: var(--warn); }
+.chk-fail .chk-mark { background: var(--bad-soft); color: var(--bad); }
+.chk-body { flex: 1; min-width: 0; }
+.chk-title { margin: 0; font-weight: 700; font-size: 0.95rem; }
+.chk-detail { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.chk-detail.good { color: var(--good); } .chk-detail.warn { color: var(--warn); } .chk-detail.bad { color: var(--bad); }
+.chk-fix { margin: 4px 0 0; color: var(--ink); }
+.chk-act { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+.chk-act .btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.chk-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent);
+  animation: chk-spin 0.8s linear infinite; }
+@keyframes chk-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .chk-spin { animation: none; } }

@@ -249,3 +249,123 @@ export const nextPaint = () => new Promise((r) => {
 export function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
+
+// ---------- v3: hubs (出力 Output / 学習 Learn) ----------
+export const HUB_TABS = {
+  output: ['today', 'practice', 'calendar'],
+  learn: ['review', 'targets', 'mistakes', 'trends', 'lessons'],
+};
+export const HUB_IDS = Object.keys(HUB_TABS);
+/** Routes that belong to a hub without being one of its tabs. */
+const HUB_EXTRA = { entry: 'output' };
+
+/** Which hub a route (view name) belongs to: 'output' | 'learn' | null (settings, setup, unknown). */
+export function hubForView(view) {
+  for (const h of HUB_IDS) if (HUB_TABS[h].includes(view)) return h;
+  return HUB_EXTRA[view] || null;
+}
+/** The tab a route highlights in the bottom bar (practice/<id> → practice; entry pages → none). */
+export function tabForView(view) {
+  return hubForView(view) && HUB_TABS[hubForView(view)].includes(view) ? view : null;
+}
+/** Where switching to `hub` goes: its last-used tab if valid, else its first tab. */
+export function hubTarget(hub, lastTabs) {
+  const tabs = HUB_TABS[hub] || HUB_TABS.output;
+  const t = lastTabs?.[hub];
+  return tabs.includes(t) ? t : tabs[0];
+}
+/** Remember `view` as its hub's last tab. Returns a new object (unchanged input if nothing to remember). */
+export function rememberTab(lastTabs, view) {
+  const tab = tabForView(view);
+  const base = lastTabs && typeof lastTabs === 'object' ? lastTabs : {};
+  if (!tab) return base;
+  const hub = hubForView(tab);
+  return base[hub] === tab && base.hub === hub ? base : { ...base, [hub]: tab, hub };
+}
+
+// ---------- v3: mistakes library (pure) ----------
+export const MISTAKE_TYPES = ['particle', 'conjugation', 'grammar', 'vocab', 'word_choice', 'register', 'other'];
+export const MISTAKE_LABEL = {
+  particle: ['助詞', 'Particles'], conjugation: ['活用', 'Conjugation'], grammar: ['文法', 'Grammar'],
+  vocab: ['語彙', 'Vocabulary'], word_choice: ['言葉選び', 'Word choice'], register: ['丁寧さ', 'Register'], other: ['その他', 'Other'],
+};
+const mtype = (t) => (MISTAKE_TYPES.includes(t) ? t : 'other');
+const newestFirst = (a, b) => b.at - a.at || a.order - b.order;
+const tstr = (v) => (typeof v === 'string' ? v.trim() : '');
+
+/**
+ * Every correction from diary analyses (analysis.corrections) and practice turns (turn.correction with
+ * needed && corrected), newest first. -> [{ id, type, original, corrected, note, date, at, source:'entry'|'session',
+ * sourceId, sourceTitle }]
+ */
+export function collectMistakes(entries, sessions) {
+  const out = [];
+  for (const e of entries || []) {
+    const cs = Array.isArray(e?.analysis?.corrections) ? e.analysis.corrections : [];
+    cs.forEach((c, i) => {
+      if (!c || !tstr(c.corrected)) return;
+      out.push({ id: `${e.id}#${i}`, type: mtype(c.type), original: tstr(c.original), corrected: tstr(c.corrected), note: tstr(c.explanation),
+        date: e.date, at: Number(e.createdAt) || 0, order: i, source: 'entry', sourceId: e.id, sourceTitle: tstr(e.prompt?.ja) });
+    });
+  }
+  for (const ses of sessions || []) {
+    (ses?.turns || []).forEach((t, i) => {
+      const c = t?.correction;
+      if (t?.role !== 'user' || !c?.needed || !tstr(c.corrected) || c.type === 'none') return;
+      out.push({ id: `${ses.id}#${i}`, type: mtype(c.type), original: tstr(t.ja), corrected: tstr(c.corrected), note: tstr(c.note),
+        date: ses.date, at: Number(t.at) || (Number(ses.createdAt) || 0) + i, order: i, source: 'session', sourceId: ses.id,
+        sourceTitle: tstr(ses.scenario?.titleJa) });
+    });
+  }
+  return out.sort(newestFirst);
+}
+
+/** Case/width-insensitive search over original, corrected, note, type and source title. */
+export function filterMistakes(list, query) {
+  const q = String(query || '').normalize('NFKC').trim().toLowerCase();
+  if (!q) return list || [];
+  return (list || []).filter((m) => [m.original, m.corrected, m.note, m.type, ...(MISTAKE_LABEL[m.type] || []), m.sourceTitle]
+    .join(' ').normalize('NFKC').toLowerCase().includes(q));
+}
+
+/** Group by type: most frequent first (ties in MISTAKE_TYPES order), newest first inside a group. */
+export function groupMistakes(list) {
+  const by = new Map();
+  for (const m of list || []) { if (!by.has(m.type)) by.set(m.type, []); by.get(m.type).push(m); }
+  return [...by.entries()]
+    .map(([type, items]) => ({ type, count: items.length, items: items.slice().sort(newestFirst) }))
+    .sort((a, b) => b.count - a.count || MISTAKE_TYPES.indexOf(a.type) - MISTAKE_TYPES.indexOf(b.type));
+}
+
+/** This month's picture: total, top types, and corrections that came up more than once. */
+export function monthSummary(list, today = localDateStr()) {
+  const month = String(today).slice(0, 7);
+  const mine = (list || []).filter((m) => String(m.date || '').startsWith(month));
+  const byType = groupMistakes(mine).map(({ type, count }) => ({ type, count }));
+  const key = (t) => String(t || '').normalize('NFKC').replace(/[\s。、！？!?.,「」]/g, '');
+  const rep = new Map();
+  for (const m of mine) {
+    const k = key(m.corrected);
+    if (!k) continue;
+    const r = rep.get(k) || { corrected: m.corrected, type: m.type, count: 0 };
+    r.count++; rep.set(k, r);
+  }
+  const repeats = [...rep.values()].filter((r) => r.count > 1).sort((a, b) => b.count - a.count).slice(0, 3);
+  return { month, total: mine.length, byType, repeats };
+}
+
+/**
+ * Collapse the same correction made again and again (same original → same corrected) into one row.
+ * Input newest first; -> [{ ...newest, count, firstDate, occurrences:[items newest first] }], ordered by newest occurrence.
+ */
+export function clusterMistakes(items) {
+  const key = (t) => String(t || '').normalize('NFKC').replace(/[\s。、！？!?.,「」]/g, '');
+  const by = new Map();
+  for (const m of items || []) {
+    const k = `${m.type}|${key(m.original)}|${key(m.corrected)}`;
+    const c = by.get(k);
+    if (c) { c.count++; c.occurrences.push(m); if (String(m.date) < String(c.firstDate)) c.firstDate = m.date; }
+    else by.set(k, { ...m, count: 1, firstDate: m.date, occurrences: [m] });
+  }
+  return [...by.values()];
+}

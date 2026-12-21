@@ -17,14 +17,15 @@ export async function render(root, app) {
   function paint() {
     const minSec = Number(app.settings.minSeconds) || 60;
     const s = app.streaks();
-    const secs = secondsByDate(app.entries);
+    const entries = app.langEntries(), sessions = app.langSessions();
+    const secs = secondsByDate(entries);
     // practice sessions: a qualifying session adds one "minimum" to the day's level; any session marks activity
     const sessionDays = new Set();
-    for (const ss of app.sessions) {
+    for (const ss of sessions) {
       sessionDays.add(ss.date);
       if (sessionQualifies(ss, app.practiceMinTurns)) secs.set(ss.date, (secs.get(ss.date) || 0) + minSec);
     }
-    const allDates = [...app.entries.map((e) => e.date), ...app.sessions.map((x) => x.date)];
+    const allDates = [...entries.map((e) => e.date), ...sessions.map((x) => x.date)];
     const first = allDates.length ? allDates.reduce((m, d) => (d < m ? d : m), allDates[0]) : null;
     const startDow = new Date(year, month, 1).getDay();
     const days = new Date(year, month + 1, 0).getDate();
@@ -40,8 +41,8 @@ export async function render(root, app) {
       const label = `${month + 1}月${d}日: ${q ? 'done' : sec || sessionDays.has(ds) ? 'too short' : missed ? 'missed' : 'no entry'}`;
       cells.push(html`<button class="${cls}" data-day="${ds}" aria-label="${label}" ${ds === selected ? raw('aria-pressed="true"') : ''}><span>${d}</span></button>`);
     }
-    const dayEntries = app.entries.filter((e) => e.date === selected).sort((a, b) => a.createdAt - b.createdAt);
-    const daySessions = app.sessions.filter((x) => x.date === selected).sort((a, b) => a.createdAt - b.createdAt);
+    const dayEntries = entries.filter((e) => e.date === selected).sort((a, b) => a.createdAt - b.createdAt);
+    const daySessions = sessions.filter((x) => x.date === selected).sort((a, b) => a.createdAt - b.createdAt);
     const isCurMonth = year === t.getFullYear() && month === t.getMonth();
 
     root.innerHTML = String(html`

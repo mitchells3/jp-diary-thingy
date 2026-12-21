@@ -43,6 +43,8 @@ export async function render(root, app) {
       <a href="#/calendar" class="streak-chip" data-streak aria-label="Streak"></a>
     </header>
 
+    <section class="card backup-banner" data-backup hidden aria-live="polite"></section>
+
     <section class="card prompt-card" aria-labelledby="prompt-label">
       <div class="prompt-head">
         <span id="prompt-label" class="label">今日のお題 · Today’s prompt</span>
@@ -108,7 +110,7 @@ export async function render(root, app) {
     el.setAttribute('aria-label', `Current streak ${s.current} days${s.todayDone ? ', today done' : ''}`);
   }
   function paintList() {
-    const list = app.entries.filter((e) => e.date === today).sort((a, b) => b.createdAt - a.createdAt);
+    const list = app.langEntries().filter((e) => e.date === today).sort((a, b) => b.createdAt - a.createdAt);
     $('[data-list]').innerHTML = list.length
       ? list.map((e) => String(entryItem(e, minSec))).join('')
       : `<li class="muted empty-line">No entries yet today. お題について話してみましょう。</li>`;
@@ -141,9 +143,45 @@ export async function render(root, app) {
       <div class="target-foot">
         <span class="tdots" aria-label="${done} of ${T_MASTER} correct uses">${raw(dots)}<span class="small muted">${done}/${T_MASTER} days used correctly</span></span>
         <button class="btn btn-ghost btn-small" data-tknow>I know this</button>
-      </div>`);
+      </div>
+      <a class="small target-all" href="#/targets">All targets →</a>`);
   }
-  paintPrompt(); paintStreak(); paintList(); paintTarget();
+  // ---------- weekly backup nudge (js/backup.js, Tools agent; no banner if it isn't available) ----------
+  const SNOOZE_MS = 7 * 86400000;
+  let backupMod = null;
+  async function paintBackup() {
+    const el = $('[data-backup]');
+    if (!el) return;
+    try { backupMod = backupMod || await import('../backup.js'); } catch (e) { el.hidden = true; return; }
+    let st = null;
+    try { st = await backupMod.backupStatus?.(app); } catch (e) { console.warn('backupStatus failed', e); }
+    const snoozed = Date.now() - (Number(app.settings.backupNudgeDismissedAt) || 0) < SNOOZE_MS;
+    if (!st?.due || snoozed || !el.isConnected) { el.hidden = true; return; }
+    const last = Math.max(Number(st.lastExportAt) || 0, Number(st.lastAutoBackupAt) || 0);
+    const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
+    el.innerHTML = String(html`<span class="backup-icon" aria-hidden="true">${raw(icons.archive)}</span>
+      <div class="grow"><p class="backup-title"><b>Back up your diary</b></p>
+        <p class="small muted">${days == null ? 'No backup yet' : `Last backup ${days} day${days === 1 ? '' : 's'} ago`} — your recordings live only on this device.</p>
+        <div class="backup-actions"><button class="btn btn-primary btn-small" data-backupnow>Back up now</button>
+          ${backupMod.supportsFolderBackup?.() && !st.folderName ? html`<a class="small" href="#/settings">Automatic backups →</a>` : ''}</div></div>
+      <button class="icon-btn backup-x" data-backupx aria-label="Remind me next week">${raw(icons.close)}</button>`);
+    el.hidden = false;
+  }
+  $('[data-backup]').addEventListener('click', async (ev) => {
+    if (ctrl) return;
+    if (ev.target.closest('[data-backupx]')) {
+      await app.setSetting('backupNudgeDismissedAt', Date.now());
+      $('[data-backup]').hidden = true;
+      app.toast('OK — I’ll remind you next week.');
+    } else if (ev.target.closest('[data-backupnow]')) {
+      const b = ev.target.closest('[data-backupnow]');
+      b.disabled = true; b.textContent = 'Preparing…';
+      try { await backupMod.downloadBackup(app); } catch (e) { app.toast(`Backup failed: ${e?.message || e}`, { kind: 'error' }); }
+      paintBackup();
+    }
+  });
+
+  paintPrompt(); paintStreak(); paintList(); paintTarget(); paintBackup();
   offs.push(app.on('targets', () => { if (!ctrl) paintTarget(); }));
 
   $('[data-target]').addEventListener('click', async (ev) => {

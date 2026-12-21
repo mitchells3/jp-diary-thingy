@@ -1,29 +1,21 @@
-// settings.js — API key, model, level, min length, reminders, data management.
-import { MASTER_AFTER as T_MASTER } from '../targets.js';
+// settings.js — Gemini (key, model, level), practice voice, backups, Anki, language, reminders, data.
+// Practice targets moved to Learn › 目標 (#/targets).
 import { html, raw, formatBytes, localDateStr } from '../util.js';
 import { downloadICS, requestNotificationPermission, notificationsSupported } from '../reminders.js';
 import { icons } from './icons.js';
 import { isTTSAvailable, japaneseVoiceInfo, speak, unlockTTS, activeEngine, savedClipStats, clearSavedClips } from '../tts.js';
 import { GEMINI_VOICES } from '../gemini-tts.js';
+import { LANGS, currentLang } from '../lang.js';
+import * as backup from '../backup.js';
+import * as anki from '../anki.js';
 
 const LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
 const MIN_OPTIONS = [30, 45, 60, 90, 120, 180, 300];
-
-const T_STATUS = { active: 'Practising', mastered: 'Mastered', retired: 'Retired' };
-
-function targetsCardFor(app) {
-  const s = app.settings;
-  const list = app.targets().slice().sort((a, b) => ['active', 'mastered', 'retired'].indexOf(a.status) - ['active', 'mastered', 'retired'].indexOf(b.status) || b.createdAt - a.createdAt);
-  return html`<h2 class="card-title">今日の目標 · Practice targets</h2>
-    <label class="check"><input type="checkbox" data-tenabled ${s.targetsEnabled === false ? '' : 'checked'}> Show a grammar point or word from past feedback to use each day</label>
-    ${list.length ? html`<ul class="target-list">${list.map((t) => html`<li>
-        <span><b lang="ja">${t.ja}</b>${t.meaning ? html` <span class="muted small">${t.meaning}</span>` : ''}</span>
-        <span class="tstatus tstatus-${t.status}">${T_STATUS[t.status] || t.status} · ${(t.correctDates || []).length}/${T_MASTER}</span>
-        ${t.status === 'active'
-          ? html`<button class="btn btn-ghost btn-small" data-tretire="${t.id}">Retire</button>`
-          : html`<button class="btn btn-ghost btn-small" data-treact="${t.id}">Practise again</button>`}
-      </li>`)}</ul>` : html`<p class="muted small">No targets yet — they’re created from Gemini’s feedback on your entries.</p>`}`;
-}
+const ago = (ms) => {
+  if (!ms) return 'never';
+  const d = Math.floor((Date.now() - ms) / 86400000);
+  return d <= 0 ? `today (${new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})` : d === 1 ? 'yesterday' : `${d} days ago (${localDateStr(new Date(ms))})`;
+};
 
 export async function render(root, app) {
   let s = app.settings;
@@ -44,19 +36,96 @@ export async function render(root, app) {
     return [...extra, ...list].map((m) => html`<option value="${m.id}" ${m.id === cur ? 'selected' : ''}>${m.displayName}${m.displayName !== m.id && !m.displayName.includes(m.id) ? ` — ${m.id}` : ''}</option>`);
   }
 
+  let ankiMsg = null; // { kind, text, fix, code }
+  let ankiBusy = false;
+
+  function backupCard() {
+    const st = backup.backupStatus(app);
+    const folderOk = st.folderSupported;
+    return html`<h2 class="card-title">${raw(icons.archive)} Backups</h2>
+      <p class="small ${st.due ? 'warn-text' : ''}" data-backupstatus>${st.lastBackupAt
+        ? `Last backup: ${ago(st.lastBackupAt)}.` : 'No backup yet.'}${st.due ? ' It’s been over a week — download one now.' : ''}</p>
+      <button class="btn btn-primary btn-wide" data-export>Download backup now</button>
+      <p class="muted small">One file with every entry, practice session, card and recording (never your API key). Keep it somewhere safe — iCloud Drive, Google Drive or your computer.</p>
+      ${folderOk ? html`<div class="tools-sub">
+          <p class="tools-sub-title">Automatic backups to a folder</p>
+          ${st.folderName
+            ? html`<p class="small">Folder: <b data-foldername>${st.folderName}</b> · last automatic backup ${ago(st.lastAutoBackupAt)}.</p>
+              <div class="btn-row"><button class="btn btn-secondary" data-backupfolder>Back up now</button><button class="btn btn-ghost" data-choosefolder>Change folder…</button></div>
+              <p class="muted small">Backs up once a day when you open the app, keeping the newest ${backup.KEEP_BACKUPS} files (hanashi-nikki-backup-<i>date</i>.json). Other files in the folder are never touched. If the browser asks again for permission, tap “Back up now”.</p>
+              <button class="btn btn-ghost btn-small" data-forgetfolder>Stop automatic backups</button>`
+            : html`<p class="muted small">On this computer the app can save a backup into a folder you choose (e.g. a Dropbox, iCloud Drive or OneDrive folder) every day automatically.</p>
+              <button class="btn btn-secondary btn-wide" data-choosefolder>Choose folder…</button>`}
+        </div>` : ''}
+      <div class="tools-sub">
+        <p class="tools-sub-title">Restore</p>
+        <label class="btn btn-ghost btn-wide file-btn">Import a backup file<input type="file" accept="application/json,.json" data-import hidden></label>
+        <p class="muted small">Merges the file into this device — nothing here is deleted.</p>
+      </div>`;
+  }
+
+  function ankiCard() {
+    const lang = currentLang(app);
+    const newForAnki = anki.selectCards(anki.langCards(app), { target: 'anki', lang }).length;
+    const newForFile = anki.selectCards(anki.langCards(app), { target: 'file', lang }).length;
+    const total = anki.selectCards(anki.langCards(app), { onlyNew: false, lang }).length;
+    const mobile = anki.isMobileDevice();
+    const snippet = anki.ankiConfigSnippet(location.origin, anki.ankiUrl(app));
+    const m = ankiMsg;
+    return html`<h2 class="card-title">${raw(icons.review)} Anki</h2>
+      <p class="muted small">Send the flashcards Gemini makes from your entries and practice into Anki. ${total} card${total === 1 ? '' : 's'} · ${newForAnki} not in Anki yet.</p>
+      <label class="field"><span>Deck</span>
+        <input class="input" type="text" value="${s.ankiDeck || anki.DEFAULT_DECK}" placeholder="${anki.DEFAULT_DECK}" data-ankideck autocomplete="off" spellcheck="false"></label>
+      ${mobile ? '' : html`
+        <label class="check small"><input type="checkbox" data-ankiaudio ${s.apiKey ? 'checked' : 'disabled'}> <span>Add the natural voice to each card ${s.apiKey ? html`<span class="muted">(uses your Gemini voice allowance; stops adding audio if the limit is reached)</span>` : html`<span class="muted">(needs a Gemini key)</span>`}</span></label>
+        <button class="btn btn-primary btn-wide" data-ankisend ${ankiBusy ? 'disabled' : ''}>${ankiBusy ? 'Sending…' : newForAnki ? `Send ${newForAnki} new card${newForAnki === 1 ? '' : 's'} to Anki` : 'Send new cards to Anki'}</button>`}
+      <p class="small ${m ? `key-status ${m.kind}` : 'muted'}" data-ankistatus role="status">${m ? m.text : `Last sent: ${ago(s.ankiLastSyncAt)}.`}</p>
+      ${m?.fix ? html`<p class="small tools-fix" data-ankifix>→ ${m.fix}</p>` : ''}
+      <button class="btn btn-secondary btn-wide" data-ankifile>Export file for Anki${newForFile ? ` (${newForFile} new)` : ''}</button>
+      <label class="check small"><input type="checkbox" data-ankiall> <span>Include cards I already exported or sent (file only)</span></label>
+      <details class="tools-help" data-ankihelp ${m && ['cors', 'anki_denied', 'local_network', 'api_key', 'old_version'].includes(m.code) ? 'open' : ''}>
+        <summary>Setup help</summary>
+        <p class="small"><b>Export file (any device):</b> In Anki on your computer choose <b>File → Import…</b>, pick the downloaded <span class="mono">.txt</span> file and click <b>Import</b> — deck and tags are filled in for you. AnkiMobile / AnkiDroid can import the same file from Files.</p>
+        <p class="small"><b>Direct send (computer, Chrome / Edge / Firefox):</b></p>
+        <ol class="howto">
+          <li>Install <a href="https://apps.ankiweb.net" target="_blank" rel="noopener">Anki</a>, then in Anki: <b>Tools → Add-ons → Get Add-ons…</b>, code <span class="mono">${anki.ANKICONNECT_CODE}</span> (AnkiConnect), and restart Anki.</li>
+          <li>Keep Anki open and tap <b>Send</b>. The first time, Anki asks whether to allow this site — click <b>Yes</b>. Chrome may also ask to access apps on this device — click <b>Allow</b>.</li>
+          <li>Still blocked? In Anki: <b>Tools → Add-ons → AnkiConnect → Config</b>, replace everything with this and restart Anki:</li>
+        </ol>
+        <pre class="tools-snippet mono" data-snippet>${snippet}</pre>
+        <button class="btn btn-ghost btn-small" data-copysnippet>Copy config</button>
+        <p class="muted small">Safari and iPhone/iPad can’t reach Anki directly — use the export file. Cards land in the “Hanashi Nikki” note type (Front, Back, Note, Audio); already-sent cards are never sent twice.</p>
+      </details>`;
+  }
+
+  function langCard() {
+    const cur = currentLang(app);
+    return html`<h2 class="card-title">Language</h2>
+      <div class="tools-langs" role="radiogroup" aria-label="Study language">
+        ${Object.entries(LANGS).map(([id, l]) => html`<label class="tools-lang ${id === cur ? 'on' : ''} ${l.comingSoon ? 'soon' : ''}">
+          <input type="radio" name="lang" value="${id}" data-lang ${id === cur ? 'checked' : ''} ${l.comingSoon ? 'disabled' : ''}>
+          <span lang="${id}">${l.name}</span> <span class="muted small">${l.en}${l.comingSoon ? ' · coming soon' : ''}</span></label>`)}
+      </div>
+      <p class="muted small">Korean lessons and practice are on the way; everything you’ve made stays tagged with its language.</p>`;
+  }
+
   function paint() {
     s = app.settings;
     const n = notifState();
     root.innerHTML = String(html`
       <header class="page-head"><div><p class="eyebrow">Settings</p><h1 lang="ja">設定</h1></div></header>
 
-      <section class="card">
-        <h2 class="card-title">${raw(icons.key)} Gemini API key</h2>
-        <p class="muted small">Free. Your key stays on this phone and is only sent to Google.</p>
+      <nav class="tools-toc small" aria-label="Settings sections">
+        <a href="#set-gemini" data-jump>Gemini</a><a href="#set-voice" data-jump>Voice</a><a href="#set-backup" data-jump>Backups</a><a href="#set-anki" data-jump>Anki</a><a href="#set-lang" data-jump>Language</a><a href="#set-remind" data-jump>Reminders</a><a href="#set-data" data-jump>Data</a>
+      </nav>
+
+      <section class="card" id="set-gemini">
+        <h2 class="card-title">${raw(icons.key)} Gemini</h2>
+        <p class="muted small">Free. Your key stays on this device and is only sent to Google.</p>
         <ol class="howto">
           <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> and sign in with a Google account.</li>
           <li>Tap <b>Create API key</b>.</li>
-          <li>Copy it and paste it below, then tap <b>Test</b>.</li>
+          <li>Copy it and paste it below, then tap <b>Save & test</b>.</li>
         </ol>
         <div class="key-row">
           <label class="sr-only" for="apikey">API key</label>
@@ -69,21 +138,17 @@ export async function render(root, app) {
           ${s.apiKey ? html`<button class="btn btn-ghost" data-clearkey>Remove key</button>` : ''}
         </div>
         <p class="key-status small" data-keystatus role="status"></p>
-        <p class="privacy small">⚠︎ Privacy: on Google’s <b>free tier</b>, your prompts and audio may be used by Google to improve its products, and may be reviewed by humans. Don’t say anything you wouldn’t want Google to hear.</p>
-      </section>
-
-      <section class="card">
-        <h2 class="card-title">Feedback</h2>
         <label class="field"><span>Model</span>
           <select class="input" data-model>${modelOptions()}</select></label>
         <p class="muted small" data-modelhint>${s.apiKey ? (models ? `${models.length} models available for your key.` : 'Loading models…') : 'Add a key to load the model list.'}</p>
         <label class="field"><span>Your level</span>
           <select class="input" data-level>${LEVELS.map((l) => html`<option ${l === (s.level || 'N3') ? 'selected' : ''}>${l}</option>`)}</select></label>
-        <label class="field"><span>Minimum length for streak</span>
-          <select class="input" data-min>${MIN_OPTIONS.map((m) => html`<option value="${m}" ${Number(s.minSeconds) === m ? 'selected' : ''}>${m < 60 ? `${m} seconds` : `${m / 60} minute${m > 60 ? 's' : ''}`}</option>`)}</select></label>
+        <a class="btn btn-secondary btn-wide tools-setup-link" href="#/setup" data-setuplink>${raw(icons.check)} Check my setup</a>
+        <p class="muted small">Tests your key, models, voices, microphone, storage, backups and Anki in one go.</p>
+        <p class="privacy small">⚠︎ Privacy: on Google’s <b>free tier</b>, your prompts and audio may be used by Google to improve its products, and may be reviewed by humans. Don’t say anything you wouldn’t want Google to hear.</p>
       </section>
 
-      <section class="card" data-practice-card>
+      <section class="card" data-practice-card id="set-voice">
         <h2 class="card-title">${raw(icons.speaker)} <span lang="ja">練習</span> · Practice voice</h2>
         <label class="check"><input type="checkbox" data-autospeak ${s.autoSpeak === false ? '' : 'checked'}> Read the AI’s replies aloud automatically</label>
         <label class="field"><span>Voice</span>
@@ -104,10 +169,16 @@ export async function render(root, app) {
           : 'Replies use your device’s built-in Japanese voice (free, works offline).'}</p>
       </section>
 
-      <section class="card" data-targets-card>${targetsCardFor(app)}</section>
+      <section class="card" id="set-backup" data-backup-card>${backupCard()}</section>
 
-      <section class="card">
-        <h2 class="card-title">${raw(icons.bell)} Daily reminder</h2>
+      <section class="card" id="set-anki" data-anki-card>${ankiCard()}</section>
+
+      <section class="card" id="set-lang" data-lang-card>${langCard()}</section>
+
+      <section class="card" id="set-remind">
+        <h2 class="card-title">${raw(icons.bell)} Reminders & daily goal</h2>
+        <label class="field"><span>Minimum length for streak</span>
+          <select class="input" data-min>${MIN_OPTIONS.map((m) => html`<option value="${m}" ${Number(s.minSeconds) === m ? 'selected' : ''}>${m < 60 ? `${m} seconds` : `${m / 60} minute${m > 60 ? 's' : ''}`}</option>`)}</select></label>
         <label class="field"><span>Reminder time</span><input class="input" type="time" value="${s.reminderTime || '20:00'}" data-time></label>
         <button class="btn btn-secondary btn-wide" data-ics>Add daily reminder to my calendar</button>
         <p class="muted small">Downloads a repeating calendar event (.ics) with an alert — the most reliable reminder on iPhone. Open the file and tap “Add All”.</p>
@@ -117,20 +188,20 @@ export async function render(root, app) {
         <p class="muted small">When you open the app after the reminder time without an entry, you’ll get a nudge, and the app icon shows a badge.</p>
       </section>
 
-      <section class="card">
+      <section class="card" id="set-data">
         <h2 class="card-title">Your data</h2>
         <p class="small" data-storage>Checking storage…</p>
         <button class="btn btn-ghost btn-wide" data-persist>Keep my data safe (persistent storage)</button>
-        <div class="btn-row">
-          <button class="btn btn-secondary" data-export>Export backup</button>
-          <label class="btn btn-secondary file-btn">Import backup<input type="file" accept="application/json,.json" data-import hidden></label>
-        </div>
-        <p class="muted small">${s.lastExportAt ? `Last export: ${localDateStr(new Date(s.lastExportAt))}.` : 'No backup yet.'} Backups include audio but never your API key.</p>
+        <p class="small tools-link-line"><a href="#/targets" data-targetslink>Practice targets → Learn › <span lang="ja">目標</span></a></p>
         <button class="btn btn-danger-ghost btn-wide" data-wipe>${raw(icons.trash)} Delete all data</button>
       </section>
       <p class="muted small center">話し日記 Hanashi Nikki · everything stays on your device.</p>`);
     refreshStorage();
   }
+
+  const repaint = (sel, fn) => { const c = root.querySelector(sel); if (c) c.innerHTML = String(fn()); };
+  const repaintBackup = () => repaint('[data-backup-card]', backupCard);
+  const repaintAnki = () => repaint('[data-anki-card]', ankiCard);
 
   async function refreshStorage() {
     const el = root.querySelector('[data-storage]');
@@ -169,15 +240,9 @@ export async function render(root, app) {
     el.className = `key-status small ${kind || ''}`;
   }
 
-  const repaintTargets = () => { const c = root.querySelector('[data-targets-card]'); if (c) c.innerHTML = String(targetsCardFor(app)); };
   root.addEventListener('click', async (ev) => {
-    const tr = ev.target.closest('[data-tretire],[data-treact]');
-    if (tr) {
-      if (tr.dataset.tretire) await app.setTargetStatus(tr.dataset.tretire, 'retired');
-      else await app.setTargetStatus(tr.dataset.treact, 'active');
-      repaintTargets();
-      return;
-    }
+    const jump = ev.target.closest('[data-jump]');
+    if (jump) { ev.preventDefault(); root.querySelector(jump.getAttribute('href'))?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     const b = ev.target.closest('button');
     if (!b) return;
     if (b.matches('[data-toggle]')) {
@@ -246,24 +311,66 @@ export async function render(root, app) {
       app.toast(ok ? 'Storage is now persistent — the browser won’t clear it automatically.' : 'The browser didn’t grant persistent storage. Installing to the home screen and using the app regularly helps; export backups too.', { kind: ok ? 'info' : 'warn' });
       refreshStorage();
     } else if (b.matches('[data-export]')) {
-      b.disabled = true; b.textContent = 'Exporting…';
+      b.disabled = true; b.textContent = 'Preparing backup…';
       try {
-        const blob = await app.db.exportAll();
-        const name = `hanashi-nikki-${localDateStr()}.json`;
-        const file = typeof File === 'function' ? new File([blob], name, { type: 'application/json' }) : null;
-        if (file && navigator.canShare?.({ files: [file] }) && /iP(hone|ad)/.test(navigator.userAgent)) {
-          await navigator.share({ files: [file], title: 'Hanashi Nikki backup' }).catch(() => {});
-        } else {
-          const url = URL.createObjectURL(blob);
-          const a = Object.assign(document.createElement('a'), { href: url, download: name });
-          document.body.appendChild(a); a.click(); a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        }
-        await app.setSetting('lastExportAt', Date.now());
-        app.toast(`Backup ready (${formatBytes(blob.size)}).`);
+        const r = await backup.downloadBackup(app);
+        if (!r.cancelled) app.toast(`Backup ready (${formatBytes(r.size)}).`);
       } catch (e) {
         app.toast(`Export failed: ${e.message}`, { kind: 'error' });
-      } finally { paint(); }
+      } finally { repaintBackup(); }
+    } else if (b.matches('[data-choosefolder]')) {
+      try {
+        const name = await backup.chooseBackupFolder(app);
+        if (name) app.toast(`Backing up to “${name}” — saved today’s backup there.`);
+      } catch (e) { app.toast(`Couldn’t use that folder: ${e.message}`, { kind: 'error' }); }
+      repaintBackup();
+    } else if (b.matches('[data-backupfolder]')) {
+      b.disabled = true; b.textContent = 'Backing up…';
+      try {
+        const r = await backup.backupToFolder(app, { interactive: true });
+        if (r.ok) app.toast(`Saved ${r.name}${r.deleted?.length ? ` · removed ${r.deleted.length} old backup${r.deleted.length > 1 ? 's' : ''}` : ''}.`);
+        else app.toast(r.reason === 'permission' ? 'The browser didn’t allow writing to the folder. Tap again and choose “Allow”, or pick the folder again.' : r.reason === 'no_folder' ? 'Choose a folder first.' : 'Folder backups aren’t available in this browser.', { kind: 'warn' });
+      } catch (e) { app.toast(`Backup failed: ${e.message}`, { kind: 'error' }); }
+      repaintBackup();
+    } else if (b.matches('[data-forgetfolder]')) {
+      await backup.forgetBackupFolder(app);
+      app.toast('Automatic backups stopped. Files already in the folder are kept.');
+      repaintBackup();
+    } else if (b.matches('[data-ankifile]')) {
+      const all = root.querySelector('[data-ankiall]')?.checked;
+      try {
+        const r = await anki.exportAnkiFile(app, { onlyNew: !all });
+        if (r.cancelled) return;
+        ankiMsg = r.count ? { kind: 'good', text: `✓ Exported ${r.count} card${r.count === 1 ? '' : 's'}. In Anki: File → Import… and choose ${r.name}.` }
+          : { kind: 'warn', text: 'No new cards to export. Tick “Include cards I already exported or sent” to export everything again.' };
+      } catch (e) { ankiMsg = { kind: 'bad', text: `Export failed: ${e.message}` }; }
+      repaintAnki();
+    } else if (b.matches('[data-ankisend]')) {
+      if (ankiBusy) return;
+      const withAudio = !!root.querySelector('[data-ankiaudio]')?.checked;
+      ankiBusy = true; ankiMsg = { kind: '', text: 'Connecting to Anki…' }; repaintAnki();
+      try {
+        const r = await anki.sendToAnki(app, { onlyNew: true, withAudio, onProgress: (p) => {
+          const el = root.querySelector('[data-ankistatus]');
+          if (el) el.textContent = `Sending… ${p.done}/${p.total}${withAudio ? ` · ${p.audio} with audio` : ''}`;
+        } });
+        const parts = [`${r.added} added`];
+        if (r.skipped) parts.push(`${r.skipped} already in the deck`);
+        if (r.failed) parts.push(`${r.failed} failed`);
+        const audioNote = withAudio ? (r.audioStopped === 'rate_limit' ? ` Audio stopped after ${r.audio} card${r.audio === 1 ? '' : 's'} (Gemini voice limit reached) — the rest were sent without it.` : r.audioStopped === 'auth' ? ' Audio skipped (the Gemini key was rejected).' : r.audio ? ` ${r.audio} with audio.` : '') : '';
+        ankiMsg = r.total === 0 ? { kind: 'good', text: `✓ Nothing new to send — all ${anki.selectCards(anki.langCards(app), { onlyNew: false, lang: currentLang(app) }).length} cards are already in Anki.` }
+          : { kind: r.failed ? 'warn' : 'good', text: `✓ ${parts.join(' · ')} → deck “${anki.deckName(app)}”.${audioNote}`, fix: r.failed && r.errors?.[0] ? `Anki said: ${r.errors[0]}` : '' };
+      } catch (e) {
+        ankiMsg = { kind: e?.code === 'not_running' || e?.code === 'unsupported' ? 'warn' : 'bad', code: e?.code, text: `Couldn’t send: ${e.message}`, fix: anki.ANKI_FIXES[e?.code] || '' };
+      } finally { ankiBusy = false; repaintAnki(); }
+    } else if (b.matches('[data-copysnippet]')) {
+      const text = root.querySelector('[data-snippet]')?.textContent || '';
+      try { await navigator.clipboard.writeText(text); app.toast('Config copied — paste it into AnkiConnect’s config and restart Anki.'); }
+      catch {
+        const r = document.createRange(); r.selectNodeContents(root.querySelector('[data-snippet]'));
+        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        app.toast('Selected — press Ctrl/⌘+C to copy.');
+      }
     } else if (b.matches('[data-clearclips]')) {
       await clearSavedClips();
       const el = root.querySelector('[data-clipstats]');
@@ -299,7 +406,17 @@ export async function render(root, app) {
     }
     else if (t.matches('[data-ttsvoice]')) await app.setSetting('ttsVoice', t.value);
     else if (t.matches('[data-rate]')) await app.setSetting('ttsRate', Number(t.value));
-    else if (t.matches('[data-tenabled]')) { await app.setSetting('targetsEnabled', t.checked); }
+    else if (t.matches('[data-ankideck]')) {
+      const v = t.value.trim().replace(/[\t\r\n"]/g, ' ') || anki.DEFAULT_DECK;
+      await app.setSetting('ankiDeck', v); t.value = v;
+      app.toast(`Anki deck: ${v}`);
+    }
+    else if (t.matches('[data-lang]')) {
+      const l = LANGS[t.value];
+      if (!l || l.comingSoon) { t.checked = false; return; }
+      await app.setSetting('language', t.value);
+      repaint('[data-lang-card]', langCard);
+    }
     else if (t.matches('[data-min]')) { await app.setSetting('minSeconds', Number(t.value)); }
     else if (t.matches('[data-time]')) { await app.setSetting('reminderTime', t.value || '20:00'); app.toast('Reminder time saved. Re-add the calendar reminder if you used one.'); }
     else if (t.matches('[data-import]') && t.files?.[0]) {
@@ -319,4 +436,16 @@ export async function render(root, app) {
 
   paint();
   loadModels();
+  let openHelp = false;
+  try { openHelp = sessionStorage.getItem('hanashi-open-anki-help') === '1'; sessionStorage.removeItem('hanashi-open-anki-help'); } catch { /* */ }
+  if (openHelp) {
+    const d = root.querySelector('[data-ankihelp]');
+    if (d) { d.open = true; setTimeout(() => d.scrollIntoView({ block: 'start' }), 50); }
+  }
+  // Live status: backups made at boot (auto) or cards created while Settings is open.
+  const offs = [
+    app.on('cards', () => { if (!ankiBusy) repaintAnki(); }),
+    app.on('settings', ({ key } = {}) => { if (key === 'lastAutoBackupAt' || key === 'backupDirName' || key === 'lastExportAt') repaintBackup(); }),
+  ];
+  return () => offs.forEach((off) => off());
 }

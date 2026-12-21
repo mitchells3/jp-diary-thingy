@@ -5,6 +5,7 @@ import { html, raw, formatDateJa, formatTime, formatDuration, round, diffChars, 
 import { contourChart } from '../charts.js';
 import { icons } from './icons.js';
 import { statusPill } from './common.js';
+import { createRepeatHost, splitSentences, stopAllRepeats } from '../repeat.js';
 
 const SCORE_LABELS = [
   ['grammar', 'Grammar', '文法'],
@@ -117,6 +118,19 @@ export async function render(root, app, id) {
   }
   const offs = [];
   let audioUrl = null, chart = null, stopAt = null;
+  // "Say it again" controls (kept alive across repaints).
+  const repeats = createRepeatHost(app, { style: 'clear and natural, like a friendly Japanese teacher', context: 'entry' });
+  let rewriteOpen = false;
+  const repeatSlot = (c) => (c?.corrected && String(c.corrected).trim()
+    ? raw(repeats.slot(`c:${(entry.analysis?.corrections || []).indexOf(c)}:${c.corrected}`, { ja: c.corrected })) : '');
+  function rewritePractice(text) {
+    const sents = splitSentences(text).slice(0, 20);
+    if (!sents.length) return '';
+    return html`<details class="rpt-group" data-rptgroup ${rewriteOpen ? 'open' : ''}>
+      <summary><span>Practise saying it</span> <span class="muted small">${sents.length} sentence${sents.length === 1 ? '' : 's'} · listen, then say each one</span></summary>
+      <ol class="rpt-sents">${sents.map((ja, i) => html`<li><p lang="ja" class="rpt-sent">${ja}</p>${raw(repeats.slot(`r:${i}:${ja}`, { ja }))}</li>`)}</ol>
+    </details>`;
+  }
 
   function body() {
     const a = entry.analysis, m = entry.metrics;
@@ -147,18 +161,18 @@ export async function render(root, app, id) {
         const cs = (a.corrections || []).filter((c) => Number(c.sentenceIndex) === i);
         return html`<li class="sentence">${seekBtn(s.start)}<div class="sentence-body"><p lang="ja" class="sentence-text">${s.text}</p>
           ${cs.map((c) => html`<div class="correction">${diffView(c.original, c.corrected)}
-            <p class="explain"><span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p></div>`)}
+            <p class="explain"><span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${repeatSlot(c)}</div>`)}
         </div></li>`;
       })}</ol>
       ${(() => {
         const orphan = (a.corrections || []).filter((c) => !(Number(c.sentenceIndex) >= 0 && Number(c.sentenceIndex) < a.transcript.length));
-        return orphan.length ? html`<div class="orphans">${orphan.map((c) => html`<div class="correction">${diffView(c.original, c.corrected)}<p class="explain"><span class="tag">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p></div>`)}</div>` : '';
+        return orphan.length ? html`<div class="orphans">${orphan.map((c) => html`<div class="correction">${diffView(c.original, c.corrected)}<p class="explain"><span class="tag">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${repeatSlot(c)}</div>`)}</div>` : '';
       })()}
     </section>` : '';
 
     const rewrite = a && (a.naturalRewrite || a.translation) ? html`<section class="card">
       <details open><summary class="card-title">Natural version <span lang="ja" class="muted">自然な言い方</span></summary>
-        <p lang="ja" class="rewrite">${a.naturalRewrite}</p></details>
+        <p lang="ja" class="rewrite">${a.naturalRewrite}</p>${rewritePractice(a.naturalRewrite)}</details>
       <details><summary class="card-title">English translation</summary><p class="translation">${a.translation}</p></details>
     </section>` : '';
 
@@ -238,7 +252,9 @@ export async function render(root, app, id) {
         if (stopAt != null && audioEl.currentTime >= stopAt) { audioEl.pause(); stopAt = null; }
       });
       audioEl.addEventListener('pause', () => { /* keep playhead */ });
+      audioEl.addEventListener('play', () => stopAllRepeats()); // one sound at a time
     }
+    repeats.sync(root);
     const cv = root.querySelector('[data-contour]');
     if (cv && entry.metrics) {
       chart = contourChart(cv, { metrics: entry.metrics, duration: entry.metrics.durationSec || entry.durationSec, onSeek: (t) => seek(t, false) });
@@ -258,6 +274,10 @@ export async function render(root, app, id) {
     if (el.readyState >= 1) go();
     else el.addEventListener('loadedmetadata', go, { once: true });
   }
+
+  // A repeat control is about to play or record: pause the entry's own recording.
+  root.addEventListener('repeat:active', () => { const el = root.querySelector('[data-audio]'); if (el && !el.paused) el.pause(); stopAt = null; });
+  root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('[data-rptgroup]')) rewriteOpen = ev.target.open; }, true);
 
   root.addEventListener('click', async (ev) => {
     const t = ev.target.closest('button, a');
@@ -314,6 +334,7 @@ export async function render(root, app, id) {
 
   return () => {
     offs.forEach((f) => f());
+    repeats.destroy();
     chart?.destroy();
     const el = root.querySelector('[data-audio]');
     if (el) { el.pause(); el.removeAttribute('src'); }

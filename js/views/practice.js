@@ -55,7 +55,7 @@ export async function render(root, app) {
   try { P = await app.loadPractice(); } catch (e) { loadErr = e; }
 
   function paint() {
-    const sessions = app.sessions.slice().sort((a, b) => b.createdAt - a.createdAt);
+    const sessions = app.langSessions().slice().sort((a, b) => b.createdAt - a.createdAt);
     const active = sessions.find((s) => s.status === 'active');
     const scenarios = Array.isArray(P?.SCENARIOS) ? P.SCENARIOS : [];
     const conv = scenarios.filter((s) => s.kind !== 'drill');

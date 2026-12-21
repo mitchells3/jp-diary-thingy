@@ -4,6 +4,7 @@
 //   prepareSession   — text-only: model ("textbook") answer → key patterns that really appear in it
 //   practiceTurn     — one per user turn: typed = text-only, voice = inline WAV + compact text history
 //   summarizeSession — text-only: transcript + per-turn corrections → scores, pattern results, cards, nextTargets
+//   checkRepeat      — "say it again": inline WAV + target sentence → exact / close / different (v3, additive)
 // Everything returned is normalised (never partial garbage). See CONTRACT.md "v2 feature: 練習 Practice tab".
 
 import {
@@ -28,6 +29,10 @@ export const practiceConfig = {
   prepMaxTokens: 4096,
   turnMaxTokens: 4096,
   summaryMaxTokens: 8192,
+  repeatTimeoutMs: 25000,    // "say it again" check: short clip, short answer
+  repeatMaxModels: 2,
+  repeatMaxTokens: 2048,
+  repeatMaxSec: 30,          // longer clips are refused (the UI stops at ~20 s)
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -675,6 +680,130 @@ export async function summarizeSession({ apiKey, model, scenario, level = 'N3', 
     timeoutMs: practiceConfig.summaryTimeoutMs, maxOutputTokens: practiceConfig.summaryMaxTokens, what: 'a practice-session review',
   });
   return normaliseSummary(data, { prep, turns, userTurns });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// checkRepeat — "say it again" (shadowing): did the learner say the target sentence?
+// ---------------------------------------------------------------------------------------------------------------
+
+export const REPEAT_MATCHES = ['exact', 'close', 'different'];
+
+export const REPEAT_SCHEMA = {
+  type: 'object',
+  properties: {
+    heard: S('What the learner actually said, transcribed exactly as heard in Japanese (kana/kanji), NOT corrected towards the target. "" if silent/unclear.'),
+    match: { type: 'string', enum: REPEAT_MATCHES, description: 'exact = same sentence (natural spelling variants only); close = 1-3 small slips; different = a different/incomplete sentence or unclear audio.' },
+    score: { type: 'integer', minimum: 0, maximum: 100 },
+    issues: {
+      type: 'array', maxItems: 3,
+      items: {
+        type: 'object',
+        properties: {
+          word: S('The target word/part that was wrong, as written in the target.'),
+          tip: S('Concrete English fix, e.g. "は, not が", "hold the small っ", "long おう in 東京".'),
+        },
+        required: ['word', 'tip'],
+      },
+    },
+    tip: S('ONE short English line: the most useful thing to do on the next try (or praise if exact).'),
+  },
+  required: ['heard', 'match', 'score', 'issues', 'tip'],
+};
+
+const REPEAT_DEFAULT_TIP = {
+  exact: 'Spot on — try it once more a little faster, like a native speaker.',
+  close: 'Nearly there — listen once more and copy the rhythm.',
+  different: 'That was a different sentence — listen again, then say it slowly, phrase by phrase.',
+};
+const REPEAT_UNCLEAR_TIP = 'I couldn’t hear that clearly — move closer to the mic and try again.';
+const REPEAT_SCORE_RANGE = { exact: [85, 100], close: [45, 89], different: [0, 59] };
+const REPEAT_SCORE_DEFAULT = { exact: 95, close: 70, different: 25 };
+
+const repeatTargetOf = (t) => (isObj(t) ? { ja: clip(t.ja, 400), en: clip(t.en, 300) } : { ja: clip(t, 400), en: '' });
+
+export function buildRepeatPrompt({ target, level = 'N3', durationSec } = {}) {
+  const t = repeatTargetOf(target);
+  const system = `You are a Japanese pronunciation coach checking a shadowing exercise. An adult JLPT ${level} learner heard a target sentence and tried to say it back; the recording is attached. Return one JSON object matching the schema; English for tips, Japanese for Japanese.
+1. heard: transcribe EXACTLY what the learner said, as heard — kana/kanji as pronounced, keeping their mistakes. Do NOT auto-correct towards the target: if they said 「きて」 where the target has 「きって」, write きて; if they dropped or swapped a particle, write what they said. Ignore background noise. If the audio is silent, unintelligible or not Japanese speech: heard = "", match = "different", score = 0, issues = [], tip = ask them to try again closer to the mic.
+2. match, comparing heard with the target:
+   - "exact": the same sentence. Writing differences (kanji vs kana, punctuation, numerals) and a tiny hesitation do not count.
+   - "close": the same sentence with 1-3 small slips: a wrong or missing particle, a missing small っ, a short vowel that should be long (or the reverse), ん dropped, a wrong conjugation ending, one word swapped/missing, or a different register (e.g. だ instead of です, plain instead of ます) — register differences always count as close, never exact.
+   - "different": a different or much shorter sentence, several words missing or wrong, or unclear audio.
+3. score 0-100 (exact 85-100, close 45-89, different 0-59).
+4. issues: up to 3, most important first, only for close/different and only for things really in the audio: word = the part of the TARGET that went wrong (as written in the target), tip = a concrete fix (e.g. "use は, not が", "hold the small っ for a beat", "stretch the long おう", "say 行きました, not 行きます"). Don't judge pitch accent unless it is clearly wrong; never invent problems. [] for exact.
+5. tip: one short English line for the next try (if exact, brief praise + one way to sound even more natural).`;
+  const user = [
+    `Target sentence: ${t.ja}`,
+    t.en ? `Meaning: ${t.en}` : '',
+    Number.isFinite(Number(durationSec)) && Number(durationSec) > 0 ? `Recording length: ${Math.round(Number(durationSec) * 10) / 10}s` : '',
+    'The learner\'s attempt is the attached audio.',
+  ].filter(Boolean).join('\n');
+  return { system, user, target: t };
+}
+
+/** Pure. Coerces model output into RepeatResult { heard, match, score, issues:[{word, tip}], tip }. */
+export function normaliseRepeat(raw, { target } = {}) {
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = {}; } }
+  if (!isObj(raw)) raw = {};
+  const t = repeatTargetOf(target);
+  const heard = clip(raw.heard, 400).trim();
+  if (!heard || !targetKey(heard)) {
+    // Unclear / silent: keep the model's tip only if it really is a "try again" tip.
+    const mt = clip(raw.tip, 240).trim();
+    return { heard: '', match: 'different', score: 0, issues: [], tip: /again|mic|hear|clear|louder/i.test(mt) ? mt : REPEAT_UNCLEAR_TIP };
+  }
+  const seen = new Set();
+  let issues = (typeof raw.issues === 'string' ? [raw.issues] : asArray(raw.issues))
+    .map((i) => {
+      if (typeof i === 'string') {
+        const m = /^\s*([^:：—–-]{1,30})\s*[:：—–-]\s*(.+)$/.exec(i);
+        return m ? { word: m[1], tip: m[2] } : { word: '', tip: i };
+      }
+      return isObj(i) ? { word: asText(i.word), tip: asText(i.tip) || asText(i.issue) } : null;
+    })
+    .filter((i) => i && i.tip.trim())
+    .map((i) => ({ word: clip(i.word, 40).trim(), tip: clip(i.tip, 200).trim() }))
+    .filter((i) => { const k = `${targetKey(i.word)}|${i.tip.toLowerCase()}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 3);
+
+  const same = !!t.ja && targetKey(heard) === targetKey(t.ja);
+  let match = enumOr(raw.match, REPEAT_MATCHES, '');
+  if (!match) {
+    const n = toNumber(raw.score);
+    match = same ? 'exact' : Number.isFinite(n) ? (n >= 85 ? 'exact' : n >= 45 ? 'close' : 'different') : (issues.length ? 'close' : 'different');
+  }
+  if (same && !issues.length) match = 'exact';      // the model's own transcript equals the target
+  if (match === 'exact') issues = [];
+
+  const [lo, hi] = REPEAT_SCORE_RANGE[match];
+  const n = toNumber(raw.score);
+  const score = Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : REPEAT_SCORE_DEFAULT[match];
+  return { heard, match, score, issues, tip: clip(raw.tip, 240).trim() || REPEAT_DEFAULT_TIP[match] };
+}
+
+/**
+ * "Say it again": send the learner's attempt (16 kHz WAV, inline) + the target sentence, get a verdict.
+ * @returns {Promise<{heard:string, match:'exact'|'close'|'different', score:number, issues:{word:string,tip:string}[], tip:string}>}
+ */
+export async function checkRepeat({ apiKey, model, target, wavBlob, durationSec, level = 'N3', signal, onProgress } = {}) {
+  const t = repeatTargetOf(target);
+  if (!t.ja) throw new AIError('bad_response', 'Nothing to compare with — the target sentence is empty');
+  if (!wavBlob || !(wavBlob.size > 0)) throw new AIError('bad_response', 'No audio to check');
+  if (!apiKey || !String(apiKey).trim()) throw new AIError('auth', 'No Gemini API key set');
+  if (Number(durationSec) > practiceConfig.repeatMaxSec || estimateInlineBytes(wavBlob.size, 4000) >= INLINE_LIMIT_BYTES) {
+    throw new AIError('too_large', 'That recording is too long — just say the one sentence.');
+  }
+  const { system, user } = buildRepeatPrompt({ target: t, level, durationSec });
+  const parts = [
+    { inlineData: { mimeType: wavBlob.type || 'audio/wav', data: await blobToBase64(wavBlob) } },
+    { text: user },
+  ];
+  const { data } = await run({
+    apiKey, model, signal, onProgress, systemInstruction: system, parts, schema: REPEAT_SCHEMA,
+    timeoutMs: practiceConfig.repeatTimeoutMs, maxOutputTokens: practiceConfig.repeatMaxTokens,
+    maxModels: practiceConfig.repeatMaxModels, what: 'a shadowing (repeat-after-me) check',
+  });
+  return normaliseRepeat(data, { target: t });
 }
 
 // ---------------------------------------------------------------------------------------------------------------

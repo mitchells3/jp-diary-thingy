@@ -1,7 +1,9 @@
 // app.js — shell, router, state, analysis pipeline, pending queue, SW registration.
 import * as db from './db.js';
-import { localDateStr, computeStreaks, collectRecentMistakes, nextPaint, escapeHtml, sleep,
-  sessionPseudoEntries, sessionHistory, summaryTurns, completedUserTurns, collectSessionMistakes, round } from './util.js';
+import { localDateStr, computeStreaks, collectRecentMistakes, nextPaint, escapeHtml, html, sleep,
+  sessionPseudoEntries, sessionHistory, summaryTurns, completedUserTurns, collectSessionMistakes, round,
+  HUB_TABS, hubForView, tabForView, hubTarget, rememberTab } from './util.js';
+import { currentLang, byLang, ensureLang, tagLang } from './lang.js';
 import { cardsFromAnalysis } from './srs.js';
 import * as T from './targets.js';
 import { configureTTS } from './tts.js';
@@ -15,6 +17,9 @@ import * as calendarView from './views/calendar.js';
 import * as reviewView from './views/review.js';
 import * as trendsView from './views/trends.js';
 import * as settingsView from './views/settings.js';
+import * as targetsView from './views/targets.js';
+import * as mistakesView from './views/mistakes.js';
+import * as lessonsView from './views/lessons.js';
 
 // ---------- lazily loaded modules owned by other agents ----------
 let audioP = null, aiP = null, practiceP = null;
@@ -73,9 +78,16 @@ export const app = {
   today: () => localDateStr(),
   streaks() {
     const min = app.settings.minSeconds;
-    const pseudo = sessionPseudoEntries(app.sessions, app.practiceMinTurns, Number(min) || 60);
-    return computeStreaks(pseudo.length ? app.entries.concat(pseudo) : app.entries, min, localDateStr());
+    const entries = app.langEntries();
+    const pseudo = sessionPseudoEntries(app.langSessions(), app.practiceMinTurns, Number(min) || 60);
+    return computeStreaks(pseudo.length ? entries.concat(pseudo) : entries, min, localDateStr());
   },
+  // ---------- v3: study language (js/lang.js) — views show only the current language's records ----------
+  lang: () => currentLang(app),
+  langEntries: () => byLang(app.entries, currentLang(app)),
+  langSessions: () => byLang(app.sessions, currentLang(app)),
+  langCards: () => byLang(app.cards, currentLang(app)),
+  langTargets: () => byLang(app.targets(), currentLang(app)),
   async setSetting(key, value) {
     await db.setSetting(key, value);
     app.settings[key] = value;
@@ -83,23 +95,34 @@ export const app = {
   },
   async reloadAll() {
     const [settings, entries, cards, sessions] = await Promise.all([db.getSettings(), db.getAllEntries(), db.getAllCards(), db.getAllSessions()]);
-    app.settings = settings; app.entries = entries; app.cards = cards; app.sessions = sessions;
+    // v3: records from before language tagging are Japanese. Tag them in memory now and in IndexedDB lazily
+    // (only the missing field is added; nothing else is rewritten), so old data keeps working everywhere.
+    const E = ensureLang(entries), C = ensureLang(cards), S = ensureLang(sessions);
+    app.settings = settings; app.entries = E.list; app.cards = C.list; app.sessions = S.list;
+    if (E.changed.length || C.changed.length || S.changed.length) {
+      try { await db.migrateLang('ja'); } catch (e) { console.warn('language migration deferred', e); }
+    }
+    const TG = ensureLang(Array.isArray(settings.targets) ? settings.targets : []);
+    if (TG.changed.length) {
+      app.settings.targets = TG.list;
+      try { await db.setSetting('targets', TG.list); } catch (e) { console.warn('target language migration deferred', e); }
+    }
     app.emit('entries'); app.emit('cards'); app.emit('sessions');
   },
   getEntry(id) { return app.entries.find((e) => e.id === id) || null; },
 
   // ---------- practice targets ("use this today") ----------
   targets() { return Array.isArray(app.settings.targets) ? app.settings.targets : []; },
-  async saveTargets(list) { await app.setSetting('targets', list); app.emit('targets'); },
+  async saveTargets(list) { await app.setSetting('targets', tagLang(list, currentLang(app))); app.emit('targets'); },
   /** Today's target (stable for the day). Seeds from past corrections the first time, if needed. */
   async todayTarget() {
     if (app.settings.targetsEnabled === false) return null;
-    let list = app.targets();
+    let list = app.langTargets();
     if (!list.length) {
-      const corrections = app.entries.slice().sort((a, b) => b.createdAt - a.createdAt)
+      const corrections = app.langEntries().slice().sort((a, b) => b.createdAt - a.createdAt)
         .flatMap((e) => (e.analysis?.corrections || []).map((c) => ({ ...c, entryId: e.id })));
       const seeded = T.seedFromCorrections(list, corrections);
-      if (seeded.length) { list = seeded; await app.saveTargets(list); }
+      if (seeded.length) { list = tagLang(seeded, currentLang(app)); await app.saveTargets(app.targets().concat(list)); }
     }
     const today = localDateStr();
     const t = T.pickTarget(list, today, app.settings.todayTarget);
@@ -110,7 +133,7 @@ export const app = {
   },
   async swapTodayTarget() {
     const cur = app.settings.todayTarget?.id;
-    const next = T.nextTarget(app.targets(), cur);
+    const next = T.nextTarget(app.langTargets(), cur);
     if (next) await app.setSetting('todayTarget', { date: localDateStr(), id: next.id });
     return next;
   },
@@ -174,7 +197,7 @@ async function saveRecording({ blob, mimeType, durationSec }, prompt, onStep = (
     id, date, createdAt, durationSec: Math.round((Number(durationSec) || 0) * 10) / 10,
     prompt: prompt ? { ja: prompt.ja, en: prompt.en } : null, audioId: id,
     target: target ? { id: target.id, ja: target.ja, meaning: target.meaning || '' } : null,
-    metrics: null, analysis: null, status: 'saved', error: null,
+    metrics: null, analysis: null, status: 'saved', error: null, lang: currentLang(app),
   };
   onStep('save', 'active');
   await db.saveEntryWithAudio(entry, { id, blob, mimeType: mimeType || blob.type });
@@ -294,7 +317,7 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
         level: level || 'N3',
         recentMistakes: collectRecentMistakes(others, 15),
         target: entry.target || null,
-        activeTargets: app.targets().filter((t) => t.status === 'active').map((t) => t.ja),
+        activeTargets: app.langTargets().filter((t) => t.status === 'active').map((t) => t.ja),
         signal,
         onProgress: (info) => {
           const prev = app.progress.get(id);
@@ -311,7 +334,7 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
         await app.saveTargets(list);
       } catch (err) { console.warn('targets update failed', err); }
       await app.patchEntry(id, { analysis, status: 'done', error: null });
-      const newCards = cardsFromAnalysis(analysis?.cards, id, app.cards);
+      const newCards = tagLang(cardsFromAnalysis(analysis?.cards, id, app.cards), entry.lang || currentLang(app));
       if (newCards.length) {
         await db.putCards(newCards);
         app.cards.push(...newCards);
@@ -362,7 +385,7 @@ async function saveSession(next) {
 async function startSession(scenario, { signal } = {}) {
   if (!app.settings.apiKey) throw coded(NO_KEY_MSG, 'no_key');
   const { P, base } = await practiceBase();
-  const activeTargets = app.targets().filter((t) => t.status === 'active').map((t) => ({ id: t.id, ja: t.ja, meaning: t.meaning || '' }));
+  const activeTargets = app.langTargets().filter((t) => t.status === 'active').map((t) => ({ id: t.id, ja: t.ja, meaning: t.meaning || '' }));
   const prep = await P.prepareSession({ ...base, scenario, activeTargets, recentMistakes: recentMistakesAll(), signal });
   const createdAt = Date.now();
   const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o?.[k] != null).map((k) => [k, o[k]]));
@@ -372,7 +395,7 @@ async function startSession(scenario, { signal } = {}) {
     scenario: pick(scenario, ['titleJa', 'titleEn', 'kind', 'register', 'drillType', 'userRole', 'aiRole', 'descEn']),
     prep: prep || null,
     turns: prep?.opening?.ja ? [{ role: 'ai', ja: prep.opening.ja, en: prep.opening.en || '', showEn: !!prep.showEnFirst, at: createdAt }] : [],
-    summary: null, status: 'active', error: null,
+    summary: null, status: 'active', error: null, lang: currentLang(app),
   };
   await db.putSession(session);
   app.sessions.push(session);
@@ -531,7 +554,7 @@ async function endSession(sessionId) {
   try {
     const { P, base } = await practiceBase();
     const turns = summaryTurns(s);
-    const activeTargets = app.targets().filter((t) => t.status === 'active').map((t) => ({ id: t.id, ja: t.ja, meaning: t.meaning || '' }));
+    const activeTargets = app.langTargets().filter((t) => t.status === 'active').map((t) => ({ id: t.id, ja: t.ja, meaning: t.meaning || '' }));
     const summary = await P.summarizeSession({ ...base, scenario: scenarioFor(s), prep: s.prep, turns, activeTargets, signal: ctl.signal,
       onProgress: (info) => { app.progress.set(`summary:${sessionId}`, { startedAt: Date.now(), ...info }); app.emit('progress', `summary:${sessionId}`); } });
     // practice targets: checks for targets the model answer was built around + new suggestions
@@ -548,7 +571,7 @@ async function endSession(sessionId) {
       targetsAdded = list.filter((t) => !before.has(t.id)).map((t) => t.ja);
       await app.saveTargets(list);
     } catch (err) { console.warn('targets update failed', err); }
-    const newCards = cardsFromAnalysis(summary?.cards, s.id, app.cards);
+    const newCards = tagLang(cardsFromAnalysis(summary?.cards, s.id, app.cards), s.lang || currentLang(app));
     if (newCards.length) {
       await db.putCards(newCards);
       app.cards.push(...newCards);
@@ -712,43 +735,163 @@ function confirmDialog({ title, body = '', ok = 'OK', cancel = 'Cancel', danger 
 }
 
 // ---------- shell + router ----------
-const TABS = [
-  { id: 'today', label: '今日', en: 'Today', icon: icons.today },
-  { id: 'practice', label: '練習', en: 'Practice', icon: icons.practice },
-  { id: 'calendar', label: '記録', en: 'Calendar', icon: icons.calendar },
-  { id: 'review', label: '復習', en: 'Review', icon: icons.review },
-  { id: 'trends', label: '成長', en: 'Trends', icon: icons.trends },
-  { id: 'settings', label: '設定', en: 'Settings', icon: icons.settings },
-];
+// Two hubs, each with its own bottom tabs (see util.js HUB_TABS). Settings/setup live behind the header gear.
+const TAB_INFO = {
+  today: { label: '今日', en: 'Today', icon: icons.today },
+  practice: { label: '練習', en: 'Practice', icon: icons.practice },
+  calendar: { label: '記録', en: 'Calendar', icon: icons.calendar },
+  review: { label: '復習', en: 'Review', icon: icons.review },
+  targets: { label: '目標', en: 'Targets', icon: icons.targets },
+  mistakes: { label: '間違い', en: 'Mistakes', icon: icons.mistakes },
+  trends: { label: '成長', en: 'Trends', icon: icons.trends },
+  lessons: { label: '授業', en: 'Lessons', icon: icons.lessons },
+};
+const HUBS = {
+  output: { label: '出力', en: 'Output' },
+  learn: { label: '学習', en: 'Learn' },
+};
 // #/practice → menu, #/practice/<sessionId> → live chat / summary
 const practiceRouter = { render: (root, a, param) => (param ? sessionView : practiceView).render(root, a, param) };
-const VIEWS = { today: todayView, practice: practiceRouter, calendar: calendarView, review: reviewView, trends: trendsView, settings: settingsView, entry: entryView };
+// #/setup → js/views/setup.js (Tools agent). Loaded on demand so a missing/broken module can't stop boot.
+const setupRouter = {
+  async render(root, a, param) {
+    let m;
+    try { m = await import('./views/setup.js'); } catch (e) {
+      console.warn('setup view unavailable', e);
+      root.innerHTML = String(html`<header class="page-head"><div><p class="eyebrow">Setup</p><h1>Check my setup</h1></div></header>
+        <div class="card"><p>The setup check couldn’t load. Check your connection and reload the app.</p>
+        <a class="btn btn-secondary" href="#/settings">Back to Settings</a></div>`);
+      return undefined;
+    }
+    return m.render(root, a, param);
+  },
+};
+const VIEWS = {
+  today: todayView, practice: practiceRouter, calendar: calendarView, entry: entryView,
+  review: reviewView, targets: targetsView, mistakes: mistakesView, trends: trendsView, lessons: lessonsView,
+  settings: settingsView, setup: setupRouter,
+};
+
+// Last-used tab per hub (+ last hub), kept in localStorage — per device, not exported.
+const HUB_KEY = 'hn-hub-tabs';
+let lastTabs = (() => { try { return JSON.parse(localStorage.getItem(HUB_KEY) || '{}') || {}; } catch { return {}; } })();
+let shownHub = null;
+function saveLastTabs(next) {
+  if (next === lastTabs) return;
+  lastTabs = next;
+  try { localStorage.setItem(HUB_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+}
+app.hubTabs = () => ({ ...lastTabs });
+app.currentHub = () => shownHub;
+app.switchHub = (hub) => {
+  if (!HUB_TABS[hub]) return;
+  const dest = `#/${hubTarget(hub, lastTabs)}`;
+  if (location.hash !== dest) app.navigate(dest);
+};
 
 function renderShell() {
   const root = document.getElementById('app');
   root.innerHTML = `
+    <header class="appbar" data-appbar>
+      <div class="appbar-inner">
+        <span class="appbar-side">
+          <a class="appbar-back" href="#/today" data-appback aria-label="Back" hidden>${icons.back}</a>
+          <span class="appbar-brand" data-brand aria-hidden="true" lang="ja">話</span>
+        </span>
+        <div class="hub-switch" role="group" aria-label="Choose a hub">
+          ${Object.entries(HUBS).map(([id, h]) => `<button type="button" class="hub-btn" data-hub="${id}" aria-pressed="false">
+            <span class="hub-ja" lang="ja">${h.label}</span><span class="hub-en">${h.en}</span>${id === 'learn' ? '<span class="hub-dot" data-hubdot hidden></span>' : ''}</button>`).join('')}
+        </div>
+        <span class="appbar-side end">
+          <a class="appbar-gear" href="#/settings" data-gear aria-label="Settings">${icons.gear}</a>
+        </span>
+      </div>
+    </header>
     <main id="view" tabindex="-1"></main>
-    <nav class="tabbar" aria-label="Main">
-      ${TABS.map((t) => `<a href="#/${t.id}" class="tab" data-tab="${t.id}" aria-label="${t.en}">
-        ${t.icon}<span class="tab-ja" aria-hidden="true">${t.label}</span><span class="tab-en">${t.en}</span>
-        ${t.id === 'review' ? '<span class="tab-badge" hidden></span>' : ''}</a>`).join('')}
-    </nav>`;
-  root.querySelector('.tabbar').addEventListener('click', (ev) => {
-    if (app.isRecording && ev.target.closest('a')) {
-      ev.preventDefault();
+    <nav class="tabbar" aria-label="Main"></nav>`;
+  const blockWhileRecording = (ev) => {
+    if (app.isRecording && ev.target.closest('a, button')) {
+      ev.preventDefault(); ev.stopPropagation();
       toast('Stop the recording first.', { kind: 'warn' });
+      return true;
     }
+    return false;
+  };
+  root.querySelector('.tabbar').addEventListener('click', blockWhileRecording);
+  const bar = root.querySelector('[data-appbar]');
+  bar.addEventListener('click', (ev) => {
+    if (blockWhileRecording(ev)) return;
+    const hb = ev.target.closest('[data-hub]');
+    if (hb) app.switchHub(hb.dataset.hub);
   });
+  // Arrow keys move between the two hub buttons (segmented control).
+  bar.querySelector('.hub-switch').addEventListener('keydown', (ev) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
+    const btns = [...bar.querySelectorAll('[data-hub]')];
+    const i = btns.indexOf(document.activeElement);
+    const j = ev.key === 'Home' ? 0 : ev.key === 'End' ? btns.length - 1 : (i + (ev.key === 'ArrowRight' ? 1 : -1) + btns.length) % btns.length;
+    ev.preventDefault(); btns[j].focus();
+  });
+  renderTabs(lastTabs.hub === 'learn' ? 'learn' : 'output');
+}
+
+function renderTabs(hub) {
+  if (shownHub === hub) return;
+  shownHub = hub;
+  const nav = document.querySelector('.tabbar');
+  if (!nav) return;
+  nav.dataset.tabsHub = hub;
+  nav.setAttribute('aria-label', `${HUBS[hub].en} tabs`);
+  nav.innerHTML = HUB_TABS[hub].map((id) => { const t = TAB_INFO[id]; return `<a href="#/${id}" class="tab" data-tab="${id}" aria-label="${t.en}">
+      ${t.icon}<span class="tab-ja" aria-hidden="true">${t.label}</span><span class="tab-en">${t.en}</span>
+      ${id === 'review' ? '<span class="tab-badge" hidden></span>' : ''}</a>`; }).join('');
+  updateReviewBadge();
+}
+
+/** Header + tab bar state for the current route. */
+function updateChrome(view) {
+  const hub = hubForView(view);
+  if (hub) renderTabs(hub);
+  const tab = tabForView(view);
+  if (tab) saveLastTabs(rememberTab(lastTabs, view));
+  document.querySelectorAll('.tab').forEach((t) => {
+    const active = t.dataset.tab === tab;
+    t.classList.toggle('active', active);
+    if (active) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('.hub-btn[data-hub]').forEach((b) => {
+    const on = b.dataset.hub === hub;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  const utility = !hub; // settings / setup
+  const back = document.querySelector('[data-appback]');
+  if (back) {
+    back.hidden = !utility;
+    back.setAttribute('href', view === 'setup' ? '#/settings' : `#/${hubTarget(shownHub || 'output', lastTabs)}`);
+    back.setAttribute('aria-label', view === 'setup' ? 'Back to Settings' : 'Back');
+  }
+  const brand = document.querySelector('[data-brand]');
+  if (brand) brand.hidden = utility;
+  const gear = document.querySelector('[data-gear]');
+  if (gear) { gear.classList.toggle('active', view === 'settings' || view === 'setup'); if (view === 'settings') gear.setAttribute('aria-current', 'page'); else gear.removeAttribute('aria-current'); }
+  document.body.dataset.curHub = hub || 'none';
   updateReviewBadge();
 }
 
 function updateReviewBadge() {
-  const b = document.querySelector('.tab-badge');
-  if (!b) return;
   const now = Date.now();
-  const n = app.cards.filter((c) => c.due <= now).length;
-  b.hidden = n === 0;
-  b.textContent = n > 99 ? '99+' : String(n);
+  const n = app.langCards().filter((c) => c.due <= now).length;
+  const label = n > 99 ? '99+' : String(n);
+  const b = document.querySelector('.tab-badge');
+  if (b) { b.hidden = n === 0; b.textContent = label; }
+  // In the Output hub, a small count on 学習 tells you cards are waiting.
+  const d = document.querySelector('[data-hubdot]');
+  if (d) {
+    d.hidden = n === 0 || shownHub === 'learn';
+    d.textContent = label;
+    d.closest('[data-hub]')?.setAttribute('aria-label', n ? `Learn, ${n} card${n === 1 ? '' : 's'} due` : 'Learn');
+  }
 }
 
 let cleanup = null;
@@ -771,11 +914,7 @@ async function route() {
   const main = prev.cloneNode(false);
   prev.replaceWith(main);
   main.className = `view view-${view}`;
-  document.querySelectorAll('.tab').forEach((t) => {
-    const active = t.dataset.tab === view;
-    t.classList.toggle('active', active);
-    if (active) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
-  });
+  updateChrome(view);
   try {
     const c = await VIEWS[view].render(main, app, param ? decodeURIComponent(param) : undefined);
     if (seq !== routeSeq) { if (typeof c === 'function') c(); return; }
@@ -873,6 +1012,11 @@ async function boot() {
   registerSW();
   refreshReminder();
   setTimeout(runQueue, 1200);
+  // Automatic folder backup (desktop Chrome/Edge, js/backup.js). Dynamic import: can never block boot.
+  setTimeout(() => {
+    import('./backup.js').then((m) => m.maybeAutoBackup?.(app))
+      .catch((e) => console.warn('auto-backup skipped', e?.message || e));
+  }, 4000);
 
   window.addEventListener('online', () => { app.online = true; app.emit('online', true); runQueue(); });
   window.addEventListener('offline', () => { app.online = false; app.emit('online', false); });

@@ -25,9 +25,10 @@ export async function render(root, app) {
   const offs = [];
 
   function home() {
-    const due = dueCards(app.cards);
-    const total = app.cards.length;
-    const next = app.cards.filter((c) => c.due > Date.now()).sort((a, b) => a.due - b.due)[0];
+    const cards = app.langCards();
+    const due = dueCards(cards);
+    const total = cards.length;
+    const next = cards.filter((c) => c.due > Date.now()).sort((a, b) => a.due - b.due)[0];
     return html`
       <header class="page-head"><div><p class="eyebrow">Review</p><h1 lang="ja">復習</h1></div></header>
       <section class="card review-home">
@@ -65,11 +66,11 @@ export async function render(root, app) {
 
   function browse() {
     const q = filter.trim().toLowerCase();
-    const list = [...app.cards].sort((a, b) => b.createdAt - a.createdAt)
+    const list = [...app.langCards()].sort((a, b) => b.createdAt - a.createdAt)
       .filter((c) => !q || `${c.front} ${c.back} ${c.note}`.toLowerCase().includes(q));
     return html`
       <header class="page-head"><button class="back-btn" data-home aria-label="Back">${raw(icons.back)}</button>
-        <div class="grow"><p class="eyebrow">${app.cards.length} cards</p><h1>Browse cards</h1></div></header>
+        <div class="grow"><p class="eyebrow">${app.langCards().length} cards</p><h1>Browse cards</h1></div></header>
       <input class="input" type="search" placeholder="Search cards" aria-label="Search cards" data-filter value="${filter}">
       <ul class="card-list">${list.map((c) => html`<li class="card-row">
         <div class="grow"><p lang="ja" class="cr-front">${c.front}</p><p lang="ja" class="muted cr-back">${c.back}</p>
@@ -102,7 +103,7 @@ export async function render(root, app) {
   root.addEventListener('click', async (ev) => {
     const b = ev.target.closest('button, [data-flip]');
     if (!b) return;
-    if (b.matches('[data-start]')) { queue = dueCards(app.cards); current = queue.shift() || null; done = 0; flipped = false; mode = 'session'; paint(); }
+    if (b.matches('[data-start]')) { queue = dueCards(app.langCards()); current = queue.shift() || null; done = 0; flipped = false; mode = 'session'; paint(); }
     else if (b.matches('[data-home]')) { mode = 'home'; paint(); }
     else if (b.matches('[data-browse]')) { mode = 'browse'; paint(); }
     else if (b.matches('[data-show]') || (b.matches('[data-flip]') && !flipped)) { flipped = true; paint(); }

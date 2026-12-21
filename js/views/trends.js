@@ -10,7 +10,7 @@ const SCORE_SERIES = [
 
 export async function render(root, app) {
   const charts = [];
-  const entries = [...app.entries].sort((a, b) => a.createdAt - b.createdAt);
+  const entries = [...app.langEntries()].sort((a, b) => a.createdAt - b.createdAt);
   const withA = entries.filter((e) => e.analysis?.scores);
   const withM = entries.filter((e) => e.metrics);
   const lbl = (e) => formatDateShort(e.date);

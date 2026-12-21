@@ -20,6 +20,14 @@ export const DEFAULT_SETTINGS = {
   ttsRate: 0.95,
   ttsEngine: 'gemini', // 'gemini' (natural voice, uses your key; falls back to device) | 'device'
   ttsVoice: 'Kore',     // practice: speech rate for replies
+  // v3
+  language: 'ja',       // study language (js/lang.js); records carry `lang`
+  backupDirName: '',    // display only — the folder handle lives in the separate 'hanashi-handles' DB
+  lastAutoBackupAt: null,
+  backupNudgeDismissedAt: null,
+  ankiDeck: '話し日記 Hanashi Nikki',
+  ankiConnectUrl: 'http://127.0.0.1:8765',
+  ankiLastSyncAt: null,
 };
 
 export class StorageError extends Error {
@@ -157,6 +165,28 @@ export const getAllCards = () => tx(['cards'], 'readonly', (t) => reqP(store(t, 
 export const putCard = (c) => tx(['cards'], 'readwrite', (t) => reqP(store(t, 'cards').put(c)));
 export const putCards = (cs) => tx(['cards'], 'readwrite', (t) => { cs.forEach((c) => store(t, 'cards').put(c)); });
 export const deleteCard = (id) => tx(['cards'], 'readwrite', (t) => reqP(store(t, 'cards').delete(id)));
+
+// ---------- v3 language migration ----------
+/**
+ * Give every entry / session / card saved before v3 `lang: 'ja'`. Lazy and idempotent (no DB version bump):
+ * a cursor walks each store and only rewrites records that lack `lang`, adding that one field and keeping
+ * everything else. Safe to run on every boot; returns how many records were tagged per store.
+ */
+export async function migrateLang(lang = 'ja') {
+  const counts = { entries: 0, sessions: 0, cards: 0 };
+  await tx(['entries', 'sessions', 'cards'], 'readwrite', (t) => Promise.all(Object.keys(counts).map((name) => new Promise((resolve, reject) => {
+    const req = store(t, name).openCursor();
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const cur = req.result;
+      if (!cur) { resolve(); return; }
+      const v = cur.value;
+      if (v && typeof v === 'object' && !v.lang) { cur.update({ ...v, lang }); counts[name]++; }
+      cur.continue();
+    };
+  }))));
+  return counts;
+}
 
 // ---------- settings ----------
 export async function getSettings() {

@@ -3,6 +3,7 @@
 import { html, raw, formatDateJa, formatTime, formatDuration, averageScore, completedUserTurns, isCompletedUserTurn, diffChars } from '../util.js';
 import { speak, stopSpeaking, isTTSAvailable, styleForScenario } from '../tts.js';
 import { icons } from './icons.js';
+import { createRepeatHost, stopAllRepeats, isRepeatRecording } from '../repeat.js';
 
 const REC_ERRORS = {
   permission: 'Microphone access is blocked. On iPhone: Settings → Apps → Safari (or this app) → Microphone, or tap “aA” → Website Settings → Microphone → Allow. You can still type.',
@@ -87,6 +88,9 @@ export async function render(root, app, id) {
   const rate = () => Number(app.settings.ttsRate) || 0.95;
   // Delivery style for the Gemini voice, matched to the scenario's character.
   const voiceStyle = () => styleForScenario(s?.scenario || {});
+  // "Say it again" controls under corrections (kept alive across repaints).
+  const repeats = createRepeatHost(app, { style: voiceStyle(), context: 'session' });
+  let fixesOpen = false;
 
   // ---------- fragments ----------
   function headerHtml(live) {
@@ -173,7 +177,7 @@ export async function render(root, app, id) {
       </div>
       <div class="msg-meta">${status}</div>
       ${done && open ? html`<div class="fix-panel">
-        ${needsFix ? html`${diffView(t.ja, c.corrected)}${c.note ? html`<p class="explain">${c.type && c.type !== 'none' ? html`<span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ` : ''}${c.note}</p>` : ''}`
+        ${needsFix ? html`${diffView(t.ja, c.corrected)}${c.note ? html`<p class="explain">${c.type && c.type !== 'none' ? html`<span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ` : ''}${c.note}</p>` : ''}${raw(repeats.slot(`fix:${k}`, { ja: c.corrected }))}`
           : html`<p class="explain"><b class="ok-text">Natural — nothing to fix.</b>${c?.note ? html` ${c.note}` : ''}</p>`}
         ${pron.length ? html`<ul class="pron-list">${pron.map((p) => html`<li><b lang="ja">${p.word}</b> — ${p.issue}${p.tip ? html`<br><span class="tip">Tip: ${p.tip}</span>` : ''}</li>`)}</ul>` : ''}
         ${pats.length ? html`<ul class="pat-list">${pats.map((p) => html`<li><span class="${p.correct ? 'ok-text' : 'warn-text'}">${p.correct ? '✓' : '△'}</span> <b lang="ja">${p.ja}</b>${p.note ? html` — ${p.note}` : ''}</li>`)}</ul>` : ''}
@@ -255,6 +259,7 @@ export async function render(root, app, id) {
     const el = $('[data-chat]');
     if (!el) return;
     el.innerHTML = String(chatHtml(false));
+    repeats.sync(root);
     const count = s.turns.length + (app.turnBusy.has(s.id) ? 1 : 0);
     if (forceScroll || count !== lastCount) scrollToBottom(lastCount >= 0);
     lastCount = count;
@@ -388,6 +393,7 @@ export async function render(root, app, id) {
       return;
     }
     if (!audio.isRecordingSupported()) { showRecError(REC_ERRORS.unsupported); return; }
+    stopAllRepeats(); // one recorder at a time
     stopSpeaking(); stopPlayer(); speakingKey = null;
     recBusy = true;
     let p;
@@ -458,7 +464,7 @@ export async function render(root, app, id) {
   function repaint() { if (mode === 'live') paintChat(); else repaintDone(); }
   function speakTurn(i) {
     const t = s.turns[i];
-    if (!t?.ja || ctrl) return;
+    if (!t?.ja || ctrl || isRepeatRecording()) return;
     if (!isTTSAvailable()) { app.toast('Spoken replies aren’t available in this browser.', { kind: 'warn' }); return; }
     stopPlayer();
     const k = turnKey(t, i);
@@ -527,6 +533,7 @@ export async function render(root, app, id) {
           return html`<li class="pr pr-${v[0]}"><span class="pr-mark" aria-label="${v[2]}">${v[1]}</span><div><b lang="ja">${p.ja}</b>${p.targetId ? html` <span class="tkind" lang="ja">目標</span>` : ''}
             ${p.note ? html`<p class="small muted">${p.note}</p>` : ''}</div></li>`;
         })}</ul></section>` : ''}
+      ${fixesHtml()}
       <section class="card"><h2 class="card-title">Added for you</h2>
         <p class="added-row">${raw(small(icons.review))}<span><b>${newCards}</b> new review card${newCards === 1 ? '' : 's'}${newCards ? html` · <a href="#/review">Review →</a>` : ''}</span></p>
         ${nextT.length ? html`<div class="tnext"><span class="label">Coming up in “Use this today”</span>
@@ -542,11 +549,31 @@ export async function render(root, app, id) {
       </section>
       <p class="muted small center">AI feedback can be wrong — trust your teacher and your ears.</p>`;
   }
+  /** Summary: every corrected sentence from this session, to say again (collapsed). */
+  function fixesHtml() {
+    const fixes = [];
+    const seen = new Set();
+    s.turns.forEach((t, i) => {
+      const c = t.role === 'user' && isCompletedUserTurn(t) ? t.correction : null;
+      if (!c?.needed || !String(c.corrected || '').trim() || seen.has(c.corrected)) return;
+      seen.add(c.corrected);
+      fixes.push({ t, c, k: turnKey(t, i) });
+    });
+    if (!fixes.length) return '';
+    const shown = fixes.slice(0, 10);
+    return html`<section class="card"><details class="rpt-group" data-fixesgroup ${fixesOpen ? 'open' : ''}>
+      <summary><span class="card-title">Say it again <span lang="ja" class="muted">言い直し</span></span>
+        <span class="muted small">${shown.length} corrected sentence${shown.length === 1 ? '' : 's'} · listen, then say each one</span></summary>
+      <ol class="rpt-sents">${shown.map(({ t, c, k }) => html`<li><p lang="ja" class="rpt-sent">${c.corrected}</p>
+        ${c.note ? html`<p class="small muted rpt-note">${c.note}</p>` : ''}${raw(repeats.slot(`sum:${k}`, { ja: c.corrected }))}</li>`)}</ol>
+    </details></section>`;
+  }
   function repaintDone() {
     const det = root.querySelector('.transcript-card details');
     const wasOpen = det ? det.open : null;
     root.innerHTML = String(doneHtml());
     if (wasOpen != null && s.summary) { const d = root.querySelector('.transcript-card details'); if (d) d.open = wasOpen; }
+    repeats.sync(root);
   }
   function paintDone() {
     mode = 'done';
@@ -562,7 +589,15 @@ export async function render(root, app, id) {
   }
 
   // ---------- events ----------
-  root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('[data-prepdetails]')) prepOpen = ev.target.open; }, true);
+  root.addEventListener('toggle', (ev) => {
+    if (ev.target.matches?.('[data-prepdetails]')) prepOpen = ev.target.open;
+    if (ev.target.matches?.('[data-fixesgroup]')) fixesOpen = ev.target.open;
+  }, true);
+  // A repeat control is about to play or record: stop this view's own sounds first (one sound at a time).
+  root.addEventListener('repeat:active', () => {
+    stopPlayer();
+    if (speakingKey) { stopSpeaking(); speakingKey = null; repaint(); }
+  });
   root.addEventListener('click', async (ev) => {
     const b = ev.target.closest('button, a');
     if (!b) return;
@@ -678,6 +713,7 @@ export async function render(root, app, id) {
   return () => {
     alive = false;
     offs.forEach((f) => f());
+    repeats.destroy();
     cancelRec();
     stopSpeaking();
     stopPlayer();
