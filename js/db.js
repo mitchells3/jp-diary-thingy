@@ -17,7 +17,9 @@ export const DEFAULT_SETTINGS = {
   targets: [],
   todayTarget: null,
   autoSpeak: true,   // practice: read AI replies aloud
-  ttsRate: 0.95,     // practice: speech rate for replies
+  ttsRate: 0.95,
+  ttsEngine: 'gemini', // 'gemini' (natural voice, uses your key; falls back to device) | 'device'
+  ttsVoice: 'Kore',     // practice: speech rate for replies
 };
 
 export class StorageError extends Error {

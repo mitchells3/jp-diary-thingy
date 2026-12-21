@@ -85,6 +85,12 @@ export async function render(root, app, id) {
   const lastTurn = () => s.turns[s.turns.length - 1];
   const lastFailed = () => { const t = lastTurn(); return t?.role === 'user' && !!(t.error || t.pending) && !app.turnBusy.has(s.id); };
   const rate = () => Number(app.settings.ttsRate) || 0.95;
+  // Delivery style for the Gemini voice, matched to the scenario's character.
+  const voiceStyle = () => {
+    const sc = s?.scenario || {};
+    if (sc.kind === 'drill') return 'clear and friendly, like a patient Japanese teacher';
+    return sc.register === 'casual' ? 'casual and warm, like a friend chatting' : 'polite and warm, like friendly staff';
+  };
 
   // ---------- fragments ----------
   function headerHtml(live) {
@@ -462,7 +468,7 @@ export async function render(root, app, id) {
     const k = turnKey(t, i);
     speakingKey = k;
     repaint();
-    speak(t.ja, { rate: rate() }).then(() => {
+    speak(t.ja, { rate: rate(), style: voiceStyle() }).then(() => {
       if (!alive || speakingKey !== k) return;
       speakingKey = null;
       repaint();
@@ -583,7 +589,7 @@ export async function render(root, app, id) {
     if (b.matches('[data-model]')) { showModel = !showModel; paintPrep(); return; }
     if (b.matches('[data-speakmodel]')) {
       if (!isTTSAvailable()) { app.toast('Spoken replies aren’t available in this browser.', { kind: 'warn' }); return; }
-      stopPlayer(); speakingKey = null; speak(s.prep?.modelAnswer?.ja || '', { rate: rate() });
+      stopPlayer(); speakingKey = null; speak(s.prep?.modelAnswer?.ja || '', { rate: rate(), style: voiceStyle() });
       return;
     }
     if (b.dataset.speak != null) {

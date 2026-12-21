@@ -4,6 +4,7 @@ import { localDateStr, computeStreaks, collectRecentMistakes, nextPaint, escapeH
   sessionPseudoEntries, sessionHistory, summaryTurns, completedUserTurns, collectSessionMistakes, round } from './util.js';
 import { cardsFromAnalysis } from './srs.js';
 import * as T from './targets.js';
+import { configureTTS } from './tts.js';
 import { checkReminder } from './reminders.js';
 import { icons } from './views/icons.js';
 import * as todayView from './views/today.js';
@@ -838,6 +839,20 @@ async function migrateRecallCards() {
 
 async function boot() {
   renderShell();
+  let ttsFallbackToldAt = 0;
+  configureTTS({
+    getApiKey: () => app.settings.apiKey || '',
+    getEngine: () => app.settings.ttsEngine || 'gemini',
+    getVoice: () => app.settings.ttsVoice || 'Kore',
+    loadAI,
+    onFallback: (err) => {
+      if (Date.now() - ttsFallbackToldAt < 10 * 60 * 1000) return; // don't nag every reply
+      ttsFallbackToldAt = Date.now();
+      const why = err?.code === 'rate_limit' ? 'Gemini’s free voice limit was reached'
+        : err?.code === 'network' && !navigator.onLine ? 'you’re offline' : 'the Gemini voice didn’t answer';
+      app.toast(`Using your device voice for now — ${why}.`);
+    },
+  });
   try {
     await app.reloadAll();
   } catch (e) {

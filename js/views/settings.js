@@ -3,7 +3,8 @@ import { MASTER_AFTER as T_MASTER } from '../targets.js';
 import { html, raw, formatBytes, localDateStr } from '../util.js';
 import { downloadICS, requestNotificationPermission, notificationsSupported } from '../reminders.js';
 import { icons } from './icons.js';
-import { isTTSAvailable, japaneseVoiceInfo, speak, unlockTTS } from '../tts.js';
+import { isTTSAvailable, japaneseVoiceInfo, speak, unlockTTS, activeEngine } from '../tts.js';
+import { GEMINI_VOICES } from '../gemini-tts.js';
 
 const LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
 const MIN_OPTIONS = [30, 45, 60, 90, 120, 180, 300];
@@ -85,10 +86,19 @@ export async function render(root, app) {
       <section class="card" data-practice-card>
         <h2 class="card-title">${raw(icons.speaker)} <span lang="ja">練習</span> · Practice voice</h2>
         <label class="check"><input type="checkbox" data-autospeak ${s.autoSpeak === false ? '' : 'checked'}> Read the AI’s replies aloud automatically</label>
+        <label class="field"><span>Voice</span>
+          <select class="input" data-ttsengine>
+            <option value="gemini" ${(s.ttsEngine || 'gemini') === 'gemini' ? 'selected' : ''}>Natural (Gemini)</option>
+            <option value="device" ${s.ttsEngine === 'device' ? 'selected' : ''}>Device voice (offline)</option>
+          </select></label>
+        <label class="field" data-voicefield ${(s.ttsEngine || 'gemini') === 'gemini' ? '' : 'hidden'}><span>Gemini voice</span>
+          <select class="input" data-ttsvoice>${raw(GEMINI_VOICES.map((v) => `<option value="${v.id}" ${(s.ttsVoice || 'Kore') === v.id ? 'selected' : ''}>${v.label}</option>`).join(''))}</select></label>
         <label class="field"><span>Voice speed <b data-ratelabel>${Number(s.ttsRate || 0.95).toFixed(2)}×</b></span>
           <input class="range" type="range" min="0.6" max="1.3" step="0.05" value="${Number(s.ttsRate || 0.95)}" data-rate aria-label="Voice speed"></label>
         <button class="btn btn-secondary btn-wide" data-testvoice>Test voice</button>
-        <p class="small muted" data-voicenote>Replies use your phone’s built-in Japanese voice (free, works offline).</p>
+        <p class="small muted" data-voicenote>${(s.ttsEngine || 'gemini') === 'gemini'
+          ? (s.apiKey ? 'Replies use Gemini’s natural voice (free tier; replays don’t use your limit). If Gemini’s voice limit is reached or you’re offline, it switches to your device’s voice automatically.' : 'Add your Gemini API key above to use the natural voice. Until then your device’s voice is used.')
+          : 'Replies use your device’s built-in Japanese voice (free, works offline).'}</p>
       </section>
 
       <section class="card" data-targets-card>${targetsCardFor(app)}</section>
@@ -200,7 +210,14 @@ export async function render(root, app) {
       const note = root.querySelector('[data-voicenote]');
       if (!isTTSAvailable()) { note.textContent = 'This browser has no speech synthesis, so replies can’t be read aloud. You can still read them.'; note.className = 'small key-status bad'; return; }
       unlockTTS(); // inside the tap (iOS)
-      const p = speak('こんにちは。今日も一緒に練習しましょう。', { rate: Number(app.settings.ttsRate) || 0.95 });
+      const engine = activeEngine();
+      if (engine === 'gemini') { note.textContent = 'Generating the Gemini voice…'; note.className = 'small muted'; }
+      const p = speak('こんにちは。今日も一緒に練習しましょう。', { rate: Number(app.settings.ttsRate) || 0.95, style: 'warm and friendly' });
+      if (engine === 'gemini') {
+        await p;
+        if (note.textContent.startsWith('Generating')) { note.textContent = `Voice: Gemini ${app.settings.ttsVoice || 'Kore'} (natural). If you heard a robotic voice instead, Gemini’s voice wasn’t available, so your device voice was used.`; note.className = 'small muted'; }
+        return;
+      }
       const info = await japaneseVoiceInfo();
       if (info.available) { note.textContent = `Voice: ${info.voiceName}.`; note.className = 'small muted'; }
       else {
@@ -267,6 +284,11 @@ export async function render(root, app) {
     }
     else if (t.matches('[data-level]')) await app.setSetting('level', t.value);
     else if (t.matches('[data-autospeak]')) await app.setSetting('autoSpeak', t.checked);
+    else if (t.matches('[data-ttsengine]')) {
+      await app.setSetting('ttsEngine', t.value);
+      const f = root.querySelector('[data-voicefield]'); if (f) f.hidden = t.value !== 'gemini';
+    }
+    else if (t.matches('[data-ttsvoice]')) await app.setSetting('ttsVoice', t.value);
     else if (t.matches('[data-rate]')) await app.setSetting('ttsRate', Number(t.value));
     else if (t.matches('[data-tenabled]')) { await app.setSetting('targetsEnabled', t.checked); }
     else if (t.matches('[data-min]')) { await app.setSetting('minSeconds', Number(t.value)); }
