@@ -521,14 +521,27 @@ export async function renderGrammar(root, app, id) {
         <span class="lp-card-label">${r.mode === 'voice' ? `You said${r.durationSec ? ` · ${fmt(r.durationSec)}` : ''}` : 'You wrote'}</span>
         ${r.heard ? html`<span class="lp-said-ja" lang="${lang}">${marked(r.heard, point)}</span>` : ''}
         ${r.checked ? html`
-          ${r.usedPattern && r.correct ? verdictLine('ok', html`<b lang="${lang}">${point.title}</b>: perfect`) : r.usedPattern ? verdictLine('close', 'You used the pattern — small fixes below.') : verdictLine('close', html`Try to use <b lang="${lang}">${point.title}</b> in your answer.`)}
+          ${!r.heard ? verdictLine('bad', 'Couldn’t hear an answer — tap “Answer again” and speak a little louder.')
+            : r.usedPattern && r.correct ? verdictLine('ok', html`<b>Correct.</b> Natural use of <b lang="${lang}">${point.title}</b>.`)
+            : r.usedPattern && r.fixes?.length ? verdictLine('close', html`<b>Almost.</b> You used <b lang="${lang}">${point.title}</b>, but fix this:`)
+            : r.usedPattern ? verdictLine('bad', html`<b>Not quite.</b> You used <b lang="${lang}">${point.title}</b>, but not in a way that fits.`)
+            : verdictLine('bad', html`<b>Not quite.</b> Your answer didn’t use <b lang="${lang}">${point.title}</b>.`)}
           ${(r.fixes || []).map((f) => verdictLine('close', html`<span lang="${lang}">${f.from} → <b>${f.to}</b></span>${f.note ? `. ${f.note}` : ''}`))}
           ${r.feedback ? html`<p class="small">${r.feedback}</p>` : ''}
-          ${corrected ? html`<div class="lp-repeat" data-repeat="${corrected}"></div>` : ''}`
+          ${corrected ? html`<div class="lp-repeat" data-repeat="${corrected}"></div>` : ''}
+          ${!r.correct && model ? html`<div class="lp-model"><span class="lp-card-label">A model answer</span><p lang="${lang}">${marked(model.ja, point)}
+            <button type="button" class="lp-mini" data-speak="${model.ja}" aria-label="Hear it">${raw(SPEAKER)}</button></p></div>` : ''}`
+        : r.self != null ? html`${r.self ? verdictLine('ok', html`<b>Marked correct</b> (your own check).`) : verdictLine('bad', html`<b>Marked not quite</b> (your own check) — it’ll come back sooner in Review.`)}`
         : html`${r.local ? verdictLine(r.local.kind, r.local.text) : ''}
           ${r.note ? html`<p class="small muted">${r.note}</p>` : ''}
           ${model ? html`<div class="lp-model"><span class="lp-card-label">A model answer</span><p lang="${lang}">${marked(model.ja, point)}
-            <button type="button" class="lp-mini" data-speak="${model.ja}" aria-label="Hear it">${raw(SPEAKER)}</button></p></div>` : ''}`}
+            <button type="button" class="lp-mini" data-speak="${model.ja}" aria-label="Hear it">${raw(SPEAKER)}</button></p></div>` : ''}
+          <div class="lp-selfgrade">
+            ${lastSayInput && app.settings.apiKey ? html`<button type="button" class="btn btn-secondary btn-small" data-saycheck>Check again</button>` : ''}
+            <span class="small muted">Or judge it yourself:</span>
+            <button type="button" class="btn btn-ghost btn-small" data-sayself="1">I got it right</button>
+            <button type="button" class="btn btn-ghost btn-small" data-sayself="0">Not quite</button>
+          </div>`}
         <button type="button" class="btn btn-ghost btn-small" data-sayagain>Answer again</button>
       </section>`;
     }
@@ -538,7 +551,9 @@ export async function renderGrammar(root, app, id) {
         ${r ? '' : kit.answerBox('say', { say: 'Tap to record' })}
       </section>${res}`;
   }
+  let lastSayInput = null; // kept in memory (not saved) so "Check again" can resend the same recording
   kit.handlers.say = async (input) => {
+    lastSayInput = input;
     const sp = sayPrompt();
     const base = { mode: input.wavBlob ? 'voice' : 'text', durationSec: input.durationSec || 0, heard: input.text || '' };
     try {
@@ -547,7 +562,8 @@ export async function renderGrammar(root, app, id) {
         fixes: Array.isArray(r?.fixes) ? r.fixes.filter((f) => f && f.from && f.to).slice(0, 4) : [], feedback: String(r?.feedback || ''), score: Number(r?.score) || 0 };
     } catch (e) {
       if (e?.code === 'aborted') return;
-      const why = e?.code === 'no_key' ? 'Spoken answers are checked with a Gemini key (Settings).' : aiMessage(e);
+      console.warn('say-it check failed', e?.code || e?.message || e);
+      const why = e?.code === 'no_key' ? 'Spoken answers are checked with a Gemini key (Settings).' : `Couldn’t check your answer: ${aiMessage(e)}`;
       if (input.text) {
         const m = E.mistakeFor(point, input.text);
         const used = E.usesPoint(point, input.text);
@@ -702,6 +718,12 @@ export async function renderGrammar(root, app, id) {
       st.pre = { done: true, said: '', verdict: 'other', note: 'No problem — you’ll know it in a few minutes.' }; save(); paint();
     } else if (b.matches('[data-sayagain]')) {
       st.say = null; kit.ui.say = { typing: false, text: '' }; save(); paint();
+    } else if (b.matches('[data-saycheck]')) {
+      if (!lastSayInput || kit.busy.say) return;
+      st.say = null; kit.busy.say = true; paint();
+      try { await kit.handlers.say(lastSayInput); } finally { kit.busy.say = false; if (kit.alive) paint(); }
+    } else if (b.dataset.sayself != null && st.say) {
+      st.say = { ...st.say, self: b.dataset.sayself === '1' }; save(); paint();
     } else if (b.matches('[data-know]')) {
       const ok = await app.confirm({ title: `Skip ${point.title}?`, body: 'It’s marked as known and won’t come up in your lessons again. You can still practise it anywhere.', ok: 'I know this' });
       if (!ok) return;

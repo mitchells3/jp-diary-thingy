@@ -218,3 +218,7 @@
 .ls-more > span { margin-right: auto; }
 .ls-coming .ls-card-title + .small { display: block; margin: 2px 0 6px; }
 .wd-know { display: block; margin: 10px auto 0; }
+
+/* step 6: retry / judge-it-yourself when the check couldn't run */
+.lp-selfgrade { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 10px 0 4px; }
+.lp-selfgrade .small { flex-basis: 100%; }

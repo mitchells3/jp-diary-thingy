@@ -23,11 +23,11 @@ export const lessonConfig = {
   genMaxTokens: 8192,
   genMaxModels: 3,
   pretestTimeoutMs: 20000,
-  pretestMaxTokens: 1024,
+  pretestMaxTokens: 2048,
   pretestMaxModels: 2,
-  checkTimeoutMs: 30000,
-  checkMaxTokens: 2048,
-  checkMaxModels: 2,
+  checkTimeoutMs: 45000,
+  checkMaxTokens: 4096,   // thinking tokens count too: 2048 could cut the JSON off
+  checkMaxModels: 3,
   wordsTimeoutMs: 45000,
   wordsMaxTokens: 4096,
   wordsMaxModels: 2,
@@ -452,18 +452,17 @@ export function buildSaidPrompt({ point, prompt, mode = 'audio', typed = '', lev
 
 /** Pure. Validates + normalises a checkSaid response. Throws AIError('bad_response') on an unusable shape. */
 export function normaliseSaid(raw, { point, typed = '', jaRatio = 0 } = {}) {
-  if (!isObj(raw) || typeof raw.heard !== 'string' || !isBoolish(raw.usedPattern) || !isBoolish(raw.correct)) {
-    throw bad('Check: invalid response');
-  }
+  // Lenient: a usable verdict beats throwing away the check over one missing field.
+  if (!isObj(raw) || (typeof raw.heard !== 'string' && !typed)) throw bad('Check: invalid response');
   const heard = typed ? clip(typed, 600).trim() : clip(raw.heard, 600).trim();
   if (!normaliseAnswer(heard)) {
     return { heard: '', usedPattern: false, correct: false, fixes: [], feedback: unclearFeedback(clamp01(jaRatio)), score: 0 };
   }
-  const feedback = clip(raw.feedback, 600).trim();
-  if (!feedback) throw bad('Check: no feedback');
-  const usedPattern = bool(raw.usedPattern) || countPatternUses(heard, point) > 0;
-  const correct = usedPattern && bool(raw.correct);
   const fixes = normaliseFixes(raw.fixes);
+  const usedPattern = bool(raw.usedPattern) || countPatternUses(heard, point) > 0;
+  const correct = usedPattern && (isBoolish(raw.correct) ? bool(raw.correct) : !fixes.length);
+  let feedback = clip(raw.feedback, 600).trim();
+  if (!feedback) feedback = correct ? 'Correct — natural use of the pattern.' : usedPattern ? 'You used the pattern, but something needs fixing.' : `This answer doesn't use ${point.title} yet.`;
   let score = Math.round(toNumber(raw.score));
   if (!Number.isFinite(score)) score = correct ? 85 : usedPattern ? 60 : 40;
   score = Math.min(correct ? 100 : 84, Math.max(correct ? 60 : 0, score));
