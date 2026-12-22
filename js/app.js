@@ -1072,6 +1072,46 @@ async function migrateRecallCards() {
   }
 }
 
+/**
+ * Cards whose cloze blank swallowed the whole sentence ("＿＿。(→ state desire + reason)") get a real English cue
+ * from Gemini ("“I want to go to Japan because…” → 日本語?"). Runs in the background when a key is set; cards that
+ * can't be fixed now are retried later (after the next card change or app start). Cards in Anki are updated there
+ * on the next "Send to Anki".
+ */
+let cueFixRunning = false;
+let cueFixTimer = 0;
+const cueFixFailed = new Set();
+async function fixThinCards() {
+  if (cueFixRunning || !app.settings.apiKey || !navigator.onLine) return;
+  cueFixRunning = true;
+  try {
+    const ai = await loadAI();
+    if (!ai.isThinCue || !ai.writeCardCues) return;
+    const thin = app.cards.filter((c) => ai.isThinCue(c) && !cueFixFailed.has(c.id));
+    for (let k = 0; k < thin.length; k += 40) {
+      const batch = thin.slice(k, k + 40);
+      let fronts = {};
+      try {
+        fronts = await ai.writeCardCues({ apiKey: app.settings.apiKey, model: app.settings.model || undefined, cards: batch });
+      } catch (e) { console.warn('card cue fix skipped', e?.code || e?.message || e); return; }
+      const changed = [];
+      for (const c of batch) {
+        if (fronts[c.id]) changed.push({ ...c, front: fronts[c.id], ...(c.ankiNoteId ? { ankiDirty: true } : {}) });
+        else cueFixFailed.add(c.id);
+      }
+      if (changed.length) {
+        await app.db.putCards(changed);
+        const byId = new Map(changed.map((c) => [c.id, c]));
+        app.cards = app.cards.map((c) => byId.get(c.id) || c);
+        app.emit('cards');
+        const inAnki = changed.filter((c) => c.ankiDirty).length;
+        app.toast(`Rewrote ${changed.length} flashcard${changed.length > 1 ? 's' : ''} that only showed a blank — they now give the meaning to say in Japanese.${inAnki ? ` Send to Anki to update ${inAnki} there.` : ''}`);
+      }
+    }
+  } finally { cueFixRunning = false; }
+}
+function scheduleCueFix(ms = 6000) { clearTimeout(cueFixTimer); cueFixTimer = setTimeout(() => fixThinCards().catch((e) => console.warn('card cue fix failed', e)), ms); }
+
 async function boot() {
   renderShell();
   let ttsFallbackToldAt = 0;
@@ -1097,6 +1137,7 @@ async function boot() {
     return;
   }
   app.on('cards', updateReviewBadge);
+  app.on('cards', () => { if (!cueFixRunning) scheduleCueFix(); });
   // A lesson's target mastered (3 correct days) → its grammar point is mastered (feeds the language ladder).
   app.on('targets', () => {
     const upd = syncMastery(app.lessonProgress, app.targets());
@@ -1109,7 +1150,7 @@ async function boot() {
   window.addEventListener('hashchange', route);
   await route();
   loadAudio().catch(() => {}); // warm the cache so the record button is instant
-  migrateRecallCards().catch((e) => console.warn('card recall migration skipped', e));
+  migrateRecallCards().catch((e) => console.warn('card recall migration skipped', e)).finally(() => scheduleCueFix(3000));
   registerSW();
   refreshReminder();
   setTimeout(runQueue, 1200);
@@ -1119,7 +1160,7 @@ async function boot() {
       .catch((e) => console.warn('auto-backup skipped', e?.message || e));
   }, 4000);
 
-  window.addEventListener('online', () => { app.online = true; app.emit('online', true); runQueue(); });
+  window.addEventListener('online', () => { app.online = true; app.emit('online', true); runQueue(); scheduleCueFix(); });
   window.addEventListener('offline', () => { app.online = false; app.emit('online', false); });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;

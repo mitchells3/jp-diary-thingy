@@ -93,7 +93,7 @@ export const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch'];
 export const CARD_RULE = `ACTIVE RECALL ONLY: the front is a question the learner must answer from memory, and it must NEVER contain the answer (not the corrected form, not the target word or pattern, not its reading). Use one of these fronts:
   (a) fix-it (for real mistakes): 「<the learner's original wrong sentence>」 — what's wrong? → back: the corrected sentence + why;
   (b) say-it: an English sentence or situation from what they talked about + "→ 日本語?" (a hint like "(use a 'decide to' pattern)" is fine, but never write the Japanese pattern itself) → back: the Japanese;
-  (c) cloze: a Japanese sentence from their own content with ＿＿ where the target goes + an English hint in parentheses → back: the full sentence with the target in 【】.
+  (c) cloze: a Japanese sentence from their own content with ＿＿ where the target goes + an English hint in parentheses → back: the full sentence with the target in 【】. The blank must be a word or phrase, never the whole sentence: the rest of the sentence has to stay visible as context. If the whole sentence is what's being tested, use (b) with its English meaning instead.
   answer = the exact key Japanese expression being tested (used to check the front doesn't reveal it). back = the answer first, then a short why. note = context such as the original mistake.`;
 
 const recallNorm = (v) => String(v ?? '').replace(/[\s\u3000、。,.!?！？「」『』【】（）()〜~～・…:："'“”‘’]/g, '').toLowerCase();
@@ -135,6 +135,53 @@ export function fixRecallCard(card) {
 const str = (description) => ({ type: 'string', description });
 const num = (description) => ({ type: 'number', description });
 const score = (description) => ({ type: 'integer', minimum: 0, maximum: 100, description });
+
+/** Japanese characters on a front outside the ＿＿ blanks. */
+const jaContext = (front) => (String(front || '').replace(/＿+/g, '').match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length;
+/**
+ * A cloze front whose blank swallowed the whole sentence ("＿＿。(→ state desire + reason)"): nothing but a vague
+ * hint is left to recall from. These get a proper English cue from writeCardCues when a key is available.
+ */
+export function isThinCue(card) {
+  const f = String(card?.front ?? '');
+  return f.includes('＿') && jaContext(f) < 2 && !/→\s*日本語/.test(f);
+}
+
+export const CUE_SCHEMA = {
+  type: 'object',
+  properties: { cues: { type: 'array', items: { type: 'object', properties: {
+    id: str('The card id, copied exactly.'),
+    meaning: str('Natural English meaning of the Japanese answer sentence (what the learner should say), in quotes-free plain English.'),
+    hint: str('Optional short hint about the form, in English, without any Japanese (e.g. "polite request", "give a reason"). Empty if not needed.'),
+  }, required: ['id', 'meaning', 'hint'] } } },
+  required: ['cues'],
+};
+
+/**
+ * Rewrite thin cloze cards as say-it cards: front = "<English meaning>" → 日本語? (hint). One call for up to 40 cards.
+ * -> { [cardId]: newFront } (only valid rewrites: no Japanese on the front, answer not revealed).
+ */
+export async function writeCardCues({ apiKey, model, cards = [], signal, onProgress } = {}) {
+  const list = cards.filter((c) => c?.id && c.back).slice(0, 40);
+  if (!list.length) return {};
+  const lines = list.map((c) => JSON.stringify({ id: c.id, oldFront: c.front, back: c.back, note: c.note || '' })).join('\n');
+  const text = `These Japanese flashcards are broken: the front only shows a blank and a vague hint, so the learner can't know what to say. For each card, read the back (the Japanese answer, then a short explanation) and write the natural English meaning of the Japanese answer sentence, so the card can ask "<meaning>" → 日本語?. Keep the learner's own content and situation. The meaning must not contain any Japanese. Add a short English hint only if the form matters (e.g. "polite", "give a reason").\n${lines}`;
+  const r = await generateJson({ apiKey, model, signal, onProgress, schema: CUE_SCHEMA, parts: [{ text }], maxOutputTokens: 4096, timeoutMs: 45000, maxModels: 3, what: 'flashcard cues' });
+  const out = {};
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const cues = r?.data?.cues ?? r?.cues;
+  for (const x of Array.isArray(cues) ? cues : []) {
+    const c = byId.get(String(x?.id || ''));
+    const meaning = String(x?.meaning || '').trim().replace(/^["“]|["”]$/g, '');
+    const hint = String(x?.hint || '').trim();
+    if (!c || meaning.length < 3) continue;
+    const front = `“${meaning}” → 日本語?${hint ? ` (${hint})` : ''}`;
+    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(front.replace('日本語', ''))) continue;
+    out[c.id] = front;
+  }
+  return out;
+}
+
 
 /** JSON Schema (Gemini supported subset). Key order = generation order: transcribe first, judge after. */
 export const ANALYSIS_SCHEMA = {

@@ -212,3 +212,9 @@
   .lp-forms { grid-template-columns: 1fr; }
   .lp-sched span { font-size: 0.74rem; }
 }
+
+/* "Do more today" row + "I already know this" on word cards */
+.ls-more { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line, rgba(127,127,127,.25)); }
+.ls-more > span { margin-right: auto; }
+.ls-coming .ls-card-title + .small { display: block; margin: 2px 0 6px; }
+.wd-know { display: block; margin: 10px auto 0; }

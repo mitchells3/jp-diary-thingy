@@ -11,7 +11,7 @@ import { speak, stopSpeaking, unlockTTS, isTTSAvailable } from '../tts.js';
 import { mountRepeat, stopAllRepeats, repeatErrorMessage } from '../repeat.js';
 import { MASTER_AFTER } from '../targets.js';
 import { icons } from './icons.js';
-import { lessonData, dropFromPlan, isDoneToday, topicLabel, lessonSettings } from './lessons.js';
+import { lessonData, dropFromPlan, replaceWordInPlan, isDoneToday, topicLabel, lessonSettings } from './lessons.js';
 
 const MIC = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>';
 const STOP = '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/></svg>';
@@ -304,7 +304,10 @@ export async function renderGrammar(root, app, id) {
 
   // ---------- warm-up items (due review cards; lesson cards first) ----------
   if (!st.warm) {
-    const due = dueCards(app.langCards()).filter((c) => c.lessonId !== id);
+    // Skip cards whose front is only a blank + vague hint (being rewritten in the background; see app fixThinCards).
+    const thin = (c) => { const f = String(c.front || ''); return f.includes('＿') && !/→\s*日本語/.test(f)
+      && (f.replace(/＿+/g, '').match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length < 2; };
+    const due = dueCards(app.langCards()).filter((c) => c.lessonId !== id && !thin(c));
     const pick = [...due.filter((c) => c.lessonId), ...due.filter((c) => !c.lessonId)].slice(0, 2);
     st.warm = { items: pick.map((c) => ({ cardId: c.id, type: c.kind === 'vocab' && data.content.byId.get(c.lessonId)?.word ? 'mcq' : 'recall' })), res: {} };
   }
@@ -791,6 +794,7 @@ export async function renderWords(root, app) {
         <span class="wd-word" lang="${lang}">${it.word}</span>
         <span class="wd-meaning">${it.meaning}</span>
         <button type="button" class="btn btn-secondary btn-small wd-listen" data-speak="${it.word}">${raw(SPEAKER)} Listen</button>
+        <button type="button" class="lp-know wd-know" data-wknow="${it.id}">I already know this</button>
       </section>
       <section class="card lp-card">
         <span class="lp-card-label">Why this word: ${st.reasons?.[it.id] ? st.reasons[it.id].replace(/^From your goal: /, 'your goal is ').toLowerCase() : 'useful for your goals'}${it.topic ? ` · ${topicLabel(it.topic).toLowerCase()}` : ''}</span>
@@ -1060,7 +1064,24 @@ export async function renderWords(root, app) {
     const b = ev.target.closest('button');
     if (!b || !root.contains(b)) return;
     if (b.matches('[data-next]')) advance();
-    else if (b.dataset.mcq?.startsWith('r1:')) {
+    else if (b.dataset.wknow) {
+      const wid = b.dataset.wknow;
+      const it = data.content.byId.get(wid);
+      await app.saveProgress(E.progressAfter(app.getProgress(wid), { id: wid, kind: 'vocab', lang, source: st.sources?.[wid] || 'goal', status: 'known', finished: false }));
+      // Swap in the next word for your goals (same topic first) so the set keeps its size.
+      const repl = await replaceWordInPlan(app, wid, st.ids);
+      const k = st.ids.indexOf(wid);
+      if (repl) {
+        st.ids[k] = repl.id; st.sources[repl.id] = repl.source; st.reasons[repl.id] = repl.reason;
+      } else {
+        st.ids.splice(k, 1);
+        st.i = Math.min(st.i, Math.max(0, st.ids.length - 1));
+      }
+      if (st.ex) delete st.ex[wid];
+      app.toast(`${it?.word || 'Word'} marked as known${repl ? ` — swapped in ${repl.item.word}` : ''}.`);
+      if (!st.ids.length) { await saveResume(app, 'words', null).catch(() => {}); app.navigate('#/lessons'); return; }
+      save(); paint();
+    } else if (b.dataset.mcq?.startsWith('r1:')) {
       if (b.getAttribute('aria-disabled') === 'true') return;
       st.r1.ans[b.dataset.mcq.slice(3)] = Number(b.dataset.i); save(); paint();
     } else if (b.matches('[data-r2show]')) {

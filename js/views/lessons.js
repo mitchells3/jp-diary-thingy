@@ -83,8 +83,13 @@ export async function lessonData(app, { rebuild = false } = {}) {
     plan.estMinutes = E.estimateMinutes(plan.grammar.length, plan.words.length);
   } else {
     plan = E.dailyPlan({ minutes: ls.minutes, date: today, gq, vq });
+    // "Do more today" extras survive a rebuild on the same day
+    const extra = snap?.date === today && snap.extra ? snap.extra : null;
+    if (extra?.g) plan.grammar = [...plan.grammar, ...gq.filter((x) => !plan.grammar.includes(x)).slice(0, extra.g)];
+    if (extra?.w) plan.words = [...plan.words, ...E.pickWords(vq.filter((x) => !plan.words.includes(x)), extra.w)];
+    if (extra) plan.estMinutes = E.estimateMinutes(plan.grammar.length, plan.words.length);
     const slim = (x) => ({ id: x.id, source: x.source, reason: x.reason, goal: x.goal || '' });
-    const next = { date: today, sig, grammar: plan.grammar.map(slim), words: plan.words.map(slim) };
+    const next = { date: today, sig, grammar: plan.grammar.map(slim), words: plan.words.map(slim), ...(extra ? { extra } : {}) };
     if (JSON.stringify(next) !== JSON.stringify(snap)) await app.setSetting('lessonPlan', next);
   }
   return { content, ls, today, mode, gq, vq, plan };
@@ -100,6 +105,43 @@ export async function dropFromPlan(app, id) {
   const next = data.gq.find((x) => x.id !== id && !keep.some((k) => k.id === x.id));
   const grammar = keep.concat(next ? [{ id: next.id, source: next.source, reason: next.reason, goal: '' }] : []);
   await app.setSetting('lessonPlan', { ...app.settings.lessonPlan, grammar });
+}
+
+/** After "I already know this" on a word: replace it in today's plan with the next queued word (same topic first). */
+export async function replaceWordInPlan(app, id, currentIds = []) {
+  const data = await lessonData(app); // the queue already skips `id` (its progress is 'known')
+  const snap = app.settings.lessonPlan;
+  const taken = new Set([...(currentIds || []), ...((snap?.words || []).map((x) => x.id))]);
+  const topic = data.content?.byId.get(id)?.topic;
+  const free = data.vq.filter((x) => !taken.has(x.id) && !isDoneToday(app, x.id));
+  const next = free.find((x) => x.item.topic === topic) || free[0] || null;
+  if (snap) {
+    const words = (snap.words || []).map((x) => (x.id === id ? (next ? { id: next.id, source: next.source, reason: next.reason, goal: next.goal || '' } : null) : x)).filter(Boolean);
+    await app.setSetting('lessonPlan', { ...app.settings.lessonPlan, words });
+  }
+  return next;
+}
+
+/** "Do more today": add one more grammar point or another word set to today's plan, beyond the daily time. */
+export async function addMore(app, kind) {
+  const data = await lessonData(app);
+  const snap = app.settings.lessonPlan;
+  if (!snap || !data.plan) return null;
+  const slim = (x) => ({ id: x.id, source: x.source, reason: x.reason, goal: x.goal || '' });
+  const extra = { g: 0, w: 0, ...(snap.extra || {}) };
+  if (kind === 'grammar') {
+    const next = data.gq.find((x) => !(snap.grammar || []).some((g) => g.id === x.id));
+    if (!next) return null;
+    extra.g++;
+    await app.setSetting('lessonPlan', { ...snap, grammar: [...(snap.grammar || []), slim(next)], extra });
+    return { kind, id: next.id };
+  }
+  const inPlan = new Set((snap.words || []).map((x) => x.id));
+  const more = E.pickWords(data.vq.filter((x) => !inPlan.has(x.id) && !isDoneToday(app, x.id)), 6);
+  if (!more.length) return null;
+  extra.w += more.length;
+  await app.setSetting('lessonPlan', { ...snap, words: [...(snap.words || []), ...more.map(slim)], extra });
+  return { kind, ids: more.map((x) => x.id) };
 }
 
 export const isDoneToday = (app, id) => (app.getProgress(id)?.doneDates || []).includes(localDateStr());
@@ -175,9 +217,7 @@ export async function render(root, app, param) {
     const allDone = !gTodo.length && (!plan.words.length || wDone);
     let actions;
     if (allDone) {
-      const extra = d.gq.find((x) => !plan.grammar.some((g) => g.id === x.id));
-      actions = html`<p class="ls-done-line">${raw(icons.check)} Done for today. Use it tonight — in your diary or a 練習 session.</p>
-        ${extra ? html`<a class="btn btn-ghost btn-wide" href="#/lessons/grammar/${encodeURIComponent(extra.id)}">One more: <span lang="${lang}">${extra.point.title}</span></a>` : ''}`;
+      actions = html`<p class="ls-done-line">${raw(icons.check)} Done for today. Use it tonight — in your diary or a 練習 session.</p>`;
     } else if (ls.split || !gTodo.length || !plan.words.length || wDone) {
       actions = html`<div class="ls-actions">
         ${gTodo[0] ? html`<a class="btn btn-primary" data-start-g href="#/lessons/grammar/${encodeURIComponent(gTodo[0].id)}">${resume.grammar?.id === gTodo[0].id ? 'Resume grammar' : 'Start grammar'}</a>` : ''}
@@ -194,12 +234,15 @@ export async function render(root, app, param) {
         <div class="ls-plan-head"><span id="ls-plan-h" class="ls-card-title">Today’s plan</span><span class="small muted">about ${plan.estMinutes} min</span></div>
         ${plan.grammar.length || plan.words.length ? html`${gRows.map((r, i) => html`${i ? raw('<div class="ls-sep"></div>') : ''}${r}`)}
           ${plan.grammar.length && wRow ? raw('<div class="ls-sep"></div>') : ''}${wRow}
-          ${actions}`
+          ${actions}
+          <div class="ls-more"><span class="small muted">Do more today</span>
+            ${d.gq.some((x) => !plan.grammar.some((g) => g.id === x.id)) ? html`<button type="button" class="btn btn-ghost btn-small" data-more="grammar">+ 1 grammar point</button>` : ''}
+            ${d.vq.some((x) => !plan.words.some((w) => w.id === x.id)) ? html`<button type="button" class="btn btn-ghost btn-small" data-more="words">+ 6 words</button>` : ''}</div>`
           : html`<p class="muted">You’ve covered everything for your goals here — nice. Add a goal or topic to get more.</p>
             <a class="btn btn-secondary" href="#/lessons/settings">Lesson settings</a>`}
       </section>
       ${coming.length ? html`<section class="card ls-coming" aria-labelledby="ls-coming-h">
-        <span id="ls-coming-h" class="ls-card-title">Coming up</span>
+        <span id="ls-coming-h" class="ls-card-title">Coming up</span><span class="small muted">Tap one to learn it now.</span>
         <ul>${coming.map((x) => html`<li><a href="#/lessons/grammar/${encodeURIComponent(x.id)}" lang="${lang}">${x.point.title}</a>
           <span class="small ${x.source === 'weak' ? 'ls-warm' : 'muted'}">${x.reason}</span></li>`)}</ul>
       </section>` : ''}
@@ -207,6 +250,16 @@ export async function render(root, app, param) {
       <div class="ls-pace"><span>${ls.minutes >= 20 ? '20+' : ls.minutes} min a day · Goals: ${goalNames.join(', ') || 'none'}</span><a href="#/lessons/settings">Change</a></div>`);
   }
   const repaint = () => { paint().catch((e) => { console.error(e); }); };
+  root.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-more]');
+    if (!b || !root.contains(b) || b.disabled) return;
+    b.disabled = true;
+    const r = await addMore(app, b.dataset.more).catch((e) => { console.warn('add more failed', e); return null; });
+    if (!alive) return;
+    if (!r) { app.toast('Nothing more to add for your goals right now.'); b.disabled = false; return; }
+    app.toast(r.kind === 'grammar' ? 'Added a grammar point to today.' : `Added ${r.ids.length} words to today.`);
+    repaint();
+  });
   offs.push(app.on('lessons', repaint), app.on('targets', repaint),
     app.on('settings', ({ key } = {}) => { if (key === 'apiKey' || key === 'language') repaint(); }));
   await paint();
