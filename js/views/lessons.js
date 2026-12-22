@@ -17,6 +17,13 @@ export const TOPIC_LABEL = {
   sightseeing: 'Sightseeing', problems: 'Problems & help', daily: 'Daily life', feelings: 'Feelings', plans: 'Making plans',
   social: 'Social media', school: 'School', work: 'At work', phone: 'On the phone', customers: 'With customers',
   verbs: 'Useful verbs', adverbs: 'Useful adverbs', describing: 'Describing things', ideas: 'Ideas & opinions',
+  onsen: 'At the onsen', konbini: 'At the konbini', pharmacy: 'At the pharmacy', airport: 'At the airport', money: 'Money & paying',
+  directions: 'Asking the way', weather: 'Weather', food: 'Food & eating out', hobbies: 'Hobbies', relationships: 'Relationships',
+  online: 'Phones & online', slang: 'Casual words', serving: 'Restaurant job', register: 'At the register', office: 'In the office',
+  shifts: 'Shifts & schedules', email: 'Work emails', everyday: 'Everyday words', actions: 'Actions', mind: 'Thinking & deciding',
+  manner: 'How things happen', time: 'Time', senses: 'Senses', people: 'People', emotions: 'Emotions', change: 'Change',
+  society: 'Society', career: 'Work & career', learning: 'Study', media: 'News & media', finance: 'Money & economy',
+  health: 'Health', nature: 'Nature',
 };
 export const topicLabel = (t) => TOPIC_LABEL[t] || (t ? String(t).charAt(0).toUpperCase() + String(t).slice(1).replace(/[-_]/g, ' ') : '');
 
@@ -164,6 +171,7 @@ function dateLabel(today) {
 export async function render(root, app, param) {
   const p = String(param || '');
   if (p === 'settings') return settingsView.render(root, app);
+  if (p === 'known') return (await import('./lesson-known.js')).render(root, app);
   if (p === 'words') return player.renderWords(root, app);
   if (p.startsWith('grammar/')) return player.renderGrammar(root, app, p.slice('grammar/'.length));
 

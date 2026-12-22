@@ -59,6 +59,12 @@ export async function render(root, app) {
         <p class="small muted">Your topics pick matching words from the lesson content when there are any.</p>
       </section>
 
+      <section class="card ls-card">
+        <span class="ls-card-title">Already know a lot?</span>
+        <p class="small muted">Tick off grammar and words you know — e.g. all of Tae Kim’s guide in one tap — and lessons skip straight to new material.</p>
+        <a class="btn btn-secondary" href="#/lessons/known">Mark what you already know</a>
+      </section>
+
       <section class="card ls-card" aria-labelledby="lset-lang">
         <span id="lset-lang" class="ls-card-title">Explanation language</span>
         <div class="lvl-list">

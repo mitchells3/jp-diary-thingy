@@ -497,13 +497,19 @@ export async function renderGrammar(root, app, id) {
     }
     return html`<section class="card lp-card"><span class="lp-q" lang="${lang}">${c.promptEn ? html`<span class="lp-q-en" lang="en">${c.promptEn}</span>` : ''}${c.prompt}</span>
         ${body}
-        ${a ? html`${verdictLine(a.correct ? 'ok' : 'bad', html`${a.correct ? 'Right. ' : html`Answer: <b lang="${lang}">${c.type === 'mcq' ? c.options[c.answer] : (c.accept || [])[0]}</b>. `}${c.why || ''}`)}` : ''}
+        ${a ? (a.alt ? verdictLine('close', html`That’s grammatical too, but this lesson is about <b lang="${lang}">${point.title}</b>: <b lang="${lang}">${(c.accept || [])[0]}</b>. ${c.why || ''}`)
+          : verdictLine(a.correct ? 'ok' : 'bad', html`${a.correct ? 'Right. ' : html`Answer: <b lang="${lang}">${c.type === 'mcq' ? c.options[c.answer] : (c.accept || [])[0]}</b>. `}${c.why || ''}`)) : ''}
       </section>
       ${ch.list[i + 1] && a ? html`<p class="small muted lp-hint">Next up · ${ch.list[i + 1].type === 'mcq' ? 'multiple choice' : ch.list[i + 1].type === 'fill' ? 'fill in the blank' : 'transform'}</p>` : ''}`;
   }
   function checkHandlers() {
     st.checks?.list.forEach((c, i) => {
-      if (c.type !== 'mcq') kit.handlers[`chk:${i}`] = async ({ text }) => { st.checks.ans[i] = { value: text, correct: kit.match(text, c.accept || []) }; save(); };
+      if (c.type !== 'mcq') kit.handlers[`chk:${i}`] = async ({ text }) => {
+        const correct = kit.match(text, c.accept || []);
+        // `alsoOk`: grammatical answers that use a different pattern — counted as close, not wrong
+        const alt = !correct && kit.match(text, c.alsoOk || []);
+        st.checks.ans[i] = { value: text, correct, ...(alt ? { alt: true } : {}) }; save();
+      };
     });
   }
 

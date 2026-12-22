@@ -2,6 +2,10 @@
 // Content lives in per-language files; Korean (TOPIK order) slots in later and returns [] until then.
 import { JA_GRAMMAR } from './ja-grammar.js';
 import { JA_VOCAB } from './ja-vocab.js';
+import { JA_GRAMMAR_2 } from './ja-grammar-2.js';
+import { JA_GRAMMAR_3 } from './ja-grammar-3.js';
+import { JA_VOCAB_2 } from './ja-vocab-2.js';
+import { JA_VOCAB_3 } from './ja-vocab-3.js';
 
 export const GOALS = {
   travel: { ja: '旅行', en: 'Travel', desc: 'Hotels, restaurants, shopping, transport, sightseeing and problems — plus the keigo staff use with you' },
@@ -10,8 +14,8 @@ export const GOALS = {
   work: { ja: '仕事', en: 'Part-time work', desc: 'Keigo you say to customers, on the phone and to your manager' },
 };
 
-const GRAMMAR = { ja: [...JA_GRAMMAR].sort((a, b) => a.order - b.order) };
-const VOCAB = { ja: JA_VOCAB };
+const GRAMMAR = { ja: [...JA_GRAMMAR, ...JA_GRAMMAR_2, ...JA_GRAMMAR_3].sort((a, b) => a.order - b.order) };
+const VOCAB = { ja: [...JA_VOCAB, ...JA_VOCAB_2, ...JA_VOCAB_3] };
 
 /** Grammar points for a language, sorted by curriculum order (Tae Kim's Grammar Guide order). */
 export function grammarFor(lang) {

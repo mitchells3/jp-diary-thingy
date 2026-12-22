@@ -222,3 +222,17 @@
 /* step 6: retry / judge-it-yourself when the check couldn't run */
 .lp-selfgrade { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 10px 0 4px; }
 .lp-selfgrade .small { flex-basis: 100%; }
+
+/* "What you already know" (lesson-known.js) */
+.kn-tabs { margin: 4px 0 12px; }
+.kn-group { padding: 0; overflow: hidden; margin-bottom: 10px; }
+.kn-head { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 14px 16px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.kn-bulk { display: flex; gap: 8px; padding: 0 16px 6px; }
+.kn-list { display: flex; flex-direction: column; padding: 0 8px 10px; }
+.kn-row { display: grid; grid-template-columns: 28px 1fr; column-gap: 6px; align-items: center; padding: 8px; border-radius: 10px; cursor: pointer; }
+.kn-row:hover { background: var(--bg-soft, rgba(127,127,127,.08)); }
+.kn-row input { width: 20px; height: 20px; grid-row: span 2; }
+.kn-main { font-weight: 600; }
+.kn-sub { grid-column: 2; }
+.kn-row.learned { opacity: .7; }
+.kn-head > span:last-child { white-space: nowrap; flex: none; }
