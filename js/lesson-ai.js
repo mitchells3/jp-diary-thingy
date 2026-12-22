@@ -639,3 +639,40 @@ async function run(opts) {
     throw new AIError('bad_response', String(err?.message || err), { cause: err });
   }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// writeUseScenario — a one-line situation that naturally calls for the given words (words lesson, step 3)
+// ---------------------------------------------------------------------------------------------------------------
+export const USE_SCENARIO_SCHEMA = {
+  type: 'object',
+  properties: {
+    role: { type: 'string', description: 'Who speaks to the learner, in English, 1–4 words (e.g. "Restaurant staff", "A friend").' },
+    ja: { type: 'string', description: 'What that person says to the learner: one or two short, natural Japanese sentences that set up a reply using the words. Must NOT contain the target words themselves.' },
+    en: { type: 'string', description: 'English translation of ja.' },
+  },
+  required: ['role', 'ja', 'en'],
+};
+
+/**
+ * -> { role, ja, en }. The line must set up a natural reply that uses EVERY given word, and must not contain the
+ * words (so the learner has to produce them). Throws AIError('bad_response') when invalid → app shows a plain task.
+ */
+export async function writeUseScenario({ apiKey, model, words = [], goal = '', level = 'N3', signal, onProgress } = {}) {
+  const ws = (words || []).filter((w) => w?.word);
+  if (!ws.length) throw bad('writeUseScenario: no words');
+  const list = ws.map((w) => `${w.word}（${w.reading}）= ${w.meaning}${w.topic ? ` [topic: ${w.topic}]` : ''}`).join('\n');
+  const text = `A ${level} learner of Japanese must reply to someone, using ALL of these words in their reply:\n${list}\n` +
+    `Goal: ${goal || 'everyday life'}. Write the line the other person says first, in a realistic situation where a natural reply uses every word ` +
+    `(e.g. restaurant staff asking for an order when the words are お水 and 注文). Use the register that person would really use ` +
+    `(staff: polite keigo; friends: casual). Do not include the target words in the line. If the words can't plausibly fit one situation, ` +
+    `pick the most natural situation for the first word and make the second word fit as best you can.`;
+  const r = await run({ apiKey, model, signal, onProgress, schema: USE_SCENARIO_SCHEMA, parts: [{ text }],
+    maxOutputTokens: 1024, timeoutMs: 20000, maxModels: 2, what: 'a practice scenario' });
+  const d = r?.data ?? r;
+  const role = clip(d?.role, 40).trim();
+  const ja = clip(d?.ja, 160).trim();
+  const en = clip(d?.en, 240).trim();
+  if (!role || !ja || !en || !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(ja)) throw bad('writeUseScenario: invalid');
+  if (ws.some((w) => ja.includes(w.word))) throw bad('writeUseScenario: gives the word away');
+  return { role, ja, en };
+}

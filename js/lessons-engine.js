@@ -395,10 +395,27 @@ export function planSize(minutes, date = '') {
  */
 export function pickWords(vq, n) {
   if (n <= 0 || !vq.length) return [];
-  const first = vq[0];
-  const sameTopic = vq.filter((x) => x.source === first.source && x.goal === first.goal && (x.item.topic || '') === (first.item.topic || ''));
-  const picked = sameTopic.slice(0, n);
-  for (const x of vq) { if (picked.length >= n) break; if (!picked.includes(x)) picked.push(x); }
+  // Keep sets coherent: take whole goal+topic clusters in queue order (first cluster first), so a set is
+  // e.g. 6 restaurant words, or 4 restaurant + 2 konbini — never 5 restaurant words plus one stray friends word.
+  const key = (x) => `${x.source}|${x.goal || ''}|${x.item?.topic || ''}`;
+  const clusters = new Map();
+  for (const x of vq) { const k = key(x); if (!clusters.has(k)) clusters.set(k, []); clusters.get(k).push(x); }
+  const groups = [...clusters.values()];
+  const firstGoal = vq[0].goal || '';
+  const picked = [];
+  // pass 1: clusters of the first word's goal; pass 2: anything else. Skip a cluster that would add only 1 word
+  // unless nothing else can fill the set.
+  for (const pass of [1, 2, 3]) {
+    for (const g of groups) {
+      if (picked.length >= n) break;
+      if (picked.includes(g[0])) continue;
+      if (pass === 1 && (g[0].goal || '') !== firstGoal) continue;
+      const room = n - picked.length;
+      if (room === 1 && picked.length) continue;   // a 5-word set beats 5 + 1 stray word from another topic
+      if (pass < 3 && g.length === 1 && picked.length) continue;
+      picked.push(...g.slice(0, room));
+    }
+  }
   return picked;
 }
 

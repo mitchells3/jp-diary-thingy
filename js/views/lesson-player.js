@@ -760,10 +760,6 @@ const SCENES = {
   sightseeing: { role: 'Tourist information', ja: 'こんにちは。どちらへ行かれますか。', en: 'Hello. Where are you heading?', title: 'at tourist information' },
   problems: { role: 'Staff member', ja: 'どうかなさいましたか。', en: 'Is something wrong?', title: 'asking for help' },
 };
-const GOAL_SCENES = {
-  friends: { role: 'A friend', ja: '最近どう？何かあった？', en: 'How’s it going? Anything new?', title: 'chatting with a friend' },
-  work: { role: 'Your manager', ja: 'お疲れさまです。今日もよろしくお願いします。', en: 'Hi — thanks for coming in today.', title: 'at work' },
-};
 
 export async function renderWords(root, app) {
   root.innerHTML = '<p class="muted small lp-loading">Loading words…</p>';
@@ -922,14 +918,34 @@ export async function renderWords(root, app) {
     const R = st.r2 || { res: {} };
     const missed = st.ids.filter((x) => R.res[x] && !R.res[x].firstTry);
     const order = [...missed, ...st.ids.filter((x) => !missed.includes(x))];
-    const it0 = data.content.byId.get(order[0]);
-    const pair = [order[0], order.find((x, k) => k > 0 && data.content.byId.get(x)?.topic === it0?.topic) || order[1]].filter(Boolean);
-    return [...new Set(pair)];
+    // Only pair words from the same topic, so one situation can use both (お水 + 注文, not お水 + 約束).
+    for (const a of order) {
+      const ta = data.content.byId.get(a)?.topic;
+      const b = order.find((x) => x !== a && data.content.byId.get(x)?.topic === ta);
+      if (b) return [a, b];
+    }
+    return order.slice(0, 1);
   }
   function scene() {
+    if (st.use?.scene) return st.use.scene;           // written by Gemini for these exact words
+    if (st.use?.scenePending) return null;
     const ws = useWords().map((x) => data.content.byId.get(x));
+    // the fixed opener only when it fits every word: same topic, and that topic has an opener
     const topic = ws[0]?.topic;
-    return SCENES[topic] || GOAL_SCENES[st.goal] || null;
+    return ws.every((w) => w?.topic === topic) ? (SCENES[topic] || null) : null;
+  }
+  async function writeScene() {
+    if (!st.use || st.use.scene || st.use.sceneTried) return;
+    st.use.sceneTried = true;
+    if (!app.settings.apiKey || navigator.onLine === false) return;
+    st.use.scenePending = true; if (kit.alive) paint();
+    try {
+      const ws = useWords().map((x) => data.content.byId.get(x));
+      const sc = await kit.ai('writeUseScenario', { words: ws, goal: st.goal });
+      if (sc?.ja && st.use) st.use.scene = sc;
+    } catch (e) { console.warn('use scenario fell back', e?.code || e?.message || e); }
+    if (st.use) delete st.use.scenePending;
+    save(); if (kit.alive) paint();
   }
   function stepUse() {
     const ws = useWords().map((x) => data.content.byId.get(x));
@@ -939,13 +955,15 @@ export async function renderWords(root, app) {
     return html`<section class="card lp-card">
         ${sc ? html`<div class="lp-card-row"><span class="lp-card-label">${sc.role}</span><button type="button" class="icon-btn lp-play" data-speak="${sc.ja}" aria-label="Hear it">${raw(SPEAKER)}</button></div>
           <span class="lp-q" lang="${lang}">${sc.ja}</span><span class="small muted">${sc.en}</span>`
-          : html`<span class="lp-q">Make one sentence using both words.</span>`}
-        ${r ? '' : kit.answerBox('use', { say: sc ? 'Tap to reply' : 'Tap to answer' })}
+          : u.scenePending ? html`<span class="lp-q muted">Setting the scene…</span>`
+          : html`<span class="lp-q">Make one sentence using ${ws.length > 1 ? 'both words' : 'this word'}: <b lang="${lang}">${ws.map((w) => w.word).join('・')}</b></span>`}
+        ${sc ? html`<p class="small muted lp-use-task">Reply using <b lang="${lang}">${ws.map((w) => w.word).join('・')}</b>.</p>` : ''}
+        ${r || u.scenePending ? '' : kit.answerBox('use', { say: sc ? 'Tap to reply' : 'Tap to answer' })}
       </section>
       ${r ? html`<section class="card lp-card lp-said">
         <span class="lp-card-label">${r.mode === 'voice' ? 'You said' : 'You wrote'}</span>
         ${r.heard ? html`<span class="lp-said-ja" lang="${lang}">${marked(r.heard, null, ws.flatMap(forms))}</span>` : ''}
-        ${r.checked ? html`${ws.every((w) => r.used?.[w.id]) ? verdictLine(r.natural ? 'ok' : 'close', r.natural ? 'Both words, polite and natural' : 'Both words — small fixes below')
+        ${r.checked ? html`${ws.every((w) => r.used?.[w.id]) ? verdictLine(r.natural ? 'ok' : 'close', r.natural ? (ws.length > 1 ? 'Both words, natural' : 'Used it naturally') : (ws.length > 1 ? 'Both words — small fixes below' : 'Used it — small fixes below'))
             : verdictLine('close', html`Not used yet: <b lang="${lang}">${ws.filter((w) => !r.used?.[w.id]).map((w) => w.word).join('、')}</b>`)}
           ${(r.fixes || []).map((f) => verdictLine('close', html`<span lang="${lang}">${f.from} → <b>${f.to}</b></span>${f.note ? `. ${f.note}` : ''}`))}
           ${r.feedback ? html`<p class="small">${r.feedback}</p>` : ''}`
@@ -959,7 +977,7 @@ export async function renderWords(root, app) {
     const sc = scene();
     const base = { mode: input.wavBlob ? 'voice' : 'text', heard: input.text || '' };
     try {
-      const r = await kit.ai('checkUseWords', { words: ws, scenario: sc ? { ja: sc.ja, en: sc.en } : { ja: '', en: 'One sentence using both words.' },
+      const r = await kit.ai('checkUseWords', { words: ws, scenario: sc ? { ja: sc.ja, en: sc.en } : { ja: '', en: ws.length > 1 ? 'One sentence using both words.' : 'One sentence using this word.' },
         ...(input.wavBlob ? { wavBlob: input.wavBlob, durationSec: input.durationSec } : { text: input.text }) });
       st.use = { ...st.use, words: useWords(), result: { ...base, checked: true, heard: String(r?.heard || base.heard), used: r?.used || {}, natural: !!r?.natural,
         fixes: Array.isArray(r?.fixes) ? r.fixes.filter((f) => f && f.from && f.to).slice(0, 4) : [], feedback: String(r?.feedback || '') } };
@@ -1071,7 +1089,7 @@ export async function renderWords(root, app) {
     } else if (st.step === 'r2') {
       const R = st.r2;
       if (R.i < R.queue.length) { R.i++; R.cur = null; }
-      if (R.i >= R.queue.length) { st.step = 'use'; st.use = { words: useWords() }; }
+      if (R.i >= R.queue.length) { st.step = 'use'; st.use = { words: useWords() }; writeScene(); }
     } else if (st.step === 'use') {
       if (!st.lock) {
         try { await lockWords(); } catch (e) {
@@ -1128,5 +1146,6 @@ export async function renderWords(root, app) {
 
   save();
   paint();
+  if (st.step === 'use' && !st.use?.result) writeScene();
   return () => { kit.destroy(); };
 }
