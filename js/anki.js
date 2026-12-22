@@ -41,6 +41,7 @@ export function tsvField(v) {
 /** Where a card came from: 'practice' (a 練習 session) or 'diary' (an entry). */
 export function cardSource(card, app) {
   const id = card?.sourceEntryId;
+  if (id && /^lesson:/.test(String(id))) return 'lesson';
   if (id && (app?.sessions || []).some((s) => s.id === id)) return 'practice';
   if (id && /^s-|^sess/i.test(String(id))) return 'practice';
   return 'diary';

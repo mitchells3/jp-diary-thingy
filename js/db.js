@@ -1,9 +1,10 @@
 // db.js — IndexedDB wrapper for 'hanashi-nikki'.
 // Stores: entries (id), audio (id: {id, blob, mimeType}), cards (id), settings (key: {key, value}),
 // sessions (id; v2 — 練習 practice sessions, index 'date'). Voice-turn audio lives in `audio` too.
+// progress (id = content id; v3 — 授業 lesson progress per grammar point / word, index 'kind').
 
 const DB_NAME = 'hanashi-nikki';
-const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 export const DEFAULT_SETTINGS = {
   apiKey: '',
@@ -29,6 +30,14 @@ export const DEFAULT_SETTINGS = {
   ankiDeck: '話し日記 Hanashi Nikki',
   ankiConnectUrl: 'http://127.0.0.1:8765',
   ankiLastSyncAt: null,
+  // v4: 授業 lessons (js/lessons-engine.js LESSON_DEFAULTS)
+  lessonMinutes: 10,            // 5 | 10 | 15 | 20 (20 = 20+)
+  lessonGoals: ['travel', 'friends'],
+  lessonTopics: [],             // custom topics (free text)
+  lessonSplit: false,           // do grammar and words separately
+  lessonJaLevel: 'auto',        // explanation language: 'auto' | 'en' | 'mixed' | 'ja'
+  lessonPlan: null,             // today's plan snapshot { date, lang, grammar:[ids], words:[ids], reasons:{id:reason} }
+  lessonResume: null,           // mid-lesson state { grammar: {...}|null, words: {...}|null }
 };
 
 export class StorageError extends Error {
@@ -61,6 +70,11 @@ export function openDB() {
       if (!db.objectStoreNames.contains('sessions')) {
         const s = db.createObjectStore('sessions', { keyPath: 'id' });
         s.createIndex('date', 'date');
+      }
+      // v3: lesson progress. Purely additive — existing stores and their data are left untouched.
+      if (!db.objectStoreNames.contains('progress')) {
+        const s = db.createObjectStore('progress', { keyPath: 'id' });
+        s.createIndex('kind', 'kind');
       }
     };
     req.onsuccess = () => {
@@ -161,6 +175,12 @@ export const deleteSession = (id) => tx(['sessions', 'audio'], 'readwrite', asyn
 });
 export const deleteAudio = (id) => tx(['audio'], 'readwrite', (t) => reqP(store(t, 'audio').delete(id)));
 
+// ---------- lesson progress (v3) ----------
+export const getAllProgress = () => tx(['progress'], 'readonly', (t) => reqP(store(t, 'progress').getAll()));
+export const putProgress = (p) => tx(['progress'], 'readwrite', (t) => reqP(store(t, 'progress').put(p)));
+export const putProgressMany = (list) => tx(['progress'], 'readwrite', (t) => { list.forEach((p) => store(t, 'progress').put(p)); });
+export const deleteProgress = (id) => tx(['progress'], 'readwrite', (t) => reqP(store(t, 'progress').delete(id)));
+
 // ---------- cards ----------
 export const getAllCards = () => tx(['cards'], 'readonly', (t) => reqP(store(t, 'cards').getAll()));
 export const putCard = (c) => tx(['cards'], 'readwrite', (t) => reqP(store(t, 'cards').put(c)));
@@ -220,12 +240,13 @@ function base64ToBlob(b64, type) {
 
 /** Build the export as a Blob (streamed in parts so we never hold one giant string). */
 export async function exportAll() {
-  const [entries, cards, settings, sessions] = await Promise.all([getAllEntries(), getAllCards(), getSettings(), getAllSessions()]);
-  const { apiKey, ...safeSettings } = settings; // never export the key
-  const parts = [`{"app":"hanashi-nikki","version":2,"exportedAt":${Date.now()},`,
+  const [entries, cards, settings, sessions, progress] = await Promise.all([getAllEntries(), getAllCards(), getSettings(), getAllSessions(), getAllProgress()]);
+  const { apiKey, lessonResume, ...safeSettings } = settings; // never export the key (or half-finished lesson state)
+  const parts = [`{"app":"hanashi-nikki","version":3,"exportedAt":${Date.now()},`,
     `"settings":${JSON.stringify(safeSettings)},`,
     `"entries":${JSON.stringify(entries)},`,
     `"sessions":${JSON.stringify(sessions)},`,
+    `"progress":${JSON.stringify(progress)},`,
     `"cards":${JSON.stringify(cards)},"audio":[`];
   let first = true;
   const audioIds = [...new Set([...entries.map((e) => e.audioId), ...sessions.flatMap(sessionAudioIds)])].filter(Boolean);
@@ -245,7 +266,7 @@ export async function importAll(data) {
   if (!data || data.app !== 'hanashi-nikki' || !Array.isArray(data.entries)) {
     throw new StorageError('That file is not a Hanashi Nikki export.', 'format');
   }
-  let entries = 0, cards = 0, audio = 0, sessions = 0;
+  let entries = 0, cards = 0, audio = 0, sessions = 0, progress = 0;
   for (const a of data.audio || []) {
     if (!a?.id || typeof a.data !== 'string') continue;
     await putAudio({ id: a.id, blob: base64ToBlob(a.data, a.mimeType), mimeType: a.mimeType });
@@ -259,6 +280,11 @@ export async function importAll(data) {
     if (!s?.id || !s.date || !Array.isArray(s.turns)) continue;
     await putSession(s); sessions++;
   }
+  if (Array.isArray(data.progress)) {
+    const valid = data.progress.filter((p) => p && typeof p.id === 'string' && p.id && (p.kind === 'grammar' || p.kind === 'vocab'));
+    if (valid.length) await putProgressMany(valid);
+    progress = valid.length;
+  }
   if (Array.isArray(data.cards)) {
     const valid = data.cards.filter((c) => c?.id && c.front);
     if (valid.length) await putCards(valid);
@@ -266,16 +292,16 @@ export async function importAll(data) {
   }
   if (data.settings && typeof data.settings === 'object') {
     for (const [k, v] of Object.entries(data.settings)) {
-      if (k === 'apiKey' || !(k in DEFAULT_SETTINGS || k === 'todayPrompt')) continue;
+      if (k === 'apiKey' || k === 'lessonResume' || !(k in DEFAULT_SETTINGS || k === 'todayPrompt')) continue;
       await setSetting(k, v);
     }
   }
-  return { entries, cards, audio, sessions };
+  return { entries, cards, audio, sessions, progress };
 }
 
 export async function deleteAll() {
-  await tx(['entries', 'audio', 'cards', 'settings', 'sessions'], 'readwrite', (t) => {
-    for (const n of ['entries', 'audio', 'cards', 'settings', 'sessions']) store(t, n).clear();
+  await tx(['entries', 'audio', 'cards', 'settings', 'sessions', 'progress'], 'readwrite', (t) => {
+    for (const n of ['entries', 'audio', 'cards', 'settings', 'sessions', 'progress']) store(t, n).clear();
   });
 }
 

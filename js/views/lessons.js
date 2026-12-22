@@ -1,47 +1,214 @@
-// lessons.js — 授業 Lessons (Learn hub). A placeholder until the grammar/vocab teaching area is designed with
-// the user. No fake lessons: it says what's coming and shows something useful already — the patterns the
-// learner is working on (active practice targets) with their examples.
-import { html } from '../util.js';
-import { LANGS } from '../lang.js';
-import { MASTER_AFTER } from '../targets.js';
+// lessons.js — 授業 Lessons (Learn hub): today's plan, coming up, pace line; also routes the lesson sub-screens.
+//   #/lessons                 → today's plan (this file)
+//   #/lessons/grammar/<id>    → grammar lesson player (7 steps)        js/views/lesson-player.js
+//   #/lessons/words           → words lesson player (3 steps)          js/views/lesson-player.js
+//   #/lessons/settings        → lesson settings                        js/views/lesson-settings.js
+// Content (js/content/index.js) and lesson-ai.js load on demand; everything works offline with static content.
+import { html, raw, localDateStr, parseLocalDate, collectMistakes } from '../util.js';
+import * as E from '../lessons-engine.js';
+import { icons } from './icons.js';
+import * as player from './lesson-player.js';
+import * as settingsView from './lesson-settings.js';
 
-const KIND_LABEL = { grammar: 'Grammar', word: 'Word', expression: 'Expression', correction: 'Say it right' };
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const TOPIC_LABEL = {
+  hotel: 'At the hotel', restaurant: 'At a restaurant', shopping: 'Shopping', transport: 'Getting around',
+  sightseeing: 'Sightseeing', problems: 'Problems & help', daily: 'Daily life', feelings: 'Feelings', plans: 'Making plans',
+  social: 'Social media', school: 'School', work: 'At work', phone: 'On the phone', customers: 'With customers',
+  verbs: 'Useful verbs', adverbs: 'Useful adverbs', describing: 'Describing things', ideas: 'Ideas & opinions',
+};
+export const topicLabel = (t) => TOPIC_LABEL[t] || (t ? String(t).charAt(0).toUpperCase() + String(t).slice(1).replace(/[-_]/g, ' ') : '');
 
-export async function render(root, app) {
-  const offs = [];
-  function paint() {
-    const lang = app.lang();
-    const active = app.langTargets().filter((t) => t.status === 'active').sort((a, b) => b.createdAt - a.createdAt);
-    const ko = LANGS.ko;
-    root.innerHTML = String(html`
-      <header class="page-head"><div><p class="eyebrow">Lessons · coming soon</p><h1 lang="ja">授業</h1></div></header>
+/** Lesson settings with defaults (settings may predate v4). */
+export function lessonSettings(app) {
+  const s = app.settings || {};
+  const pick = (k) => (s[k] === undefined || s[k] === null ? E.LESSON_DEFAULTS[k] : s[k]);
+  return {
+    minutes: Number(pick('lessonMinutes')) || 10,
+    goals: Array.isArray(pick('lessonGoals')) ? pick('lessonGoals') : E.LESSON_DEFAULTS.lessonGoals,
+    topics: Array.isArray(pick('lessonTopics')) ? pick('lessonTopics') : [],
+    split: !!pick('lessonSplit'),
+    jaLevel: E.JA_LEVELS.includes(pick('lessonJaLevel')) ? pick('lessonJaLevel') : 'auto',
+  };
+}
 
-      <section class="card lessons-soon">
-        <p class="label">準備中 · In the works</p>
-        <h2 class="card-title">Short grammar & vocabulary lessons</h2>
-        <p>This is where the app will <b>teach</b> new things — not just correct what you said. The plan:</p>
-        <ul class="soon-list">
-          <li><b>Grammar points</b> at your level (${app.settings.level || 'N3'}) explained simply, with natural examples you can hear.</li>
-          <li><b>Important vocabulary</b> for the topics you actually talk about.</li>
-          <li>Each lesson ends by <b>using it out loud</b> — in a diary entry or a 練習 session, so it sticks.</li>
-          <li><span lang="ko">${ko.name}</span> ${ko.en} lessons later, in the same format.</li>
-        </ul>
-        <p class="small muted">How lessons work will be designed together with you before anything is built — so nothing here is a placeholder lesson pretending to be real.</p>
-      </section>
+/** Content for the current language: { points, items, goals, byId } or null when unavailable. */
+export async function loadLessonContent(app) {
+  const m = await app.loadContent();
+  if (!m) return null;
+  const lang = app.lang();
+  let points = [], items = [];
+  try { points = Array.isArray(m.grammarFor?.(lang)) ? m.grammarFor(lang) : []; } catch (e) { console.warn('grammarFor failed', e); }
+  try { items = Array.isArray(m.vocabFor?.(lang)) ? m.vocabFor(lang) : []; } catch (e) { console.warn('vocabFor failed', e); }
+  points = points.filter((p) => p && p.id && p.title);
+  items = items.filter((it) => it && it.id && it.word);
+  const goals = m.GOALS && typeof m.GOALS === 'object' ? m.GOALS : E.FALLBACK_GOALS;
+  const byId = new Map([...points, ...items].map((x) => [x.id, x]));
+  return { points, items, goals, byId };
+}
 
-      <h2 class="section-title">取り組み中 · Patterns you’re working on</h2>
-      ${active.length ? html`<ul class="lesson-pats">${active.map((t) => html`<li class="card lp">
-          <div class="lp-top"><span class="lp-ja" lang="${lang}">${t.ja}</span><span class="tkind">${KIND_LABEL[t.kind] || ''}</span>
-            <span class="small muted lp-prog">${(t.correctDates || []).length}/${MASTER_AFTER}</span></div>
-          ${t.meaning ? html`<p class="lp-meaning">${t.meaning}</p>` : ''}
-          ${t.example ? html`<div class="tg-ex"><p lang="${lang}">${t.example}</p>${t.exampleEn ? html`<p class="small muted">${t.exampleEn}</p>` : ''}</div>` : ''}
-          ${t.why ? html`<p class="small muted">${t.why}</p>` : ''}
-        </li>`)}</ul>
-        <p class="small muted center"><a href="#/targets">Manage all targets →</a></p>`
-        : html`<div class="empty"><p class="empty-title">Nothing yet</p><p class="muted">When Gemini gives you feedback, it suggests grammar points and words to use next. They’ll appear here with examples.</p>
-          <a class="btn btn-secondary" href="#/today">Record today’s entry</a></div>`}`);
+/**
+ * Everything the lesson screens need: content, queues, today's plan (a snapshot kept stable for the day in
+ * settings.lessonPlan, rebuilt when the lesson settings change), the language-ladder mode.
+ */
+export async function lessonData(app, { rebuild = false } = {}) {
+  const content = await loadLessonContent(app);
+  const ls = lessonSettings(app);
+  const today = localDateStr();
+  const mode = E.ladderMode(ls.jaLevel, E.masteredCount(app.langProgress(), app.langTargets()));
+  if (!content) return { content: null, ls, today, mode, gq: [], vq: [], plan: null };
+  const mistakes = collectMistakes(app.langEntries(), app.langSessions());
+  const sentences = E.learnerSentences(app.langEntries(), app.langSessions());
+  const progress = app.langProgress();
+  const gq = E.grammarQueue({ points: content.points, progress, mistakes, targets: app.langTargets(), sentences,
+    avoided: E.avoidedPatterns(app.langSessions()) });
+  const customIds = E.matchTopics(content.items, ls.topics);
+  const vq = E.vocabQueue({ items: content.items, progress, goals: ls.goals, customIds, mistakes, sentences, date: today, goalInfo: content.goals });
+
+  const sig = JSON.stringify([ls.minutes, ls.goals, ls.topics, app.lang()]);
+  const snap = app.settings.lessonPlan;
+  let plan;
+  // Keep the day's plan stable once the learner has engaged with it (something started or finished today);
+  // until then it follows the latest data (e.g. a diary entry with new mistakes moves a weak point to the front).
+  const res = app.settings.lessonResume || {};
+  const engaged = !!snap && [...(snap.grammar || []), ...(snap.words || [])].some((x) => (app.getProgress(x.id)?.doneDates || []).includes(today)
+    || res.grammar?.id === x.id || (res.words?.ids || []).includes(x.id));
+  if (!rebuild && snap && snap.date === today && snap.sig === sig && engaged) {
+    const resolve = (list, kind) => (list || []).map((x) => {
+      const obj = content.byId.get(x.id);
+      return obj ? { ...x, [kind]: obj } : null;
+    }).filter(Boolean);
+    plan = { date: today, minutes: ls.minutes, grammar: resolve(snap.grammar, 'point'), words: resolve(snap.words, 'item') };
+    plan.estMinutes = E.estimateMinutes(plan.grammar.length, plan.words.length);
+  } else {
+    plan = E.dailyPlan({ minutes: ls.minutes, date: today, gq, vq });
+    const slim = (x) => ({ id: x.id, source: x.source, reason: x.reason, goal: x.goal || '' });
+    const next = { date: today, sig, grammar: plan.grammar.map(slim), words: plan.words.map(slim) };
+    if (JSON.stringify(next) !== JSON.stringify(snap)) await app.setSetting('lessonPlan', next);
   }
-  offs.push(app.on('targets', paint));
-  paint();
-  return () => offs.forEach((f) => f());
+  return { content, ls, today, mode, gq, vq, plan };
+}
+
+/** Replace one grammar point in today's plan (after "I know this"). */
+export async function dropFromPlan(app, id) {
+  const snap = app.settings.lessonPlan;
+  if (!snap) return;
+  if (!(snap.grammar || []).some((x) => x.id === id)) return;
+  const data = await lessonData(app); // the queue already skips `id` (its progress is 'known')
+  const keep = (snap.grammar || []).filter((x) => x.id !== id);
+  const next = data.gq.find((x) => x.id !== id && !keep.some((k) => k.id === x.id));
+  const grammar = keep.concat(next ? [{ id: next.id, source: next.source, reason: next.reason, goal: '' }] : []);
+  await app.setSetting('lessonPlan', { ...app.settings.lessonPlan, grammar });
+}
+
+export const isDoneToday = (app, id) => (app.getProgress(id)?.doneDates || []).includes(localDateStr());
+
+/** Small summary for the Today nudge: null when there's nothing to do. */
+export async function todaySummary(app) {
+  const d = await lessonData(app);
+  if (!d.content || !d.plan) return null;
+  const g = d.plan.grammar.filter((x) => !isDoneToday(app, x.id));
+  const w = d.plan.words.filter((x) => !isDoneToday(app, x.id));
+  if (!g.length && !w.length) return null;
+  return { grammar: g.map((x) => x.point.title), words: w.length, minutes: d.plan.estMinutes };
+}
+
+function dateLabel(today) {
+  const d = parseLocalDate(today);
+  return `${DOW[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}`;
+}
+
+export async function render(root, app, param) {
+  const p = String(param || '');
+  if (p === 'settings') return settingsView.render(root, app);
+  if (p === 'words') return player.renderWords(root, app);
+  if (p.startsWith('grammar/')) return player.renderGrammar(root, app, p.slice('grammar/'.length));
+
+  const offs = [];
+  let alive = true;
+  root.innerHTML = String(html`<header class="page-head"><div><p class="eyebrow">授業 · Lessons</p><h1 lang="ja">今日の授業</h1></div></header>
+    <p class="muted small" data-ls-loading>Loading today’s plan…</p>`);
+
+  async function paint() {
+    const d = await lessonData(app);
+    if (!alive) return;
+    const lang = app.lang();
+    const today = d.today;
+    const head = html`<header class="page-head"><div><p class="eyebrow">授業 · Lessons · ${dateLabel(today)}</p><h1 lang="ja">今日の授業</h1></div></header>`;
+    if (!d.content || (!d.content.points.length && !d.content.items.length)) {
+      root.innerHTML = String(html`${head}<section class="card ls-card">
+        <p class="ls-card-title">Lessons couldn’t load</p>
+        <p class="muted">The lesson content isn’t available right now. Check your connection and reload the app — it’s saved for offline use after the first load.</p>
+        <a class="btn btn-secondary" href="#/review">Go to Review</a></section>`);
+      return;
+    }
+    const { plan, ls } = d;
+    const resume = app.settings.lessonResume || {};
+    const gRows = plan.grammar.map((x) => {
+      const done = isDoneToday(app, x.id);
+      const r = resume.grammar?.id === x.id && !done ? resume.grammar : null;
+      return html`<div class="ls-row${done ? ' done' : ''}">
+        <span class="ls-badge ls-badge-g" lang="ja" aria-hidden="true">文法</span>
+        <div class="ls-row-main">
+          <span class="ls-title" lang="${lang}">${x.point.title}${done ? html` <span class="ls-check" aria-label="done">${raw(icons.check)}</span>` : ''}</span>
+          <span class="ls-sub">“${x.point.meaning}”</span>
+          ${x.source === 'weak' ? html`<span class="ls-why ls-why-weak">Your weak point · ${x.reason}</span>`
+            : html`<span class="ls-why">Next in Tae Kim order${x.point.level ? ` · ${x.point.level}` : ''}</span>`}
+          ${r ? html`<span class="ls-resume small">Paused at step ${r.step} of 7</span>` : ''}
+        </div></div>`;
+    });
+    const wDone = plan.words.length && plan.words.every((x) => isDoneToday(app, x.id));
+    const w0 = plan.words[0];
+    const goalInfo = w0 ? d.content.goals[w0.goal] : null;
+    const topic = w0 ? topicLabel(w0.item.topic) : '';
+    const sameTopic = w0 && plan.words.every((x) => x.item.topic === w0.item.topic);
+    const wRow = plan.words.length ? html`<div class="ls-row${wDone ? ' done' : ''}">
+        <span class="ls-badge ls-badge-w" lang="ja" aria-hidden="true">単語</span>
+        <div class="ls-row-main">
+          <span class="ls-title ls-title-w">${plan.words.length} words${goalInfo ? html` · <span lang="ja">${goalInfo.ja}</span>` : ''}${sameTopic && topic ? ` ${topic}` : ''}${wDone ? html` <span class="ls-check" aria-label="done">${raw(icons.check)}</span>` : ''}</span>
+          <span class="ls-sub" lang="${lang}">${plan.words.map((x) => x.item.word).join(' · ')}</span>
+          <span class="ls-why">${w0.source === 'weak' ? 'Words you reached for' : w0.reason}</span>
+          ${resume.words && !wDone ? html`<span class="ls-resume small">Paused — pick up where you left off</span>` : ''}
+        </div></div>` : '';
+    const gTodo = plan.grammar.filter((x) => !isDoneToday(app, x.id));
+    const allDone = !gTodo.length && (!plan.words.length || wDone);
+    let actions;
+    if (allDone) {
+      const extra = d.gq.find((x) => !plan.grammar.some((g) => g.id === x.id));
+      actions = html`<p class="ls-done-line">${raw(icons.check)} Done for today. Use it tonight — in your diary or a 練習 session.</p>
+        ${extra ? html`<a class="btn btn-ghost btn-wide" href="#/lessons/grammar/${encodeURIComponent(extra.id)}">One more: <span lang="${lang}">${extra.point.title}</span></a>` : ''}`;
+    } else if (ls.split || !gTodo.length || !plan.words.length || wDone) {
+      actions = html`<div class="ls-actions">
+        ${gTodo[0] ? html`<a class="btn btn-primary" data-start-g href="#/lessons/grammar/${encodeURIComponent(gTodo[0].id)}">${resume.grammar?.id === gTodo[0].id ? 'Resume grammar' : 'Start grammar'}</a>` : ''}
+        ${plan.words.length && !wDone ? html`<a class="btn ${gTodo[0] ? 'btn-secondary' : 'btn-primary'}" data-start-w href="#/lessons/words">${resume.words ? 'Resume words' : 'Start words'}</a>` : ''}</div>`;
+    } else {
+      const resumeG = resume.grammar?.id === gTodo[0].id;
+      actions = html`<a class="btn btn-primary btn-wide" data-start href="#/lessons/grammar/${encodeURIComponent(gTodo[0].id)}">${resumeG ? 'Resume lesson' : 'Start lesson'}</a>`;
+    }
+    const coming = E.comingUp(d.gq, plan, 3);
+    const goalNames = ls.goals.map((g) => d.content.goals[g]?.en || g).map((x) => x.replace(/ &.*$/, ''));
+    const noKey = !app.settings.apiKey;
+    root.innerHTML = String(html`${head}
+      <section class="card ls-plan" aria-labelledby="ls-plan-h">
+        <div class="ls-plan-head"><span id="ls-plan-h" class="ls-card-title">Today’s plan</span><span class="small muted">about ${plan.estMinutes} min</span></div>
+        ${plan.grammar.length || plan.words.length ? html`${gRows.map((r, i) => html`${i ? raw('<div class="ls-sep"></div>') : ''}${r}`)}
+          ${plan.grammar.length && wRow ? raw('<div class="ls-sep"></div>') : ''}${wRow}
+          ${actions}`
+          : html`<p class="muted">You’ve covered everything for your goals here — nice. Add a goal or topic to get more.</p>
+            <a class="btn btn-secondary" href="#/lessons/settings">Lesson settings</a>`}
+      </section>
+      ${coming.length ? html`<section class="card ls-coming" aria-labelledby="ls-coming-h">
+        <span id="ls-coming-h" class="ls-card-title">Coming up</span>
+        <ul>${coming.map((x) => html`<li><a href="#/lessons/grammar/${encodeURIComponent(x.id)}" lang="${lang}">${x.point.title}</a>
+          <span class="small ${x.source === 'weak' ? 'ls-warm' : 'muted'}">${x.reason}</span></li>`)}</ul>
+      </section>` : ''}
+      ${noKey ? html`<p class="small muted ls-note">No Gemini key: lessons use the built-in examples and checks. Add a key in <a href="#/settings">Settings</a> for personal stories and spoken-answer checks.</p>` : ''}
+      <div class="ls-pace"><span>${ls.minutes >= 20 ? '20+' : ls.minutes} min a day · Goals: ${goalNames.join(', ') || 'none'}</span><a href="#/lessons/settings">Change</a></div>`);
+  }
+  const repaint = () => { paint().catch((e) => { console.error(e); }); };
+  offs.push(app.on('lessons', repaint), app.on('targets', repaint),
+    app.on('settings', ({ key } = {}) => { if (key === 'apiKey' || key === 'language') repaint(); }));
+  await paint();
+  return () => { alive = false; offs.forEach((f) => f()); };
 }

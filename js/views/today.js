@@ -56,6 +56,8 @@ export async function render(root, app) {
 
     <section class="card target-card" data-target hidden aria-labelledby="target-label"></section>
 
+    <a class="card lesson-nudge" data-lnudge href="#/lessons" hidden></a>
+
     <section class="recorder" aria-label="Recorder">
       <div class="rec-wrap">
         <div class="rec-halo" data-halo></div>
@@ -181,7 +183,23 @@ export async function render(root, app) {
     }
   });
 
-  paintPrompt(); paintStreak(); paintList(); paintTarget(); paintBackup();
+  // ---------- today's lesson nudge (授業; dynamic import so a lesson problem can never break Today) ----------
+  async function paintLessonNudge() {
+    const el = $('[data-lnudge]');
+    if (!el) return;
+    let sum = null;
+    try { sum = await (await import('./lessons.js')).todaySummary(app); } catch (e) { console.warn('lesson nudge skipped', e?.message || e); }
+    if (!el.isConnected) return;
+    if (!sum) { el.hidden = true; return; }
+    const what = [sum.grammar[0] ? html`<b lang="ja">${sum.grammar[0]}</b>` : '', sum.words ? `${sum.words} words` : ''].filter(Boolean);
+    el.innerHTML = String(html`<span class="ln-badge" lang="ja" aria-hidden="true">授業</span>
+      <span class="grow"><span class="ln-title">Today’s lesson · about ${sum.minutes} min</span>
+        <span class="small muted ln-what">${what.map((w, i) => html`${i ? ' + ' : ''}${w}`)}</span></span>${raw(icons.chevR)}`);
+    el.hidden = false;
+  }
+
+  paintPrompt(); paintStreak(); paintList(); paintTarget(); paintBackup(); paintLessonNudge();
+  offs.push(app.on('lessons', () => { if (!ctrl) paintLessonNudge(); }));
   offs.push(app.on('targets', () => { if (!ctrl) paintTarget(); }));
 
   $('[data-target]').addEventListener('click', async (ev) => {

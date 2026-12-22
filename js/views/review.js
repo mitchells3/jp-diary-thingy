@@ -4,13 +4,17 @@ import { review, dueCards, previewIntervals, GRADES } from '../srs.js';
 import { icons } from './icons.js';
 import { emptyState } from './common.js';
 
-const KIND_LABEL = { correction: 'correction', vocab: 'vocab', pronunciation: 'pronunciation', pitch: 'pitch accent' };
+const KIND_LABEL = { correction: 'correction', vocab: 'vocab', pronunciation: 'pronunciation', pitch: 'pitch accent', grammar: 'grammar' };
 const GRADE_LABEL = { again: 'Again', hard: 'Hard', good: 'Good', easy: 'Easy' };
 
 /** Link back to where a card came from: a diary entry or a 練習 session (or nothing if it was deleted). */
 function sourceLink(card, app) {
   const id = card.sourceEntryId;
   if (!id) return '';
+  if (String(id).startsWith('lesson:')) { // v4: 授業 lesson cards (grammar point / word)
+    const lid = String(id).slice(7);
+    return html`<a class="small" href="#/lessons">From a ${lid.includes('.v.') ? 'words lesson' : 'grammar lesson'} →</a>`;
+  }
   if (String(id).startsWith('s-')) {
     const ses = app.sessions?.find((x) => x.id === id);
     return ses ? html`<a class="small" href="#/practice/${encodeURIComponent(id)}">From practice: <span lang="ja">${ses.scenario?.titleJa || ''}</span> →</a>`

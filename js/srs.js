@@ -15,11 +15,14 @@ export function normaliseFront(s) {
     .replace(/[。、．，,.!?！？「」『』（）()【】・…~〜"'“”]/g, '');
 }
 
+/** Card kinds. 'grammar' (v4 lessons: cloze / say-it / fix-it for a grammar point) is new; 'vocab' is shared. */
+export const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch', 'grammar'];
+
 export function newCard({ front, back = '', note = '', kind = 'vocab', sourceEntryId = null }, now = Date.now()) {
   return {
     id: `c-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     front: String(front ?? ''), back: String(back ?? ''), note: String(note ?? ''),
-    kind: ['correction', 'vocab', 'pronunciation', 'pitch'].includes(kind) ? kind : 'vocab',
+    kind: CARD_KINDS.includes(kind) ? kind : 'vocab',
     sourceEntryId, createdAt: now, due: now, interval: 0, ease: 2.5, reps: 0, lapses: 0,
   };
 }

@@ -6,6 +6,7 @@ import { localDateStr, computeStreaks, collectRecentMistakes, nextPaint, escapeH
 import { currentLang, byLang, ensureLang, tagLang } from './lang.js';
 import { cardsFromAnalysis } from './srs.js';
 import * as T from './targets.js';
+import { lessonPseudoEntries, syncMastery, normaliseProgress, targetFromPoint } from './lessons-engine.js';
 import { configureTTS } from './tts.js';
 import { checkReminder } from './reminders.js';
 import { icons } from './views/icons.js';
@@ -22,7 +23,7 @@ import * as mistakesView from './views/mistakes.js';
 import * as lessonsView from './views/lessons.js';
 
 // ---------- lazily loaded modules owned by other agents ----------
-let audioP = null, aiP = null, practiceP = null;
+let audioP = null, aiP = null, practiceP = null, contentP = null, lessonAIP = null;
 export function loadAudio() {
   if (!audioP) {
     audioP = Promise.all([import('./recorder.js'), import('./wav.js'), import('./audio-analysis.js')])
@@ -53,6 +54,29 @@ export function loadPractice() {
   return practiceP;
 }
 
+/**
+ * js/content/index.js (授業 lesson content: grammarFor / vocabFor / GOALS). Never rejects: if the content can't
+ * load, lessons show an "unavailable" state instead of breaking the app.
+ */
+export function loadContent() {
+  if (!contentP) {
+    contentP = import('./content/index.js').then((m) => (app.content = m), (e) => {
+      console.warn('lesson content unavailable', e?.message || e);
+      contentP = null;
+      return null;
+    });
+  }
+  return contentP;
+}
+/** js/lesson-ai.js (personalisation + checking). Rejects if unavailable — callers fall back to static content. */
+export function loadLessonAI() {
+  if (!lessonAIP) {
+    lessonAIP = import('./lesson-ai.js');
+    lessonAIP.catch((e) => { console.warn('lesson-ai module unavailable', e?.message || e); lessonAIP = null; });
+  }
+  return lessonAIP;
+}
+
 // ---------- state + events ----------
 const bus = new EventTarget();
 export const app = {
@@ -60,6 +84,8 @@ export const app = {
   entries: [],
   cards: [],
   sessions: [],
+  lessonProgress: [], // v4: IndexedDB `progress` records (授業 lessons)
+  content: null,      // resolved js/content/index.js once loaded
   practice: null, // resolved js/practice-ai.js once loaded
   practiceMinTurns: 5, // PRACTICE_MIN_TURNS (updated from practice-ai.js when it loads)
   isRecording: false,
@@ -70,6 +96,8 @@ export const app = {
   loadAudio,
   loadAI,
   loadPractice,
+  loadContent,
+  loadLessonAI,
   on(type, fn) { const h = (e) => fn(e.detail); bus.addEventListener(type, h); return () => bus.removeEventListener(type, h); },
   emit(type, detail) { bus.dispatchEvent(new CustomEvent(type, { detail })); },
   navigate(hash) { if (location.hash === hash) route(); else location.hash = hash; },
@@ -79,7 +107,8 @@ export const app = {
   streaks() {
     const min = app.settings.minSeconds;
     const entries = app.langEntries();
-    const pseudo = sessionPseudoEntries(app.langSessions(), app.practiceMinTurns, Number(min) || 60);
+    const pseudo = sessionPseudoEntries(app.langSessions(), app.practiceMinTurns, Number(min) || 60)
+      .concat(lessonPseudoEntries(app.langProgress(), Number(min) || 60)); // a finished lesson qualifies its day
     return computeStreaks(pseudo.length ? entries.concat(pseudo) : entries, min, localDateStr());
   },
   // ---------- v3: study language (js/lang.js) — views show only the current language's records ----------
@@ -88,17 +117,20 @@ export const app = {
   langSessions: () => byLang(app.sessions, currentLang(app)),
   langCards: () => byLang(app.cards, currentLang(app)),
   langTargets: () => byLang(app.targets(), currentLang(app)),
+  langProgress: () => byLang(app.lessonProgress, currentLang(app)),
   async setSetting(key, value) {
     await db.setSetting(key, value);
     app.settings[key] = value;
     app.emit('settings', { key, value });
   },
   async reloadAll() {
-    const [settings, entries, cards, sessions] = await Promise.all([db.getSettings(), db.getAllEntries(), db.getAllCards(), db.getAllSessions()]);
+    const [settings, entries, cards, sessions, progressRaw] = await Promise.all([db.getSettings(), db.getAllEntries(), db.getAllCards(), db.getAllSessions(),
+      db.getAllProgress().catch((e) => { console.warn('lesson progress unavailable', e); return []; })]);
     // v3: records from before language tagging are Japanese. Tag them in memory now and in IndexedDB lazily
     // (only the missing field is added; nothing else is rewritten), so old data keeps working everywhere.
     const E = ensureLang(entries), C = ensureLang(cards), S = ensureLang(sessions);
-    app.settings = settings; app.entries = E.list; app.cards = C.list; app.sessions = S.list;
+    const progress = (progressRaw || []).map(normaliseProgress).filter(Boolean);
+    app.settings = settings; app.entries = E.list; app.cards = C.list; app.sessions = S.list; app.lessonProgress = progress;
     if (E.changed.length || C.changed.length || S.changed.length) {
       try { await db.migrateLang('ja'); } catch (e) { console.warn('language migration deferred', e); }
     }
@@ -107,7 +139,7 @@ export const app = {
       app.settings.targets = TG.list;
       try { await db.setSetting('targets', TG.list); } catch (e) { console.warn('target language migration deferred', e); }
     }
-    app.emit('entries'); app.emit('cards'); app.emit('sessions');
+    app.emit('entries'); app.emit('cards'); app.emit('sessions'); app.emit('lessons');
   },
   getEntry(id) { return app.entries.find((e) => e.id === id) || null; },
 
@@ -140,6 +172,65 @@ export const app = {
   async setTargetStatus(id, status) {
     await app.saveTargets(T.setStatus(app.targets(), id, status));
     if (app.settings.todayTarget?.id === id && status !== 'active') await app.setSetting('todayTarget', null);
+  },
+
+  // ---------- v4: 授業 lessons ----------
+  getProgress(id) { return app.lessonProgress.find((p) => p.id === id) || null; },
+  /** Save progress records (merged by id) and tell views. */
+  async saveProgress(list) {
+    const recs = (Array.isArray(list) ? list : [list]).map(normaliseProgress).filter(Boolean);
+    if (!recs.length) return;
+    await db.putProgressMany(recs);
+    const by = new Map(app.lessonProgress.map((p) => [p.id, p]));
+    for (const r of recs) by.set(r.id, r);
+    app.lessonProgress = [...by.values()];
+    app.emit('lessons');
+    app.emit('streak');
+  },
+  /**
+   * Add lesson cards: each spec ({ front, back, answer, note, kind }) goes through ai.fixRecallCard (active recall:
+   * the front never shows the answer), then de-duplicated against existing cards. -> new cards
+   */
+  async addLessonCards(specs, sourceId) {
+    let fix = null;
+    try { fix = (await loadAI()).fixRecallCard; } catch { /* ai.js unavailable: keep specs as built (they're recall-safe) */ }
+    const fixed = (specs || []).map((c) => {
+      const f = typeof fix === 'function' ? fix(c) : c;
+      return f ? { ...f, kind: c.kind } : null;
+    }).filter(Boolean);
+    const lang = currentLang(app);
+    const made = tagLang(cardsFromAnalysis(fixed, sourceId, app.cards), lang).map((c) => ({ ...c, lessonId: String(sourceId || '').replace(/^lesson:/, '') }));
+    if (made.length) {
+      await db.putCards(made);
+      app.cards.push(...made);
+      app.emit('cards');
+    }
+    return made;
+  },
+  /**
+   * Lock-in: the grammar point becomes a practice target (merged, re-activated if it was retired) and today's 今日の目標.
+   * -> the target
+   */
+  async lockInTarget(point) {
+    const spec = targetFromPoint(point);
+    const key = T.targetKey(spec.ja);
+    let list = app.targets();
+    let t = list.find((x) => T.targetKey(x.ja) === key && (x.lang || 'ja') === currentLang(app));
+    if (!t) {
+      const merged = T.mergeSuggestions(list, [spec]);
+      t = merged.find((x) => T.targetKey(x.ja) === key);
+      if (!t) { // MAX_ACTIVE reached: a lesson the learner just finished still gets its target
+        const [one] = T.mergeSuggestions([], [spec]);
+        list = list.concat(one); t = one;
+      } else list = merged;
+    } else if (t.status === 'retired') {
+      list = T.setStatus(list, t.id, 'active');
+    }
+    list = list.map((x) => (x.id === t.id ? { ...x, lessonId: point.id } : x));
+    await app.saveTargets(list);
+    await app.setSetting('todayTarget', { date: localDateStr(), id: t.id });
+    app.emit('targets');
+    return app.targets().find((x) => x.id === t.id) || t;
   },
   async patchEntry(id, patch) {
     const next = await db.updateEntry(id, patch);
@@ -1006,6 +1097,11 @@ async function boot() {
     return;
   }
   app.on('cards', updateReviewBadge);
+  // A lesson's target mastered (3 correct days) → its grammar point is mastered (feeds the language ladder).
+  app.on('targets', () => {
+    const upd = syncMastery(app.lessonProgress, app.targets());
+    if (upd.length) app.saveProgress(upd).catch((e) => console.warn('lesson mastery sync failed', e));
+  });
   app.on('entries', () => app.emit('streak'));
   app.on('sessions', () => app.emit('streak'));
   let lastTodayDone = null;
