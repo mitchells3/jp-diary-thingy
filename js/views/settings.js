@@ -67,6 +67,7 @@ export async function render(root, app) {
   function ankiCard() {
     const lang = currentLang(app);
     const newForAnki = anki.selectCards(anki.langCards(app), { target: 'anki', lang }).length;
+    const toUpdate = anki.dirtyCards ? anki.dirtyCards(anki.langCards(app), lang).length : 0;
     const newForFile = anki.selectCards(anki.langCards(app), { target: 'file', lang }).length;
     const total = anki.selectCards(anki.langCards(app), { onlyNew: false, lang }).length;
     const mobile = anki.isMobileDevice();
@@ -78,7 +79,7 @@ export async function render(root, app) {
         <input class="input" type="text" value="${s.ankiDeck || anki.DEFAULT_DECK}" placeholder="${anki.DEFAULT_DECK}" data-ankideck autocomplete="off" spellcheck="false"></label>
       ${mobile ? '' : html`
         <label class="check small"><input type="checkbox" data-ankiaudio ${s.apiKey ? 'checked' : 'disabled'}> <span>Add the natural voice to each card ${s.apiKey ? html`<span class="muted">(uses your Gemini voice allowance; stops adding audio if the limit is reached)</span>` : html`<span class="muted">(needs a Gemini key)</span>`}</span></label>
-        <button class="btn btn-primary btn-wide" data-ankisend ${ankiBusy ? 'disabled' : ''}>${ankiBusy ? 'Sending…' : newForAnki ? `Send ${newForAnki} new card${newForAnki === 1 ? '' : 's'} to Anki` : 'Send new cards to Anki'}</button>`}
+        <button class="btn btn-primary btn-wide" data-ankisend ${ankiBusy ? 'disabled' : ''}>${ankiBusy ? 'Sending…' : (newForAnki || toUpdate) ? `Send to Anki${newForAnki ? ` · ${newForAnki} new` : ''}${toUpdate ? ` · ${toUpdate} to update` : ''}` : 'Send new cards to Anki'}</button>`}
       <p class="small ${m ? `key-status ${m.kind}` : 'muted'}" data-ankistatus role="status">${m ? m.text : `Last sent: ${ago(s.ankiLastSyncAt)}.`}</p>
       ${m?.fix ? html`<p class="small tools-fix" data-ankifix>→ ${m.fix}</p>` : ''}
       <button class="btn btn-secondary btn-wide" data-ankifile>Export file for Anki${newForFile ? ` (${newForFile} new)` : ''}</button>
@@ -355,6 +356,7 @@ export async function render(root, app) {
           if (el) el.textContent = `Sending… ${p.done}/${p.total}${withAudio ? ` · ${p.audio} with audio` : ''}`;
         } });
         const parts = [`${r.added} added`];
+        if (r.updated) parts.push(`${r.updated} fixed card${r.updated === 1 ? '' : 's'} updated`);
         if (r.skipped) parts.push(`${r.skipped} already in the deck`);
         if (r.failed) parts.push(`${r.failed} failed`);
         const audioNote = withAudio ? (r.audioStopped === 'rate_limit' ? ` Audio stopped after ${r.audio} card${r.audio === 1 ? '' : 's'} (Gemini voice limit reached) — the rest were sent without it.` : r.audioStopped === 'auth' ? ' Audio skipped (the Gemini key was rejected).' : r.audio ? ` ${r.audio} with audio.` : '') : '';

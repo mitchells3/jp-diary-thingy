@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS = {
   lastExportAt: null,
   targetsEnabled: true,
   cardsRecallFixed: false,
+  cardsRecallFixed2: false,
   targets: [],
   todayTarget: null,
   autoSpeak: true,   // practice: read AI replies aloud

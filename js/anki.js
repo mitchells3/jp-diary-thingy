@@ -286,11 +286,29 @@ export async function sendToAnki(app, { onlyNew = true, withAudio = false, onPro
   const url = ankiUrl(app);
   const deck = deckName(app);
   const cards = selectCards(langCards(app), { onlyNew, target: 'anki', lang: currentLang(app) });
-  const out = { added: 0, skipped: 0, failed: 0, audio: 0, audioStopped: null, errors: [], total: cards.length };
+  const dirty = dirtyCards(langCards(app), currentLang(app));
+  const out = { added: 0, updated: 0, skipped: 0, failed: 0, audio: 0, audioStopped: null, errors: [], total: cards.length + dirty.length };
   const status = await ankiConnectStatus(app, { fetchImpl, permissionQuery, ...(mobile === undefined ? {} : { mobile }) });
   if (!status.ok) throw new AnkiError(status.error, status.message);
-  if (!cards.length) return out;
+  if (!cards.length && !dirty.length) return out;
   await ensureModelAndDeck(url, deck, opts);
+
+  // Cards already in Anki that were fixed in the app (e.g. the front showed the answer): update them in place.
+  const upd = [];
+  for (const c of dirty) {
+    const f = noteFields(c);
+    try {
+      await ankiRequest(url, 'updateNoteFields', { note: { id: c.ankiNoteId, fields: { Front: f.Front, Back: f.Back, Note: f.Note } } }, opts);
+      out.updated++; upd.push({ id: c.id, ankiDirty: false });
+    } catch (e) {
+      if (e?.code !== 'anki') throw e;
+      // Note deleted in Anki: forget the link so it's sent again as a new card next time.
+      if (/not found|no note|does not exist/i.test(e.message || '')) upd.push({ id: c.id, ankiDirty: false, ankiNoteId: null });
+      else { out.failed++; out.errors.push(e.message); }
+    }
+  }
+  if (upd.length) await patchCards(app, upd);
+  if (!cards.length) { if (out.updated) await app.setSetting('ankiLastSyncAt', Date.now()); return out; }
 
   // Voice: Gemini TTS via the app's lazily loaded ai.js (skipped silently when unavailable).
   let tts = null, ai = null;
@@ -365,6 +383,11 @@ export async function sendToAnki(app, { onlyNew = true, withAudio = false, onPro
     await patchCards(app, patches);
     try { onProgress?.({ done: Math.min(cards.length, i + CHUNK), total: cards.length, ...out }); } catch { /* UI */ }
   }
-  if (out.added) await app.setSetting('ankiLastSyncAt', Date.now());
+  if (out.added || out.updated) await app.setSetting('ankiLastSyncAt', Date.now());
   return out;
+}
+
+/** Cards already in Anki whose content changed in the app since they were sent. */
+export function dirtyCards(cards, lang = null) {
+  return (cards || []).filter((c) => c.ankiNoteId && c.ankiDirty && (!lang || !c.lang || c.lang === lang));
 }

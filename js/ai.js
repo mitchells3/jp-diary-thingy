@@ -108,11 +108,16 @@ export function fixRecallCard(card) {
   let front = String(card.front ?? '').trim();
   const back = String(card.back ?? '').trim();
   if (!front || !back) return null;
-  // The tested expression: explicit `answer`, else the first chunk of the back (before " — ", "(", "：" or a newline).
-  const answer = String(card.answer ?? '').trim() || back.split(/\s[—–-]\s|[（(：:\n]/)[0].trim();
-  const a = recallNorm(answer);
+  // The tested expression: explicit `answer`; otherwise try the Japanese run at the start of the back
+  // ("お水だけでお願いします。 Adding the honorific…") and the first chunk before " — ", "(", "：" or a newline.
+  const leadJa = (back.match(/^[\s「『]*([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー〜～・、々0-9０-９]+)/u) || [])[1] || '';
+  const candidates = [String(card.answer ?? '').trim(), leadJa.replace(/[、]+$/, '').trim(), back.split(/\s[—–-]\s|[（(：:\n]/)[0].trim()]
+    .filter((c, i, arr) => c && arr.indexOf(c) === i);
+  const frontN = recallNorm(front);
   // Fix-it cards quote the learner's WRONG sentence, which legitimately differs from the answer.
-  if (a.length >= 2 && recallNorm(front).includes(a)) {
+  const answer = candidates.find((c) => recallNorm(c).length >= 2 && frontN.includes(recallNorm(c))) || candidates[0] || '';
+  const a = recallNorm(answer);
+  if (a.length >= 2 && frontN.includes(a)) {
     if (!front.includes(answer)) return null;          // answer present only with different spacing/punctuation
     front = front.split(answer).join('＿＿');
     if (recallNorm(front.replace(/＿＿/g, '')).length < 4) {

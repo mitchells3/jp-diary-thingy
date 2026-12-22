@@ -959,12 +959,14 @@ function registerSW() {
  * blank that spot out (＿＿). Non-destructive — cards that can't be fixed automatically are left as they are.
  */
 async function migrateRecallCards() {
-  if (app.settings.cardsRecallFixed) return;
+  // v2 re-runs with a better answer detector (the Japanese at the start of the back), which catches cards v1 missed.
+  if (app.settings.cardsRecallFixed2) return;
   const { fixRecallCard } = await loadAI();
   const changed = [];
   for (const c of app.cards) {
     const fixed = fixRecallCard(c);
-    if (fixed && fixed.front !== c.front) changed.push({ ...c, front: fixed.front });
+    // Cards already in Anki are marked so the next "Send to Anki" updates them there too.
+    if (fixed && fixed.front !== c.front) changed.push({ ...c, front: fixed.front, ...(c.ankiNoteId ? { ankiDirty: true } : {}) });
   }
   if (changed.length) {
     await app.db.putCards(changed);
@@ -972,8 +974,11 @@ async function migrateRecallCards() {
     app.cards = app.cards.map((c) => byId.get(c.id) || c);
     app.emit('cards');
   }
-  await app.setSetting('cardsRecallFixed', true);
-  if (changed.length) app.toast(`Fixed ${changed.length} flashcard${changed.length > 1 ? 's' : ''} that showed the answer on the front.`);
+  await app.setSetting('cardsRecallFixed2', true);
+  if (changed.length) {
+    const inAnki = changed.filter((c) => c.ankiDirty).length;
+    app.toast(`Fixed ${changed.length} flashcard${changed.length > 1 ? 's' : ''} that showed the answer on the front.${inAnki ? ` ${inAnki} ${inAnki > 1 ? 'are' : 'is'} in Anki — Settings → Anki → Send updates them there.` : ''}`);
+  }
 }
 
 async function boot() {
