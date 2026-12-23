@@ -236,3 +236,35 @@
 .kn-sub { grid-column: 2; }
 .kn-row.learned { opacity: .7; }
 .kn-head > span:last-child { white-space: nowrap; flex: none; }
+
+/* v6: listen-first story (step 3) + listening cards */
+.lp-listen { align-items: center; text-align: center; }
+.lp-listen .lp-card-label { align-self: stretch; text-align: left; }
+.lp-listen-note { margin: 0; }
+.lp-bigplay {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  width: 112px; height: 112px; margin: 8px auto 2px; border-radius: 999px; border: none;
+  background: var(--accent); color: var(--on-accent); font-weight: 700; font-size: 0.92rem;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 30%, transparent); cursor: pointer;
+  transition: transform 0.12s ease, opacity 0.2s ease;
+}
+.lp-bigplay svg { width: 38px; height: 38px; margin-left: 4px; }
+.lp-bigplay:active { transform: scale(0.96); }
+.lp-bigplay[disabled] { opacity: 0.45; cursor: default; box-shadow: none; }
+.lp-listen .lp-link { align-self: center; }
+.lp-listen-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.lp-card:not(.lp-listen) .lp-listen-row { justify-content: flex-start; }
+.lp-listen-row .btn svg { width: 14px; height: 14px; vertical-align: -2px; margin-right: 2px; }
+.lp-answer-col { flex-direction: column; align-items: flex-start; gap: 2px; }
+@media (prefers-reduced-motion: reduce) { .lp-bigplay { transition: none; } }
+/* Review: listening cards */
+.tag-listen { background: var(--accent-soft); color: var(--accent); }
+.fc-listen .fc-play {
+  width: 72px; height: 72px; border-radius: 999px; border: none; margin: 6px auto 2px; display: flex; align-items: center; justify-content: center;
+  background: var(--accent); color: var(--on-accent); box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 28%, transparent); cursor: pointer;
+}
+.fc-listen .fc-play svg { margin-left: 3px; }
+.fc-listen .fc-play:active { transform: scale(0.96); }
+.fc-listen .fc-front { font-size: 1.05rem; }
+.fc-en { margin: 4px 0 0; color: var(--muted); }
+.flashcard.fc-listen { cursor: default; }

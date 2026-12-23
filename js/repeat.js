@@ -16,6 +16,11 @@ import { html, escapeHtml } from './util.js';
 
 export const repeatConfig = { minSec: 0.6, maxSec: 20 };
 
+// Sound effects (lazy; silent if js/sfx.js can't load). Muted while a repeat control records.
+let SFX = null;
+import('./sfx.js').then((m) => { SFX = m; }, () => {});
+let sfxSeq = 0;
+
 // ---------------------------------------------------------------------------------------------------------------
 // Pure helpers
 // ---------------------------------------------------------------------------------------------------------------
@@ -122,6 +127,7 @@ export function mountRepeat(el, app, { target, style = '', context = '' } = {}) 
   let abort = null, alive = true;
 
   const inst = { halt, node };
+  const sfxKey = `repeat:${++sfxSeq}`;
   live.add(inst);
 
   node.innerHTML = String(html`
@@ -250,6 +256,7 @@ export function mountRepeat(el, app, { target, style = '', context = '' } = {}) 
     abort?.abort(); abort = null;
     node.dispatchEvent(new CustomEvent('repeat:active', { bubbles: true, detail: { kind: 'record' } }));
     phase = 'starting'; recording = inst; paint();
+    SFX?.play('recStart', { app }); SFX?.setRecording(true, sfxKey); // ≤70 ms, finished before the mic opens
     let p;
     try { p = audio.startRecording({ onLevel }); } catch (e) { p = Promise.reject(e); } // synchronous in the tap (iOS)
     p.then((c) => {
@@ -261,6 +268,7 @@ export function mountRepeat(el, app, { target, style = '', context = '' } = {}) 
     }).catch((e) => {
       if (recording === inst) recording = null;
       phase = 'idle';
+      SFX?.setRecording(false, sfxKey);
       if (!alive) return;
       console.warn('repeat: startRecording failed', e?.code || e);
       setError(repeatErrorMessage(e?.code ? e : { code: 'no_device' }));
@@ -277,10 +285,11 @@ export function mountRepeat(el, app, { target, style = '', context = '' } = {}) 
     let rec;
     try { rec = await c.stop(); } catch (e) {
       if (recording === inst) recording = null;
-      phase = 'idle';
+      phase = 'idle'; SFX?.setRecording(false, sfxKey);
       if (alive) setError(`Recording failed: ${e?.message || e}`);
       return;
     }
+    SFX?.setRecording(false, sfxKey); SFX?.play('recStop', { app });
     if (recording === inst) recording = null;
     if (!alive) return;
     if (!rec?.blob?.size || (rec.durationSec || 0) < repeatConfig.minSec) {
@@ -315,6 +324,7 @@ export function mountRepeat(el, app, { target, style = '', context = '' } = {}) 
       });
       if (!alive || abort !== ac) return;
       abort = null; phase = 'idle'; result = r; error = null;
+      SFX?.play(r?.match === 'exact' ? 'correct' : r?.match === 'close' ? 'close' : 'wrong', { app });
       paint();
       node.dispatchEvent(new CustomEvent('repeat:result', { bubbles: true, detail: { target: t, result: r, context } }));
     } catch (e) {
@@ -329,6 +339,7 @@ export function mountRepeat(el, app, { target, style = '', context = '' } = {}) 
 
   function cancelRec() {
     endRecTimers();
+    SFX?.setRecording(false, sfxKey);
     if (ctrl) { try { ctrl.cancel(); } catch { /* */ } ctrl = null; }
     if (recording === inst) recording = null;
   }

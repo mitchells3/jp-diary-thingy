@@ -5,6 +5,10 @@ import { unlockTTS } from '../tts.js';
 import { icons } from './icons.js';
 import { emptyState } from './common.js';
 
+// Sound effects (lazy; silent if js/sfx.js can't load).
+let SFX = null;
+import('../sfx.js').then((m) => { SFX = m; }, () => {});
+
 const REGISTER = { polite: ['丁寧', 'polite'], casual: ['タメ口', 'casual'] };
 const DRILL_LABEL = { qa: 'Q&A', translate: 'Translate', describe: 'Describe', opinion: 'Opinion' };
 
@@ -123,6 +127,7 @@ export async function render(root, app) {
       else if (b.matches('[data-cancelprep]')) { ctl?.abort(); }
       else if (b.matches('[data-go]')) {
         unlockTTS(); // inside the tap: lets iOS speak the AI's replies later
+        SFX?.play('tap', { app });
         ctl = new AbortController();
         paintSheet('busy');
         const t0 = Date.now();

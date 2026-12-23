@@ -15,8 +15,9 @@ export function normaliseFront(s) {
     .replace(/[。、．，,.!?！？「」『』（）()【】・…~〜"'“”]/g, '');
 }
 
-/** Card kinds. 'grammar' (v4 lessons: cloze / say-it / fix-it for a grammar point) is new; 'vocab' is shared. */
-export const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch', 'grammar'];
+/** Card kinds. 'grammar' (v4 lessons: cloze / say-it / fix-it for a grammar point); 'vocab' is shared;
+ *  'listen' (v6): front is a play-audio cue, the Japanese is hidden until the back (card.audioText = what to play). */
+export const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch', 'grammar', 'listen'];
 
 export function newCard({ front, back = '', note = '', kind = 'vocab', sourceEntryId = null }, now = Date.now()) {
   return {
@@ -103,3 +104,10 @@ export function dueCards(cards, now = Date.now()) {
 }
 
 function round2(x) { return Math.round(x * 100) / 100; }
+
+/** What a 'listen' card plays: card.audioText, else the Japanese first line of the back (before " — " or a newline). */
+export function listenText(card) {
+  const t = String(card?.audioText || '').trim();
+  if (t) return t;
+  return String(card?.back || '').split(/\n|\s[—–]\s/)[0].trim();
+}

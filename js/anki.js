@@ -55,7 +55,18 @@ export function cardTags(card, app) {
 
 /** Note fields as HTML (escaped). */
 export function noteFields(card) {
+  if (card?.kind === 'listen') return { ...listenFields(card, false), Back: tsvField(card.back), Note: tsvField(card.note), Audio: '' };
   return { Front: tsvField(card.front), Back: tsvField(card.back), Note: tsvField(card.note), Audio: '' };
+}
+/**
+ * v6 listening cards. With audio (AnkiConnect + Gemini voice): Front = "[listen]" (+ the lesson, so Anki's duplicate
+ * check tells cards apart) and the sound goes INTO the Front field, so it plays on the question side.
+ * Without audio (import file, or no voice): the Japanese has to be on the front, so it becomes a reading card.
+ */
+export function listenFields(card, withAudio) {
+  const sub = String(card?.front || '').split('\n').slice(1).join(' ').trim();
+  const ja = audioTextFor(card) || String(card?.audioText || '').trim();
+  return { Front: tsvField(withAudio || !ja ? `[listen]${sub ? `\n${sub}` : ''}` : `[listen] ${ja}`) };
 }
 
 /** Cards not yet in Anki (no ankiNoteId) — and, for the file, not already exported to a file. */
@@ -258,6 +269,7 @@ async function ensureModelAndDeck(url, deck, opts) {
 
 /** The Japanese to read aloud for a card's answer side (or '' if there's nothing sensible to say). */
 export function audioTextFor(card) {
+  if (card?.kind === 'listen' && String(card.audioText || '').trim().length <= 200 && String(card.audioText || '').trim()) return String(card.audioText).trim();
   const hasJa = (s) => /[\u3040-\u30ff\u3400-\u9fff]/.test(s);
   const clean = (s) => String(s || '').replace(/[【】]/g, '').replace(/[（(][^）)]*[）)]/g, '').replace(/\b[LH]{2,}\b|[A-Za-z].*$/g, '').replace(/＿+/g, '').trim().replace(/[\s=＝→\-–—:：,、]+$/, '');
   const first = String(card?.back || '').split(/\s[—–-]\s|\n|[：:]/)[0];
@@ -349,7 +361,9 @@ export async function sendToAnki(app, { onlyNew = true, withAudio = false, onPro
         if (!text) continue;
         try {
           const { samples, sampleRate } = await tts.synthesize({ ai, apiKey: app.settings.apiKey, text, voice: app.settings.ttsVoice || 'Kore', style: 'clear and natural, like a Japanese teacher', rate: 1 });
-          notes[k].audio = [{ data: wavBase64(samples, sampleRate, ai.bytesToBase64), filename: `hanashi-nikki-${chunk[k].id}.wav`, fields: ['Audio'] }];
+          const listen = chunk[k].kind === 'listen'; // listening card: the sound plays on the front
+          if (listen) notes[k].fields = { ...notes[k].fields, ...listenFields(chunk[k], true) };
+          notes[k].audio = [{ data: wavBase64(samples, sampleRate, ai.bytesToBase64), filename: `hanashi-nikki-${chunk[k].id}.wav`, fields: [listen ? 'Front' : 'Audio'] }];
           out.audio++;
         } catch (e) {
           if (e?.code === 'rate_limit' || e?.code === 'auth') { out.audioStopped = e.code; tts = null; }

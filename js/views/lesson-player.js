@@ -6,8 +6,8 @@
 // All content, model and user text goes through html`` (escaped).
 import { html, raw, localDateStr } from '../util.js';
 import * as E from '../lessons-engine.js';
-import { review as srsReview, dueCards } from '../srs.js';
-import { speak, stopSpeaking, unlockTTS, isTTSAvailable } from '../tts.js';
+import { review as srsReview, dueCards, listenText } from '../srs.js';
+import { speak, stopSpeaking, unlockTTS, isTTSAvailable, activeEngine, japaneseVoiceInfo } from '../tts.js';
 import { mountRepeat, stopAllRepeats, repeatErrorMessage } from '../repeat.js';
 import { MASTER_AFTER } from '../targets.js';
 import { icons } from './icons.js';
@@ -19,6 +19,10 @@ const PLAY = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor
 const SPEAKER = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"></path><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"></path></svg>';
 const CHECK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>';
 const CROSS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg>';
+
+// Sound effects (js/sfx.js, lazy; silent if it can't load). Never while recording — the recorder below flags it.
+let SFX = null;
+import('../sfx.js').then((m) => { SFX = m; }, () => {});
 
 const coded = (message, code) => Object.assign(new Error(message), { code });
 const fmt = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
@@ -88,6 +92,10 @@ function makeKit(root, app, { repaint }) {
     try { const x = kit.la?.localAnswerMatch?.(answer, accept); r = x === true || x?.match === true || x?.ok === true; } catch { r = false; }
     return r || E.simpleMatch(answer, accept);
   };
+  /** One-line sound hook: kit.sfx('correct'). */
+  kit.sfx = (name) => SFX?.play(name, { app });
+  /** Sound for a verdict: 'ok' → correct · 'close' → close · 'bad' → wrong (anything else: silent). */
+  kit.verdictSfx = (kind) => { const n = { ok: 'correct', close: 'close', bad: 'wrong' }[kind]; if (n) kit.sfx(n); };
   kit.speak = (text) => {
     if (!String(text || '').trim()) return;
     try { unlockTTS(); } catch { /* */ }
@@ -132,6 +140,7 @@ function makeKit(root, app, { repaint }) {
     if (app.isRecording) { u.err = 'Stop the other recording first.'; repaint(); return; }
     stopAllRepeats(); stopSpeaking();
     kit.rec.phase = 'starting'; kit.rec.slot = slot;
+    SFX?.play('recStart', { app }); SFX?.setRecording(true, 'lesson'); // ≤70 ms beep, done before the mic opens
     let p;
     try { p = audio.startRecording({ onLevel }); } catch (e) { p = Promise.reject(e); } // synchronous in the tap (iOS)
     repaint();
@@ -143,6 +152,7 @@ function makeKit(root, app, { repaint }) {
       kit.rec.auto = setTimeout(() => { if (kit.rec.ctrl === c) kit.stopRec(); }, MAX_SEC * 1000);
     }).catch((e) => {
       kit.rec.phase = 'idle'; kit.rec.slot = null;
+      SFX?.setRecording(false, 'lesson');
       if (!kit.alive) return;
       console.warn('lesson: startRecording failed', e?.code || e);
       u.err = `${repeatErrorMessage(e?.code ? e : { code: 'no_device' })} You can type instead.`;
@@ -158,7 +168,8 @@ function makeKit(root, app, { repaint }) {
     const u = kit.ui[slot];
     kit.busy[slot] = true; repaint();
     let r;
-    try { r = await c.stop(); } catch (e) { kit.busy[slot] = false; u.err = `Recording failed: ${e?.message || e}`; repaint(); return; }
+    try { r = await c.stop(); } catch (e) { SFX?.setRecording(false, 'lesson'); kit.busy[slot] = false; u.err = `Recording failed: ${e?.message || e}`; repaint(); return; }
+    SFX?.setRecording(false, 'lesson'); SFX?.play('recStop', { app });
     if (!kit.alive) return;
     if (!r?.blob?.size || (r.durationSec || 0) < MIN_SEC) { kit.busy[slot] = false; u.err = 'Too short — tap, say your whole answer, then tap Done.'; repaint(); return; }
     let wav, dur = r.durationSec;
@@ -171,6 +182,7 @@ function makeKit(root, app, { repaint }) {
   };
   kit.cancelRec = () => {
     endTimers();
+    SFX?.setRecording(false, 'lesson');
     if (kit.rec.ctrl) { try { kit.rec.ctrl.cancel(); } catch { /* */ } }
     kit.rec.ctrl = null; kit.rec.phase = 'idle'; kit.rec.slot = null;
   };
@@ -237,6 +249,29 @@ function makeKit(root, app, { repaint }) {
   return kit;
 }
 
+/**
+ * Listening review card from a lesson example: the front only says "listen" (the Japanese stays hidden),
+ * the back is the Japanese + English. Prefers an example the say-it card doesn't use (the last one). -> spec | null
+ */
+export function listenCardSpec(point) {
+  const exs = (point?.examples || []).filter((e) => String(e?.ja || '').trim() && String(e?.en || '').trim());
+  const ex = exs.length > 1 ? exs[exs.length - 1] : exs[0];
+  if (!ex) return null;
+  const ja = String(ex.ja).trim();
+  return { kind: 'listen', front: `🔊 Listen — what does it mean?\n(${String(point.title || '').trim()} lesson)`,
+    back: `${ja}\n${String(ex.en).trim()}`, answer: ja, note: `${point.title || ''}${point.meaning ? ` · ${point.meaning}` : ''}` };
+}
+
+/** A finished lesson / entry that took the streak to a milestone: sparkle + toast. */
+function celebrateStreak(app, before) {
+  try {
+    const now = app.streaks().current;
+    if (now > before && SFX?.isMilestone?.(now)) {
+      setTimeout(() => { SFX?.play('streak', { app }); app.toast?.(`🔥 ${now}-day streak!`); }, 1100);
+    }
+  } catch { /* */ }
+}
+
 // Player chrome
 function topBar({ label, pct, extra = '' }) {
   return html`<div class="lp-top">
@@ -275,7 +310,7 @@ async function saveResume(app, kind, st) {
 const G_STEPS = [null,
   { en: 'Warm-up', head: { en: 'First, from memory', ja: 'まず、思い出そう', sub: 'A couple of things from earlier. No peeking.' } },
   { en: 'Try it first', head: { en: 'Have a go before the lesson', ja: '先にやってみよう', sub: 'Getting it wrong here is fine. Trying first makes the explanation stick.' } },
-  { en: 'See it in use', head: { en: 'A short story', ja: '使い方を見てみよう', sub: 'Listen and read. Notice the highlighted part. What job is it doing?' } },
+  { en: 'See it in use', head: { en: 'A short story', ja: '使い方を見てみよう', sub: 'Listen first, then read it. Notice the highlighted part: what job is it doing?' } },
   { en: 'The rule', head: null },
   { en: 'Quick checks', head: { en: 'Which fits best?', ja: 'どれが合う？', sub: 'These mix today’s pattern with the ones it gets confused with.' } },
   { en: 'Say it', head: { en: 'Your turn, out loud', ja: '声に出して言おう', sub: 'Answer in one or two sentences. Use today’s pattern.' } },
@@ -309,7 +344,7 @@ export async function renderGrammar(root, app, id) {
       && (f.replace(/＿+/g, '').match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length < 2; };
     const due = dueCards(app.langCards()).filter((c) => c.lessonId !== id && !thin(c));
     const pick = [...due.filter((c) => c.lessonId), ...due.filter((c) => !c.lessonId)].slice(0, 2);
-    st.warm = { items: pick.map((c) => ({ cardId: c.id, type: c.kind === 'vocab' && data.content.byId.get(c.lessonId)?.word ? 'mcq' : 'recall' })), res: {} };
+    st.warm = { items: pick.map((c) => ({ cardId: c.id, type: c.kind === 'listen' ? 'listen' : c.kind === 'vocab' && data.content.byId.get(c.lessonId)?.word ? 'mcq' : 'recall' })), res: {} };
   }
 
   // ---------- personalised lesson (≤ 1 generation call; static content otherwise) ----------
@@ -345,7 +380,13 @@ export async function renderGrammar(root, app, id) {
       const src = c.lessonId && data.content.byId.get(c.lessonId);
       const label = src?.title ? `From a lesson · ${src.title}` : c.lessonId ? (c.kind === 'vocab' ? 'Word from a lesson' : 'From a lesson') : 'From your review cards';
       let body;
-      if (it.type === 'mcq') {
+      if (it.type === 'listen') { // listening card: hear it, think of the meaning, then check
+        body = html`<div class="lp-card-row"><span class="lp-q">🔊 Listen — what does it mean?</span>
+            <button type="button" class="icon-btn lp-play" data-speak="${listenText(c)}" aria-label="Play the sentence">${raw(PLAY)}</button></div>
+          ${r.revealed ? html`<div class="lp-answer lp-answer-col" lang="${lang}">${String(c.back || '').split('\n').map((ln, k) => html`<span lang="${k ? 'en' : lang}" class="${k ? 'small muted' : ''}">${ln}</span>`)}</div>
+              ${r.graded ? '' : html`<div class="btn-row"><button class="btn btn-ghost btn-small" data-wgrade="${c.id}" data-ok="0">Not quite</button><button class="btn btn-secondary btn-small" data-wgrade="${c.id}" data-ok="1">Got it</button></div>`}`
+            : html`<button type="button" class="btn btn-secondary btn-small" data-wreveal="${c.id}">Show the answer</button>`}`;
+      } else if (it.type === 'mcq') {
         const item = data.content.byId.get(c.lessonId);
         const words = warmOptions(c, item);
         body = html`<span class="lp-q">“${item.meaning}”</span>
@@ -363,9 +404,10 @@ export async function renderGrammar(root, app, id) {
         ${r.graded ? verdictLine(r.correct ? 'ok' : 'close', r.correct ? `Correct. ${r.next}` : `It comes back sooner — ${r.next}`) : ''}</section>`;
     })}<p class="small muted lp-hint">Can’t remember? Tap Show: it comes back sooner.</p>`;
   }
-  async function gradeWarm(cardId, correct, extra = {}) {
+  async function gradeWarm(cardId, correct, extra = {}, sound = true) {
     const c = app.cards.find((x) => x.id === cardId);
     if (!c) return;
+    if (sound) kit.sfx(correct ? 'correct' : 'wrong');
     const up = srsReview(c, correct ? 'good' : 'again');
     await app.db.putCard(up);
     const i = app.cards.findIndex((x) => x.id === cardId);
@@ -433,25 +475,102 @@ export async function renderGrammar(root, app, id) {
       }
     }
     st.pre = pre; save();
+    kit.verdictSfx(pre.verdict === 'right' ? 'ok' : pre.verdict === 'close' ? 'close' : ''); // a first try is never "wrong"
   };
 
+  // ---------- step 3: listen first ----------
+  // The story (or, offline / without a key, the examples) is heard before it is read: text hidden, big play button,
+  // the comprehension question answered from listening, then the text appears with the pattern highlighted.
+  // Revealed once the question is answered (or, with no question, once it has played) — or on "Show text" —
+  // or straight away (with a note) when no voice can play here.
+  let storyTok = 0;
+  let listenUi = {};   // { loading, playing, slow } — not saved
+  const listenSt = () => st.listen || (st.listen = {});
+  /** The personalised story, unless the learner already started on the built-in examples. */
+  function storyGen() { return listenSt().src !== 'static' && st.gen?.story?.ja ? st.gen : null; }
+  function currentComp() { const g = storyGen(); return g?.comprehension?.options?.length ? g.comprehension : E.staticComprehension(point); }
+  const storyText = (g) => (g ? g.story.ja : (point.examples || []).map((e) => e.ja).join('　'));
+  const normalRate = () => Number(app.settings.ttsRate) || 0.95;
+  const slowRate = () => { const n = normalRate(); return n > 0.85 ? 0.8 : Math.max(0.6, Math.round((n - 0.15) * 100) / 100); };
+  function storyRevealed() {
+    const L = listenSt();
+    if (L.shown || L.failed) return true;
+    return currentComp() ? st.comp?.choice != null : !!L.played;
+  }
+  function lockSource() { const L = listenSt(); if (!L.src) L.src = st.gen?.story?.ja ? 'gen' : 'static'; }
+  /** No voice at all here (no Gemini voice and no Japanese device voice) → show the text with a note. */
+  async function checkVoice() {
+    const L = listenSt();
+    if (L.failed || L.played) return;
+    let none = !isTTSAvailable();
+    if (!none && activeEngine() === 'device') { try { none = !(await japaneseVoiceInfo()).available; } catch { none = false; } }
+    if (none && kit.alive && !listenSt().played) { L.failed = true; save(); if (st.step === 3) paint(); }
+  }
+  async function playStory(slow = false) {
+    const L = listenSt();
+    lockSource();
+    const text = storyText(storyGen());
+    try { unlockTTS(); } catch { /* */ }
+    stopAllRepeats(); stopSpeaking();
+    const tok = ++storyTok;
+    L.tapped = true;
+    listenUi = { loading: true, slow };
+    save(); paint();
+    let started = false;
+    const r = await speak(text, { rate: slow ? slowRate() : normalRate(),
+      onStart: () => { if (tok !== storyTok) return; started = true; listenUi = { playing: true, slow }; if (kit.alive && st.step === 3) paint(); } });
+    if (tok !== storyTok || !kit.alive) return; // replaced by another play / the learner moved on
+    listenUi = {};
+    if (r === true) L.played = true;
+    else if (!started && !L.played) L.failed = true;   // nothing could play
+    save();
+    if (st.step === 3) paint();
+  }
+  function storyControls(g) {
+    const L = listenSt();
+    const what = g ? 'story' : 'examples';
+    const status = listenUi.loading ? html`<span class="small muted" role="status"><span class="spin" aria-hidden="true"></span> Getting the voice…</span>`
+      : listenUi.playing ? html`<span class="small muted" role="status">Playing${listenUi.slow ? ' slowly' : ''}…</span>` : '';
+    return html`<div class="lp-listen-row">
+        <button type="button" class="btn btn-secondary btn-small" data-story-play aria-label="Play the ${what} again">${raw(PLAY)} Play again</button>
+        <button type="button" class="btn btn-ghost btn-small" data-story-slow aria-label="Play the ${what} slower">Slower</button>
+        ${status}</div>`;
+  }
   function stepStory() {
-    const g = st.gen;
-    const comp = g?.comprehension?.options?.length ? g.comprehension : E.staticComprehension(point);
+    const L = listenSt();
+    const g = storyGen();
+    const comp = currentComp();
     const choice = st.comp?.choice ?? null;
-    const story = g?.story;
-    const storyHtml = story ? html`<section class="card lp-card">
-        <div class="lp-card-row"><span class="lp-card-label">About you · ${point.title}</span>
-          <button type="button" class="icon-btn lp-play" data-speak="${story.ja}" aria-label="Play story">${raw(PLAY)}</button></div>
-        <p class="lp-story" lang="${lang}">${marked(story.ja, point, story.highlights)}</p>
-        ${story.en ? html`<details class="lp-en"><summary>English</summary><p>${story.en}</p></details>` : ''}</section>`
-      : html`<section class="card lp-card"><div class="lp-card-row"><span class="lp-card-label">Examples · ${point.title}</span>
-          <button type="button" class="icon-btn lp-play" data-speak="${(point.examples || []).map((e) => e.ja).join('　')}" aria-label="Play all examples">${raw(PLAY)}</button></div>
+    const shown = storyRevealed();
+    const what = g ? 'story' : 'examples';
+    const waiting = !g && genBusy && !L.src; // a story about you is being written: wait for it
+    let top;
+    if (!shown) {
+      top = html`<section class="card lp-card lp-listen">
+        <span class="lp-card-label">Listen first · ${g ? 'About you' : 'Examples'} · ${point.title}</span>
+        ${waiting ? html`<p class="small muted lp-listen-note"><span class="spin" aria-hidden="true"></span> Writing a short story about you…</p>`
+          : L.tapped ? '' : html`<p class="small muted lp-listen-note">No text yet. Listen and catch what you can${comp ? ', then answer the question below' : ''}.</p>`}
+        ${L.tapped ? storyControls(g)
+          : html`<button type="button" class="lp-bigplay" data-story-play aria-label="Play the ${what}" ${waiting ? 'disabled' : ''}>${raw(PLAY)}<span>Listen</span></button>`}
+        <button type="button" class="lp-link" data-story-show>Show text</button>
+      </section>`;
+    } else if (g) {
+      top = html`<section class="card lp-card">
+        <span class="lp-card-label">About you · ${point.title}</span>
+        ${L.failed && !L.played ? html`<p class="small muted lp-listen-note">The audio couldn’t play here, so here’s the text.</p>` : ''}
+        <p class="lp-story" lang="${lang}">${marked(g.story.ja, point, g.story.highlights)}</p>
+        ${g.story.en ? html`<details class="lp-en"><summary>English</summary><p>${g.story.en}</p></details>` : ''}
+        ${L.failed && !L.played ? '' : storyControls(g)}</section>`;
+    } else {
+      top = html`<section class="card lp-card"><span class="lp-card-label">Examples · ${point.title}</span>
+        ${L.failed && !L.played ? html`<p class="small muted lp-listen-note">The audio couldn’t play here, so here’s the text.</p>` : ''}
         <ul class="lp-examples">${(point.examples || []).map((e) => html`<li><p lang="${lang}">${marked(e.ja, point)}
             <button type="button" class="lp-mini" data-speak="${e.ja}" aria-label="Hear this sentence">${raw(SPEAKER)}</button></p>
           ${e.en ? html`<details class="lp-en"><summary>English</summary><p>${e.en}</p></details>` : ''}</li>`)}</ul>
-        ${genBusy ? html`<p class="small muted"><span class="spin" aria-hidden="true"></span> Writing a short story about you…</p>` : ''}</section>`;
-    return html`${storyHtml}${comp ? html`<section class="card lp-card"><span class="lp-card-label">${comp.prompt || 'What do the highlighted parts share?'}</span>
+        ${L.failed && !L.played ? '' : storyControls(null)}</section>`;
+    }
+    return html`${top}${comp && !waiting ? html`<section class="card lp-card"><span class="lp-card-label">${comp.prompt || 'What do the highlighted parts share?'}</span>
+        ${shown ? '' : html`<span class="small muted">Answer from what you heard.</span>`}
         ${mcqButtons('comp', comp.options, comp.answer, choice, lang)}
         ${choice != null ? verdictLine(choice === comp.answer ? 'ok' : 'bad', comp.why || (choice === comp.answer ? 'Right.' : 'Not quite.')) : ''}</section>` : ''}`;
   }
@@ -509,6 +628,7 @@ export async function renderGrammar(root, app, id) {
         // `alsoOk`: grammatical answers that use a different pattern — counted as close, not wrong
         const alt = !correct && kit.match(text, c.alsoOk || []);
         st.checks.ans[i] = { value: text, correct, ...(alt ? { alt: true } : {}) }; save();
+        kit.verdictSfx(correct ? 'ok' : alt ? 'close' : 'bad');
       };
     });
   }
@@ -581,6 +701,8 @@ export async function renderGrammar(root, app, id) {
       }
     }
     save();
+    const r = st.say;
+    kit.verdictSfx(r.checked ? (!r.heard ? 'bad' : r.usedPattern && r.correct ? 'ok' : r.usedPattern && r.fixes?.length ? 'close' : 'bad') : r.local?.kind || '');
   };
 
   // ---------- lock it in ----------
@@ -595,15 +717,22 @@ export async function renderGrammar(root, app, id) {
     let target = null;
     try { target = await app.lockInTarget(point); } catch (e) { console.warn('lock-in target failed', e); }
     let cards = [];
-    try { cards = await app.addLessonCards(E.grammarCardSpecs(point, { wrong }), `lesson:${point.id}`); } catch (e) { console.warn('lesson cards failed', e); }
-    const kinds = { fill: 0, say: 0, fix: 0 };
-    for (const c of cards) { if (/^Fix it/.test(c.front)) kinds.fix++; else if (/^Say it/.test(c.front)) kinds.say++; else kinds.fill++; }
+    const listen = listenCardSpec(point);
+    try { cards = await app.addLessonCards([...E.grammarCardSpecs(point, { wrong }), ...(listen ? [listen] : [])], `lesson:${point.id}`); } catch (e) { console.warn('lesson cards failed', e); }
+    for (const c of cards) { // the listening card keeps exactly what to play (the back also starts with it)
+      if (c.kind === 'listen' && listen) { c.audioText = listen.answer; try { await app.db.putCard(c); } catch (e) { console.warn('listen card audio text not saved', e); } }
+    }
+    const kinds = { fill: 0, say: 0, fix: 0, listen: 0 };
+    for (const c of cards) { if (c.kind === 'listen') kinds.listen++; else if (/^Fix it/.test(c.front)) kinds.fix++; else if (/^Say it/.test(c.front)) kinds.say++; else kinds.fill++; }
+    const streakBefore = app.streaks().current;
     const prev = app.getProgress(point.id);
     await app.saveProgress(E.progressAfter(prev, { id: point.id, kind: 'grammar', lang, source: st.source, status: 'learning',
       pretest: st.pre?.verdict || undefined, targetId: target?.id }));
     st.lock = { targetId: target?.id || null, cards: cards.length, kinds, at: Date.now() };
     await saveResume(app, 'grammar', null); // finished: nothing to resume
     app.emit('streak');
+    kit.sfx('complete');
+    celebrateStreak(app, streakBefore);
   }
   function stepLock() {
     const L = st.lock;
@@ -612,7 +741,7 @@ export async function renderGrammar(root, app, id) {
     const doneDots = t?.correctDates?.length || 0;
     const sched = E.reviewSchedule(4);
     const k = L.kinds;
-    const parts = [k.fill ? `${k.fill} fill-in-the-blank` : '', k.say ? `${k.say} say-it` : '', k.fix ? `${k.fix} fix-it` : ''].filter(Boolean).join(', ');
+    const parts = [k.fill ? `${k.fill} fill-in-the-blank` : '', k.say ? `${k.say} say-it` : '', k.fix ? `${k.fix} fix-it` : '', k.listen ? `${k.listen} listening` : ''].filter(Boolean).join(', ');
     const nextWords = !lessonSettings(app).split && (data.plan?.words || []).filter((x) => !isDoneToday(app, x.id));
     const w0 = nextWords?.[0];
     return html`${t ? html`<section class="card lp-card lp-target">
@@ -666,18 +795,21 @@ export async function renderGrammar(root, app, id) {
 
   async function go(step) {
     stopSpeaking(); stopAllRepeats(); kit.cancelRec();
+    storyTok++; listenUi = {}; // a story still playing is stopped above; don't treat that as "couldn't play"
+    if (step > st.step && step < 7) kit.sfx('step'); // step 7 plays 'complete' once it's saved
     st.step = Math.max(1, Math.min(7, step));
     if (st.step === 5) buildChecks();
     save();
     paint();
     window.scrollTo(0, 0);
+    if (st.step === 3) checkVoice();
     if (st.step === 7) await safeLockIn();
   }
   async function safeLockIn() {
     try { await lockIn(); } catch (e) {
       console.warn('lock-in failed', e);
       app.toast(`Couldn’t save the lesson: ${e?.message || e}`, { kind: 'error' });
-      st.lock = st.lock || { targetId: null, cards: 0, kinds: { fill: 0, say: 0, fix: 0 }, error: true };
+      st.lock = st.lock || { targetId: null, cards: 0, kinds: { fill: 0, say: 0, fix: 0, listen: 0 }, error: true };
     }
     if (kit.alive) paint();
   }
@@ -693,14 +825,15 @@ export async function renderGrammar(root, app, id) {
       }
       go(st.step + 1);
     } else if (b.matches('[data-chknext]')) {
-      st.checks.i++; save(); paint();
+      st.checks.i++; kit.sfx('step'); save(); paint();
     } else if (b.dataset.mcq) {
       if (b.getAttribute('aria-disabled') === 'true') return;
       const name = b.dataset.mcq, i = Number(b.dataset.i);
-      if (name === 'comp') { st.comp = { choice: i }; }
+      if (name === 'comp') { lockSource(); st.comp = { choice: i }; kit.verdictSfx(i === currentComp()?.answer ? 'ok' : 'bad'); }
       else if (name.startsWith('chk:')) {
         const k = Number(name.slice(4)); const c = st.checks.list[k];
         st.checks.ans[k] = { value: i, correct: i === c.answer };
+        kit.verdictSfx(i === c.answer ? 'ok' : 'bad');
       } else if (name.startsWith('warm:')) {
         const cardId = name.slice(5);
         const c = app.cards.find((x) => x.id === cardId);
@@ -712,11 +845,19 @@ export async function renderGrammar(root, app, id) {
         }
       }
       save(); paint();
+    } else if (b.matches('[data-story-play]')) {
+      playStory(false);
+    } else if (b.matches('[data-story-slow]')) {
+      playStory(true);
+    } else if (b.matches('[data-story-show]')) {
+      lockSource(); listenSt().shown = true; kit.sfx('flip'); save(); paint();
     } else if (b.dataset.wshow) {
       const id2 = b.dataset.wshow;
       kit.cancelRec();
       st.warm.res[id2] = { revealed: true, shown: true };
-      await gradeWarm(id2, false);
+      await gradeWarm(id2, false, {}, false);
+    } else if (b.dataset.wreveal) {
+      st.warm.res[b.dataset.wreveal] = { revealed: true }; kit.sfx('flip'); save(); paint();
     } else if (b.dataset.wgrade) {
       await gradeWarm(b.dataset.wgrade, b.dataset.ok === '1');
     } else if (b.matches('[data-preskip]')) {
@@ -729,7 +870,7 @@ export async function renderGrammar(root, app, id) {
       st.say = null; kit.busy.say = true; paint();
       try { await kit.handlers.say(lastSayInput); } finally { kit.busy.say = false; if (kit.alive) paint(); }
     } else if (b.dataset.sayself != null && st.say) {
-      st.say = { ...st.say, self: b.dataset.sayself === '1' }; save(); paint();
+      st.say = { ...st.say, self: b.dataset.sayself === '1' }; kit.sfx(st.say.self ? 'correct' : 'wrong'); save(); paint();
     } else if (b.matches('[data-know]')) {
       const ok = await app.confirm({ title: `Skip ${point.title}?`, body: 'It’s marked as known and won’t come up in your lessons again. You can still practise it anywhere.', ok: 'I know this' });
       if (!ok) return;
@@ -745,6 +886,7 @@ export async function renderGrammar(root, app, id) {
   if (st.step === 5) buildChecks();
   save();
   paint();
+  if (st.step === 3) checkVoice();
   if (st.step === 7 && !st.lock) await safeLockIn();
   return () => { kit.destroy(); };
 }
@@ -902,7 +1044,7 @@ export async function renderWords(root, app) {
         }
       }
       R.cur = cur;
-      if (cur.correct != null) r2Record(id, cur.correct);
+      if (cur.correct != null) { r2Record(id, cur.correct); kit.sfx(cur.correct ? 'correct' : 'wrong'); }
       save();
     };
   }
@@ -995,10 +1137,13 @@ export async function renderWords(root, app) {
       }
     }
     save();
+    const ur = st.use.result;
+    kit.verdictSfx(ur.checked ? (ws.every((w) => ur.used?.[w.id]) && ur.natural ? 'ok' : 'close') : ur.local?.kind || '');
   };
 
   async function lockWords() {
     if (st.lock) return;
+    const streakBefore = app.streaks().current;
     const list = items();
     let made = 0;
     const back = { tomorrow: [], later: [] };
@@ -1021,6 +1166,8 @@ export async function renderWords(root, app) {
     await app.saveProgress(list.map((it) => E.progressAfter(app.getProgress(it.id), { id: it.id, kind: 'vocab', lang, source: st.sources?.[it.id] === 'weak' ? 'weak' : st.sources?.[it.id] || 'goal', status: 'learning' })));
     st.lock = { cards: made, back, minutes: Math.max(1, Math.round((Date.now() - (st.startedAt || Date.now())) / 60000)), at: Date.now() };
     await saveResume(app, 'words', null);
+    kit.sfx('complete');
+    celebrateStreak(app, streakBefore);
   }
   function summaryCard() {
     const L = st.lock;
@@ -1082,6 +1229,7 @@ export async function renderWords(root, app) {
   async function advance() {
     stopSpeaking(); kit.cancelRec();
     const list = items();
+    if (st.step !== 'use') kit.sfx('step'); // finishing plays 'complete' instead
     if (st.step === 'meet') {
       if (st.i < list.length - 1) st.i++; else st.step = 'r1';
     } else if (st.step === 'r1') {
@@ -1129,7 +1277,10 @@ export async function renderWords(root, app) {
       save(); paint();
     } else if (b.dataset.mcq?.startsWith('r1:')) {
       if (b.getAttribute('aria-disabled') === 'true') return;
-      st.r1.ans[b.dataset.mcq.slice(3)] = Number(b.dataset.i); save(); paint();
+      const wid = b.dataset.mcq.slice(3), list = items(), w = data.content.byId.get(wid);
+      st.r1.ans[wid] = Number(b.dataset.i);
+      if (w) kit.sfx(Number(b.dataset.i) === E.wordMcq(w, data.content.items.filter((x) => list.includes(x)).length >= 4 ? list : data.content.items, st.date).answer ? 'correct' : 'wrong');
+      save(); paint();
     } else if (b.matches('[data-r2show]')) {
       kit.cancelRec();
       const id = st.r2.queue[st.r2.i];
@@ -1138,7 +1289,7 @@ export async function renderWords(root, app) {
     } else if (b.dataset.r2grade) {
       const id = st.r2.queue[st.r2.i];
       st.r2.cur = { ...st.r2.cur, correct: b.dataset.r2grade === '1' };
-      r2Record(id, st.r2.cur.correct); save(); paint();
+      r2Record(id, st.r2.cur.correct); kit.sfx(st.r2.cur.correct ? 'correct' : 'wrong'); save(); paint();
     } else if (b.matches('[data-useagain]')) {
       st.use = { ...st.use, result: null }; kit.ui.use = { typing: false, text: '' }; save(); paint();
     }

@@ -8,6 +8,7 @@ import { GEMINI_VOICES } from '../gemini-tts.js';
 import { LANGS, currentLang } from '../lang.js';
 import * as backup from '../backup.js';
 import * as anki from '../anki.js';
+import * as sfx from '../sfx.js';
 
 const LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
 const MIN_OPTIONS = [30, 45, 60, 90, 120, 180, 300];
@@ -170,6 +171,15 @@ export async function render(root, app) {
           : 'Replies use your device’s built-in Japanese voice (free, works offline).'}</p>
       </section>
 
+      <section class="card" id="set-sound" data-sound-card>
+        <h2 class="card-title">${raw(icons.speaker)} Sound</h2>
+        <label class="check"><input type="checkbox" data-sfx ${s.sfx === false ? '' : 'checked'}> Sound effects (right / wrong, finishing a lesson…)</label>
+        <label class="field"><span>Volume <b data-sfxvollabel>${Math.round((s.sfxVolume ?? 0.5) * 100)}%</b></span>
+          <input class="range" type="range" min="0" max="1" step="0.05" value="${s.sfxVolume ?? 0.5}" data-sfxvol aria-label="Sound effects volume" ${s.sfx === false ? 'disabled' : ''}></label>
+        <button class="btn btn-secondary btn-wide" data-testsfx>Test sound</button>
+        <p class="small muted">Short, quiet sounds made on your device. They never play while you’re recording.</p>
+      </section>
+
       <section class="card" id="set-backup" data-backup-card>${backupCard()}</section>
 
       <section class="card" id="set-anki" data-anki-card>${ankiCard()}</section>
@@ -275,6 +285,9 @@ export async function render(root, app) {
           setKeyStatus(app.friendlyAIError(e), 'bad');
         }
       } finally { b.disabled = false; }
+    } else if (b.matches('[data-testsfx]')) {
+      // inside the tap (iOS); plays even when switched off, so you can hear what you'd get
+      sfx.play('correct', { app, force: true }).then((ok) => { if (ok) setTimeout(() => sfx.play('complete', { app, force: true }), 150); });
     } else if (b.matches('[data-testvoice]')) {
       const note = root.querySelector('[data-voicenote]');
       if (!isTTSAvailable()) { note.textContent = 'This browser has no speech synthesis, so replies can’t be read aloud. You can still read them.'; note.className = 'small key-status bad'; return; }
@@ -390,6 +403,7 @@ export async function render(root, app) {
   });
 
   root.addEventListener('input', (ev) => {
+    if (ev.target.matches('[data-sfxvol]')) { const l = root.querySelector('[data-sfxvollabel]'); if (l) l.textContent = `${Math.round(Number(ev.target.value) * 100)}%`; }
     if (ev.target.matches('[data-rate]')) { const l = root.querySelector('[data-ratelabel]'); if (l) l.textContent = `${Number(ev.target.value).toFixed(2)}×`; }
   });
   root.addEventListener('change', async (ev) => {
@@ -401,6 +415,12 @@ export async function render(root, app) {
       app.toast(`Model: ${t.value}`);
     }
     else if (t.matches('[data-level]')) await app.setSetting('level', t.value);
+    else if (t.matches('[data-sfx]')) {
+      await sfx.setEnabled(app, t.checked);
+      const v = root.querySelector('[data-sfxvol]'); if (v) v.disabled = !t.checked;
+      if (t.checked) sfx.play('correct', { app });
+    }
+    else if (t.matches('[data-sfxvol]')) { await sfx.setVolume(app, Number(t.value)); sfx.play('correct', { app }); }
     else if (t.matches('[data-autospeak]')) await app.setSetting('autoSpeak', t.checked);
     else if (t.matches('[data-ttsengine]')) {
       await app.setSetting('ttsEngine', t.value);

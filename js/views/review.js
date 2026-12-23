@@ -1,10 +1,17 @@
 // review.js — SRS flashcards (SM-2-lite in srs.js) + browse/delete.
 import { html, raw, formatDateShort, localDateStr } from '../util.js';
-import { review, dueCards, previewIntervals, GRADES } from '../srs.js';
+import { review, dueCards, previewIntervals, GRADES, listenText } from '../srs.js';
+import { speak, stopSpeaking, unlockTTS } from '../tts.js';
 import { icons } from './icons.js';
 import { emptyState } from './common.js';
 
-const KIND_LABEL = { correction: 'correction', vocab: 'vocab', pronunciation: 'pronunciation', pitch: 'pitch accent', grammar: 'grammar' };
+// Sound effects (lazy; silent if js/sfx.js can't load).
+let SFX = null;
+import('../sfx.js').then((m) => { SFX = m; }, () => {});
+const GRADE_SFX = { again: 'wrong', hard: 'close', good: 'correct', easy: 'correct' };
+const PLAY_SVG = '<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>';
+
+const KIND_LABEL = { correction: 'correction', vocab: 'vocab', pronunciation: 'pronunciation', pitch: 'pitch accent', grammar: 'grammar', listen: 'listening' };
 const GRADE_LABEL = { again: 'Again', hard: 'Hard', good: 'Good', easy: 'Easy' };
 
 /** Link back to where a card came from: a diary entry or a 練習 session (or nothing if it was deleted). */
@@ -54,6 +61,7 @@ export async function render(root, app) {
         <button class="btn btn-primary btn-wide" data-home>Done</button></section>`;
     }
     const iv = previewIntervals(current);
+    if (current.kind === 'listen') return listenCard(iv);
     return html`
       <header class="page-head"><button class="back-btn" data-home aria-label="End review">${raw(icons.back)}</button>
         <div class="grow"><p class="eyebrow">${queue.length + 1} left</p><h1 lang="ja">復習</h1></div></header>
@@ -66,6 +74,35 @@ export async function render(root, app) {
       </section>
       ${flipped ? html`<div class="grades">${GRADES.map((g) => html`<button class="grade grade-${g}" data-grade="${g}"><b>${GRADE_LABEL[g]}</b><small>${iv[g]}</small></button>`)}</div>`
         : html`<button class="btn btn-primary btn-wide" data-show>Show answer</button>`}`;
+  }
+
+  /** 'listen' card: the front only has a play button — the Japanese appears on the back with the English. */
+  function listenCard(iv) {
+    const sub = String(current.front || '').split('\n').slice(1).join(' ').trim();
+    const [ja, ...en] = String(current.back || '').split('\n');
+    return html`
+      <header class="page-head"><button class="back-btn" data-home aria-label="End review">${raw(icons.back)}</button>
+        <div class="grow"><p class="eyebrow">${queue.length + 1} left</p><h1 lang="ja">復習</h1></div></header>
+      <section class="flashcard fc-listen ${flipped ? 'flipped' : ''}">
+        <span class="tag tag-listen">${KIND_LABEL.listen}</span>
+        <button type="button" class="fc-play" data-listen aria-label="Play the sentence">${raw(PLAY_SVG)}</button>
+        <p class="fc-front">Listen — what does it mean?</p>
+        ${sub ? html`<p class="small muted">${sub}</p>` : ''}
+        ${flipped ? html`<hr><p class="fc-back" lang="ja">${ja}</p>${en.length ? html`<p class="fc-en">${en.join(' ')}</p>` : ''}
+          ${current.note ? html`<p class="fc-note">${current.note}</p>` : ''}${sourceLink(current, app)}`
+          : html`<p class="muted fc-hint">Play it (again if you need), think of the meaning, then check</p>`}
+      </section>
+      ${flipped ? html`<div class="grades">${GRADES.map((g) => html`<button class="grade grade-${g}" data-grade="${g}"><b>${GRADE_LABEL[g]}</b><small>${iv[g]}</small></button>`)}</div>`
+        : html`<button class="btn btn-primary btn-wide" data-show>Show answer</button>`}`;
+  }
+  let autoPlayed = null; // card id that has auto-played once
+  function playListen() {
+    if (current?.kind !== 'listen') return;
+    try { unlockTTS(); } catch { /* */ }
+    speak(listenText(current), { rate: Number(app.settings.ttsRate) || 0.95 });
+  }
+  function maybeAutoPlay() {
+    if (mode === 'session' && current?.kind === 'listen' && !flipped && autoPlayed !== current.id) { autoPlayed = current.id; playListen(); }
   }
 
   function browse() {
@@ -85,6 +122,7 @@ export async function render(root, app) {
 
   function paint() {
     root.innerHTML = String(mode === 'session' ? session() : mode === 'browse' ? browse() : home());
+    maybeAutoPlay();
     if (mode === 'browse') {
       const inp = root.querySelector('[data-filter]');
       inp.addEventListener('input', () => { filter = inp.value; const pos = inp.selectionStart; paint(); const n = root.querySelector('[data-filter]'); n.focus(); n.setSelectionRange(pos, pos); });
@@ -92,6 +130,8 @@ export async function render(root, app) {
   }
 
   async function grade(g) {
+    SFX?.play(GRADE_SFX[g], { app });
+    stopSpeaking();
     const updated = review(current, g);
     await app.db.putCard(updated);
     const i = app.cards.findIndex((c) => c.id === updated.id);
@@ -100,6 +140,7 @@ export async function render(root, app) {
     if (g === 'again') queue.push(updated); // see it again this session
     current = queue.shift() || null;
     flipped = false;
+    if (!current) setTimeout(() => SFX?.play('complete', { app }), 350); // after the grade chime
     app.emit('cards');
     paint();
   }
@@ -107,10 +148,11 @@ export async function render(root, app) {
   root.addEventListener('click', async (ev) => {
     const b = ev.target.closest('button, [data-flip]');
     if (!b) return;
-    if (b.matches('[data-start]')) { queue = dueCards(app.langCards()); current = queue.shift() || null; done = 0; flipped = false; mode = 'session'; paint(); }
-    else if (b.matches('[data-home]')) { mode = 'home'; paint(); }
+    if (b.matches('[data-start]')) { try { unlockTTS(); } catch { /* */ } queue = dueCards(app.langCards()); current = queue.shift() || null; done = 0; flipped = false; mode = 'session'; paint(); }
+    else if (b.matches('[data-home]')) { stopSpeaking(); mode = 'home'; paint(); }
     else if (b.matches('[data-browse]')) { mode = 'browse'; paint(); }
-    else if (b.matches('[data-show]') || (b.matches('[data-flip]') && !flipped)) { flipped = true; paint(); }
+    else if (b.matches('[data-listen]')) { playListen(); }
+    else if (b.matches('[data-show]') || (b.matches('[data-flip]') && !flipped)) { flipped = true; SFX?.play('flip', { app }); paint(); }
     else if (b.dataset.grade) { await grade(b.dataset.grade); }
     else if (b.dataset.del) {
       const c = app.cards.find((x) => x.id === b.dataset.del);
@@ -124,10 +166,10 @@ export async function render(root, app) {
   });
   root.addEventListener('keydown', (ev) => {
     if (mode !== 'session' || !current) return;
-    if ((ev.key === ' ' || ev.key === 'Enter') && !flipped) { ev.preventDefault(); flipped = true; paint(); }
+    if ((ev.key === ' ' || ev.key === 'Enter') && !flipped && !ev.target.closest?.('button')) { ev.preventDefault(); flipped = true; SFX?.play('flip', { app }); paint(); }
     else if (flipped && ['1', '2', '3', '4'].includes(ev.key)) grade(GRADES[Number(ev.key) - 1]);
   });
   offs.push(app.on('cards', () => { if (mode === 'home') paint(); }));
   paint();
-  return () => offs.forEach((f) => f());
+  return () => { offs.forEach((f) => f()); stopSpeaking(); };
 }

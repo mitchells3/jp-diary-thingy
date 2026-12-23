@@ -2,6 +2,7 @@
 import { html, formatDateShort, weekKey, addDays, localDateStr, round } from '../util.js';
 import { lineChart, barChart } from '../charts.js';
 import { emptyState } from './common.js';
+import { listenStats, MISSED_TIP } from './listen-core.js';
 
 const SCORE_SERIES = [
   ['grammar', 'Grammar'], ['vocabulary', 'Vocabulary'], ['fluency', 'Fluency'],
@@ -29,12 +30,36 @@ export async function render(root, app) {
     ${legend.length ? html`<div class="legend">${legend.map(([name, i]) => html`<span><i style="background:var(--series-${i})"></i>${name}</span>`)}</div>` : ''}
     <div class="chart-wrap"><canvas data-chart="${id}" role="img" aria-label="${title}"></canvas></div></section>`;
 
+  // 聴解 listening: clips per week, dictation average, what you miss most (from listenLog.missedKinds)
+  const ls = listenStats(app.langListenLog ? app.langListenLog() : [], localDateStr());
+  const maxMiss = Math.max(1, ...ls.missed.map((m) => m.count));
+  const listenCard = ls.total ? html`<section class="card lsn-trends" data-listen-trends>
+      <h2 class="card-title"><span lang="ja">聴解</span> Listening</h2>
+      <div class="lsn-stats">
+        <div><b>${ls.total}</b><span class="small muted">clip${ls.total === 1 ? '' : 's'}</span></div>
+        <div><b>${ls.avgDictation ?? '–'}</b><span class="small muted">avg dictation</span></div>
+        <div><b>${ls.recentAvg ?? '–'}</b><span class="small muted">last 5</span></div>
+        ${ls.gistRate != null ? html`<div><b>${ls.gistRate}%</b><span class="small muted">gist right</span></div>` : ''}
+      </div>
+      <p class="muted small">Clips per week · last 12 weeks</p>
+      <div class="chart-wrap"><canvas data-chart="listen" role="img" aria-label="Listening clips per week"></canvas></div>
+      ${ls.missed.length ? html`<h3 class="lsn-miss-h">What you miss most</h3>
+        <ul class="lsn-bars">${ls.missed.map((m) => html`<li><span class="lsn-bar-label">${m.label}</span>
+          <span class="lsn-bar-track"><i style="width:${Math.max(4, Math.round((100 * m.count) / maxMiss))}%"></i></span><span class="lsn-bar-n">${m.count}</span></li>`)}</ul>
+        ${MISSED_TIP[ls.missed[0].kind] ? html`<p class="small muted">Tip: ${MISSED_TIP[ls.missed[0].kind]}</p>` : ''}` : ''}
+    </section>` : '';
+  const drawListen = () => {
+    const c = root.querySelector('[data-chart="listen"]');
+    if (c) charts.push(barChart(c, { labels: ls.weeks.map((w) => formatDateShort(w.week)), values: ls.weeks.map((w) => w.count), format: (v) => `${Math.round(v)}` }));
+  };
+
   const few = (n) => n < 2 ? html`<p class="muted small few">Only ${n} data point${n === 1 ? '' : 's'} so far — trends appear after a few entries.</p>` : '';
 
   if (!entries.length) {
     root.innerHTML = String(html`<header class="page-head"><div><p class="eyebrow">Trends</p><h1 lang="ja">成長</h1></div></header>
-      ${emptyState('No entries yet', 'Your progress charts will grow here as you record.')}`);
-    return;
+      ${ls.total ? emptyState('No diary entries yet', 'Speaking charts appear here once you record.') : emptyState('No entries yet', 'Your progress charts will grow here as you record.')}${listenCard}`);
+    drawListen();
+    return () => charts.forEach((c) => c.destroy());
   }
 
   root.innerHTML = String(html`
@@ -46,7 +71,9 @@ export async function render(root, app) {
       ${chartCard('hesconf', 'Hesitation & confidence', '0–100 from local audio analysis', [['Hesitation (lower is better)', 1], ['Confidence', 2]])}
       ${chartCard('range', 'Pitch range', 'Semitones — under ~4 sounds flat')}` : ''}
     ${withA.length ? chartCard('fillers', 'Fillers per entry', 'ええと, あの, なんか…') : ''}
-    ${!withA.length ? html`<div class="card nudge"><p>Score and filler trends need Gemini feedback. <a href="#/settings">Add your API key</a>.</p></div>` : ''}`);
+    ${!withA.length ? html`<div class="card nudge"><p>Score and filler trends need Gemini feedback. <a href="#/settings">Add your API key</a>.</p></div>` : ''}
+    ${listenCard}`);
+  drawListen();
 
   const cv = (id) => root.querySelector(`[data-chart="${id}"]`);
   charts.push(barChart(cv('minutes'), {

@@ -12,6 +12,10 @@ const REC_ERRORS = {
 };
 const SCORE_LABELS = [['grammar', 'Grammar', '文法'], ['vocabulary', 'Vocabulary', '語彙'], ['fluency', 'Fluency', '流暢さ'], ['naturalness', 'Naturalness', '自然さ']];
 const TYPE_LABEL = { grammar: 'grammar', particle: 'particle', conjugation: 'conjugation', vocab: 'vocab', word_choice: 'word choice', register: 'politeness', other: 'other' };
+// Sound effects (lazy; silent if js/sfx.js can't load). app.isRecording mutes them while the mic is open.
+let SFX = null;
+import('../sfx.js').then((m) => { SFX = m; }, () => {});
+
 const T_KIND = { grammar: 'Grammar', word: 'Word', expression: 'Expression', correction: 'Say it right' };
 const MIN_REC_SEC = 1;
 const small = (svg, n = 18) => svg.replace(/width="\d+" height="\d+"/, `width="${n}" height="${n}"`);
@@ -351,6 +355,7 @@ export async function render(root, app, id) {
     hintOpen = false; paintHint();
     try {
       const r = await app.sendTurn(s.id, input);
+      if (alive && r?.turn && !r.turn.unclear) SFX?.play(r.turn.correction?.needed ? 'close' : 'correct', { app }); // light per-turn feedback
       if (alive && r?.reply && app.settings.autoSpeak !== false) {
         speakTurn(s.turns.findIndex((t) => t.role === 'ai' && t.at === r.reply.at));
       }
@@ -396,6 +401,7 @@ export async function render(root, app, id) {
     stopAllRepeats(); // one recorder at a time
     stopSpeaking(); stopPlayer(); speakingKey = null;
     recBusy = true;
+    SFX?.play('recStart', { app }); SFX?.setRecording(true, 'session'); // ≤70 ms, over before the mic opens
     let p;
     try { p = audio.startRecording({ onLevel }); } catch (e) { p = Promise.reject(e); } // synchronous in the tap (iOS)
     syncComposer();
@@ -410,6 +416,7 @@ export async function render(root, app, id) {
       recTimer = setInterval(() => { if (ctrl && t) t.textContent = formatDuration(ctrl.elapsedSec()); }, 200);
     }).catch((e) => {
       recBusy = false;
+      SFX?.setRecording(false, 'session');
       syncComposer();
       console.warn('startRecording failed', e?.code || e);
       showRecError(REC_ERRORS[e?.code] || e?.message || 'Could not start recording.');
@@ -422,12 +429,13 @@ export async function render(root, app, id) {
     clearInterval(recTimer);
     let result;
     try { result = await c.stop(); } catch (e) {
-      ctrl = null; recBusy = false; setRecording(false); syncComposer();
+      ctrl = null; recBusy = false; setRecording(false); SFX?.setRecording(false, 'session'); syncComposer();
       if (e?.code !== 'cancelled') showRecError(`Recording failed: ${e?.message || e}`);
       return;
     }
     ctrl = null; recBusy = false;
     setRecording(false);
+    SFX?.setRecording(false, 'session'); SFX?.play('recStop', { app });
     syncComposer();
     if (!alive) return;
     if (!result?.blob || !result.blob.size || (result.durationSec || 0) < MIN_REC_SEC) {
@@ -438,6 +446,7 @@ export async function render(root, app, id) {
   }
   function cancelRec() {
     clearInterval(recTimer);
+    SFX?.setRecording(false, 'session');
     if (ctrl) { try { ctrl.cancel(); } catch { /* */ } }
     const was = !!ctrl;
     ctrl = null; recBusy = false;
@@ -681,6 +690,7 @@ export async function render(root, app, id) {
     stopSpeaking(); stopPlayer(); speakingKey = null;
     try {
       const r = await app.endSession(s.id);
+      if (alive && r?.session?.status === 'summarized') SFX?.play('complete', { app });
       if (alive && r?.newCards) app.toast(`${r.newCards} new review card${r.newCards > 1 ? 's' : ''} added.`);
     } catch (e) {
       if (alive) app.toast(app.friendlyTurnError(e, 'summary'), { kind: 'error' });

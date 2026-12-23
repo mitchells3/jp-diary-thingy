@@ -7,6 +7,10 @@ import { icons } from './icons.js';
 import { statusPill } from './common.js';
 import { createRepeatHost, splitSentences, stopAllRepeats } from '../repeat.js';
 
+// Sound effects (lazy; silent if js/sfx.js can't load).
+let SFX = null;
+import('../sfx.js').then((m) => { SFX = m; }, () => {});
+
 const SCORE_LABELS = [
   ['grammar', 'Grammar', '文法'],
   ['vocabulary', 'Vocabulary', '語彙'],
@@ -300,7 +304,7 @@ export async function render(root, app, id) {
       const p = app.analyzeEntryById(entry.id);
       entry = app.getEntry(entry.id) || entry;
       paint();
-      try { await p; app.toast('Feedback updated.'); } catch (e) { app.toast(app.friendlyAIError(e), { kind: 'error' }); }
+      try { await p; SFX?.play('complete', { app }); app.toast('Feedback updated.'); } catch (e) { app.toast(app.friendlyAIError(e), { kind: 'error' }); }
       return;
     }
     if (t.matches('[data-delete]')) {

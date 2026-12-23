@@ -5,6 +5,10 @@ import { icons } from './icons.js';
 import { entryItem } from './common.js';
 import { MASTER_AFTER as T_MASTER } from '../targets.js';
 
+// Sound effects (lazy; silent if js/sfx.js can't load). app.isRecording mutes them while the mic is open.
+let SFX = null;
+import('../sfx.js').then((m) => { SFX = m; }, () => {});
+
 const RING_R = 70;
 const RING_C = 2 * Math.PI * RING_R;
 
@@ -279,6 +283,7 @@ export async function render(root, app) {
     if (!audio.isRecordingSupported()) { showRecError(REC_ERRORS.unsupported); return; }
     busy = true;
     recBtn.disabled = true;
+    SFX?.play('recStart', { app }); SFX?.setRecording(true, 'today'); // ≤70 ms beep, over before the mic opens
     let p;
     try {
       p = audio.startRecording({ onLevel }); // called synchronously inside the tap (iOS gesture)
@@ -294,6 +299,7 @@ export async function render(root, app) {
     }).catch((e) => {
       busy = false;
       recBtn.disabled = false;
+      SFX?.setRecording(false, 'today');
       console.warn('startRecording failed', e);
       showRecError(REC_ERRORS[e?.code] || e?.message || 'Could not start recording.');
     });
@@ -310,12 +316,14 @@ export async function render(root, app) {
       result = await c.stop();
     } catch (e) {
       ctrl = null; busy = false; recBtn.disabled = false;
+      SFX?.setRecording(false, 'today');
       setRecordingUI(false); releaseWakeLock();
       if (e?.code !== 'cancelled') showRecError(`Recording failed: ${e?.message || e}`);
       return;
     }
     ctrl = null;
     setRecordingUI(false);
+    SFX?.setRecording(false, 'today'); SFX?.play('recStop', { app });
     releaseWakeLock();
     if (!result?.blob || result.blob.size === 0 || (result.durationSec || 0) < 1.5) {
       busy = false; recBtn.disabled = false;
@@ -334,7 +342,9 @@ export async function render(root, app) {
     hint.textContent = result.durationSec >= minSec ? 'Nice! Saving…' : `Saved — but shorter than ${formatDuration(minSec)}, so it won’t count for the streak.`;
     let outcome = {};
     let entryId = null;
+    const streakBefore = app.streaks().current;
     const onStep = (step, state, info) => {
+      if (step === 'save' && state === 'done') SFX?.play('step', { app });
       const li = pipe.querySelector(`[data-step="${step}"]`);
       if (!li) return;
       li.className = `step step-${state}`;
@@ -353,6 +363,9 @@ export async function render(root, app) {
     recBtn.disabled = false;
     setProgress(0);
     paintList(); paintStreak();
+    SFX?.play('complete', { app }); // entry saved (and analysed, when Gemini answered)
+    const streakNow = app.streaks().current;
+    if (streakNow > streakBefore && SFX?.isMilestone?.(streakNow)) setTimeout(() => { SFX?.play('streak', { app }); app.toast(`🔥 ${streakNow}-day streak!`); }, 1100);
     if (outcome.needsKey) {
       $('[data-nudge]').hidden = false;
       app.toast('Saved! Add a Gemini key in Settings to get feedback.', { action: 'Open entry', onAction: () => app.navigate(`#/entry/${entryId}`) });
@@ -369,6 +382,7 @@ export async function render(root, app) {
     clearInterval(timerId);
     try { ctrl.cancel(); } catch { /* */ }
     ctrl = null;
+    SFX?.setRecording(false, 'today');
     setRecordingUI(false); releaseWakeLock(); setProgress(0);
     hint.textContent = 'Discarded. Tap to start again.';
   });
@@ -384,6 +398,7 @@ export async function render(root, app) {
     offs.forEach((f) => f());
     clearInterval(timerId);
     if (ctrl) { try { ctrl.cancel(); } catch { /* */ } ctrl = null; }
+    SFX?.setRecording(false, 'today');
     app.isRecording = false;
     document.body.classList.remove('recording');
     releaseWakeLock();

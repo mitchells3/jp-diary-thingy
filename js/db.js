@@ -2,9 +2,42 @@
 // Stores: entries (id), audio (id: {id, blob, mimeType}), cards (id), settings (key: {key, value}),
 // sessions (id; v2 — 練習 practice sessions, index 'date'). Voice-turn audio lives in `audio` too.
 // progress (id = content id; v3 — 授業 lesson progress per grammar point / word, index 'kind').
+// clips (id = `${videoId}:${windowStart}`; v4 — 聴解 cached Gemini clip analyses, index 'videoId'),
+// listenLog (id; v4 — finished listening clips, index 'date').
 
 const DB_NAME = 'hanashi-nikki';
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
+
+/**
+ * Every object store with its options and the DB version that introduced it. Upgrades are purely additive:
+ * only missing stores are created, existing stores (and their data) are never touched — so a v1/v2/v3 database
+ * (or a half-finished earlier upgrade) just gets what it lacks.
+ */
+export const STORES = [
+  { name: 'entries', since: 1, keyPath: 'id', indexes: [['date', 'date']] },
+  { name: 'audio', since: 1, keyPath: 'id', indexes: [] },
+  { name: 'cards', since: 1, keyPath: 'id', indexes: [['due', 'due']] },
+  { name: 'settings', since: 1, keyPath: 'key', indexes: [] },
+  { name: 'sessions', since: 2, keyPath: 'id', indexes: [['date', 'date']] },
+  { name: 'progress', since: 3, keyPath: 'id', indexes: [['kind', 'kind']] },
+  { name: 'clips', since: 4, keyPath: 'id', indexes: [['videoId', 'videoId']] },
+  { name: 'listenLog', since: 4, keyPath: 'id', indexes: [['date', 'date']] },
+];
+
+/**
+ * Pure-ish upgrade step (runs inside onupgradeneeded). `db` only needs objectStoreNames.contains() and
+ * createObjectStore() — node-testable with a tiny fake. Returns the names of the stores it created.
+ */
+export function upgradeStores(db) {
+  const made = [];
+  for (const st of STORES) {
+    if (db.objectStoreNames.contains(st.name)) continue;
+    const s = db.createObjectStore(st.name, { keyPath: st.keyPath });
+    for (const [ix, path] of st.indexes) s.createIndex(ix, path);
+    made.push(st.name);
+  }
+  return made;
+}
 
 export const DEFAULT_SETTINGS = {
   apiKey: '',
@@ -38,6 +71,11 @@ export const DEFAULT_SETTINGS = {
   lessonJaLevel: 'auto',        // explanation language: 'auto' | 'en' | 'mixed' | 'ja'
   lessonPlan: null,             // today's plan snapshot { date, lang, grammar:[ids], words:[ids], reasons:{id:reason} }
   lessonResume: null,           // mid-lesson state { grammar: {...}|null, words: {...}|null }
+  // v6: 聴解 listening
+  listenSkip: [],               // YouTube ids that can't be embedded (skipped by suggestions)
+  listenRate: 1,                // playback speed 0.75 | 1 | 1.25
+  sfx: true,                    // sound effects on/off (js/sfx.js)
+  sfxVolume: 0.5,               // 0..1
 };
 
 export class StorageError extends Error {
@@ -54,29 +92,7 @@ export function openDB() {
       return;
     }
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains('entries')) {
-        const s = db.createObjectStore('entries', { keyPath: 'id' });
-        s.createIndex('date', 'date');
-      }
-      if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio', { keyPath: 'id' });
-      if (!db.objectStoreNames.contains('cards')) {
-        const s = db.createObjectStore('cards', { keyPath: 'id' });
-        s.createIndex('due', 'due');
-      }
-      if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings', { keyPath: 'key' });
-      // v2: practice sessions. Purely additive — v1 stores and their data are left untouched.
-      if (!db.objectStoreNames.contains('sessions')) {
-        const s = db.createObjectStore('sessions', { keyPath: 'id' });
-        s.createIndex('date', 'date');
-      }
-      // v3: lesson progress. Purely additive — existing stores and their data are left untouched.
-      if (!db.objectStoreNames.contains('progress')) {
-        const s = db.createObjectStore('progress', { keyPath: 'id' });
-        s.createIndex('kind', 'kind');
-      }
-    };
+    req.onupgradeneeded = () => { upgradeStores(req.result); };
     req.onsuccess = () => {
       const db = req.result;
       db.onversionchange = () => { db.close(); dbPromise = null; };
@@ -181,6 +197,16 @@ export const putProgress = (p) => tx(['progress'], 'readwrite', (t) => reqP(stor
 export const putProgressMany = (list) => tx(['progress'], 'readwrite', (t) => { list.forEach((p) => store(t, 'progress').put(p)); });
 export const deleteProgress = (id) => tx(['progress'], 'readwrite', (t) => reqP(store(t, 'progress').delete(id)));
 
+// ---------- 聴解 listening (v4) ----------
+export const clipKey = (videoId, windowStart) => `${videoId}:${Math.max(0, Math.round(Number(windowStart) || 0))}`;
+export const getClip = (id) => tx(['clips'], 'readonly', (t) => reqP(store(t, 'clips').get(id)));
+export const putClip = (c) => tx(['clips'], 'readwrite', (t) => reqP(store(t, 'clips').put(c)));
+export const getAllClips = () => tx(['clips'], 'readonly', (t) => reqP(store(t, 'clips').getAll()));
+export const getListenLog = () => tx(['listenLog'], 'readonly', (t) => reqP(store(t, 'listenLog').getAll()))
+  .then((list) => list.sort((a, b) => a.at - b.at));
+export const putListenLog = (r) => tx(['listenLog'], 'readwrite', (t) => reqP(store(t, 'listenLog').put(r)));
+export const deleteListenLog = (id) => tx(['listenLog'], 'readwrite', (t) => reqP(store(t, 'listenLog').delete(id)));
+
 // ---------- cards ----------
 export const getAllCards = () => tx(['cards'], 'readonly', (t) => reqP(store(t, 'cards').getAll()));
 export const putCard = (c) => tx(['cards'], 'readwrite', (t) => reqP(store(t, 'cards').put(c)));
@@ -240,13 +266,16 @@ function base64ToBlob(b64, type) {
 
 /** Build the export as a Blob (streamed in parts so we never hold one giant string). */
 export async function exportAll() {
-  const [entries, cards, settings, sessions, progress] = await Promise.all([getAllEntries(), getAllCards(), getSettings(), getAllSessions(), getAllProgress()]);
+  const [entries, cards, settings, sessions, progress, clips, listenLog] = await Promise.all([getAllEntries(), getAllCards(), getSettings(), getAllSessions(), getAllProgress(),
+    getAllClips().catch(() => []), getListenLog().catch(() => [])]);
   const { apiKey, lessonResume, ...safeSettings } = settings; // never export the key (or half-finished lesson state)
-  const parts = [`{"app":"hanashi-nikki","version":3,"exportedAt":${Date.now()},`,
+  const parts = [`{"app":"hanashi-nikki","version":4,"exportedAt":${Date.now()},`,
     `"settings":${JSON.stringify(safeSettings)},`,
     `"entries":${JSON.stringify(entries)},`,
     `"sessions":${JSON.stringify(sessions)},`,
     `"progress":${JSON.stringify(progress)},`,
+    `"clips":${JSON.stringify(clips)},`,
+    `"listenLog":${JSON.stringify(listenLog)},`,
     `"cards":${JSON.stringify(cards)},"audio":[`];
   let first = true;
   const audioIds = [...new Set([...entries.map((e) => e.audioId), ...sessions.flatMap(sessionAudioIds)])].filter(Boolean);
@@ -266,7 +295,7 @@ export async function importAll(data) {
   if (!data || data.app !== 'hanashi-nikki' || !Array.isArray(data.entries)) {
     throw new StorageError('That file is not a Hanashi Nikki export.', 'format');
   }
-  let entries = 0, cards = 0, audio = 0, sessions = 0, progress = 0;
+  let entries = 0, cards = 0, audio = 0, sessions = 0, progress = 0, clips = 0, listenLog = 0;
   for (const a of data.audio || []) {
     if (!a?.id || typeof a.data !== 'string') continue;
     await putAudio({ id: a.id, blob: base64ToBlob(a.data, a.mimeType), mimeType: a.mimeType });
@@ -285,6 +314,16 @@ export async function importAll(data) {
     if (valid.length) await putProgressMany(valid);
     progress = valid.length;
   }
+  if (Array.isArray(data.clips)) {
+    const valid = data.clips.filter((c) => c && typeof c.id === 'string' && c.id && typeof c.videoId === 'string' && Array.isArray(c.lines));
+    if (valid.length) await tx(['clips'], 'readwrite', (t) => { valid.forEach((c) => store(t, 'clips').put(c)); });
+    clips = valid.length;
+  }
+  if (Array.isArray(data.listenLog)) {
+    const valid = data.listenLog.filter((r) => r && typeof r.id === 'string' && r.id && typeof r.videoId === 'string' && Number.isFinite(Number(r.at)));
+    if (valid.length) await tx(['listenLog'], 'readwrite', (t) => { valid.forEach((r) => store(t, 'listenLog').put(r)); });
+    listenLog = valid.length;
+  }
   if (Array.isArray(data.cards)) {
     const valid = data.cards.filter((c) => c?.id && c.front);
     if (valid.length) await putCards(valid);
@@ -296,12 +335,13 @@ export async function importAll(data) {
       await setSetting(k, v);
     }
   }
-  return { entries, cards, audio, sessions, progress };
+  return { entries, cards, audio, sessions, progress, clips, listenLog };
 }
 
 export async function deleteAll() {
-  await tx(['entries', 'audio', 'cards', 'settings', 'sessions', 'progress'], 'readwrite', (t) => {
-    for (const n of ['entries', 'audio', 'cards', 'settings', 'sessions', 'progress']) store(t, n).clear();
+  const all = STORES.map((x) => x.name);
+  await tx(all, 'readwrite', (t) => {
+    for (const n of all) store(t, n).clear();
   });
 }
 

@@ -253,7 +253,7 @@ export function uid() {
 // ---------- v3: hubs (出力 Output / 学習 Learn) ----------
 export const HUB_TABS = {
   output: ['today', 'practice', 'calendar'],
-  learn: ['review', 'targets', 'mistakes', 'trends', 'lessons'],
+  learn: ['review', 'targets', 'mistakes', 'trends', 'lessons', 'listen'],
 };
 export const HUB_IDS = Object.keys(HUB_TABS);
 /** Routes that belong to a hub without being one of its tabs. */

@@ -21,6 +21,8 @@ import * as settingsView from './views/settings.js';
 import * as targetsView from './views/targets.js';
 import * as mistakesView from './views/mistakes.js';
 import * as lessonsView from './views/lessons.js';
+import * as listenView from './views/listen.js';
+import { listenPseudoEntries } from './views/listen-core.js';
 
 // ---------- lazily loaded modules owned by other agents ----------
 let audioP = null, aiP = null, practiceP = null, contentP = null, lessonAIP = null;
@@ -85,6 +87,7 @@ export const app = {
   cards: [],
   sessions: [],
   lessonProgress: [], // v4: IndexedDB `progress` records (授業 lessons)
+  listenLog: [],      // v6: IndexedDB `listenLog` records (聴解 finished clips)
   content: null,      // resolved js/content/index.js once loaded
   practice: null, // resolved js/practice-ai.js once loaded
   practiceMinTurns: 5, // PRACTICE_MIN_TURNS (updated from practice-ai.js when it loads)
@@ -108,7 +111,8 @@ export const app = {
     const min = app.settings.minSeconds;
     const entries = app.langEntries();
     const pseudo = sessionPseudoEntries(app.langSessions(), app.practiceMinTurns, Number(min) || 60)
-      .concat(lessonPseudoEntries(app.langProgress(), Number(min) || 60)); // a finished lesson qualifies its day
+      .concat(lessonPseudoEntries(app.langProgress(), Number(min) || 60)) // a finished lesson qualifies its day
+      .concat(listenPseudoEntries(app.langListenLog(), Number(min) || 60)); // so does a finished listening clip
     return computeStreaks(pseudo.length ? entries.concat(pseudo) : entries, min, localDateStr());
   },
   // ---------- v3: study language (js/lang.js) — views show only the current language's records ----------
@@ -118,19 +122,22 @@ export const app = {
   langCards: () => byLang(app.cards, currentLang(app)),
   langTargets: () => byLang(app.targets(), currentLang(app)),
   langProgress: () => byLang(app.lessonProgress, currentLang(app)),
+  langListenLog: () => byLang(app.listenLog, currentLang(app)),
   async setSetting(key, value) {
     await db.setSetting(key, value);
     app.settings[key] = value;
     app.emit('settings', { key, value });
   },
   async reloadAll() {
-    const [settings, entries, cards, sessions, progressRaw] = await Promise.all([db.getSettings(), db.getAllEntries(), db.getAllCards(), db.getAllSessions(),
-      db.getAllProgress().catch((e) => { console.warn('lesson progress unavailable', e); return []; })]);
+    const [settings, entries, cards, sessions, progressRaw, listenLog] = await Promise.all([db.getSettings(), db.getAllEntries(), db.getAllCards(), db.getAllSessions(),
+      db.getAllProgress().catch((e) => { console.warn('lesson progress unavailable', e); return []; }),
+      db.getListenLog().catch((e) => { console.warn('listening log unavailable', e); return []; })]);
     // v3: records from before language tagging are Japanese. Tag them in memory now and in IndexedDB lazily
     // (only the missing field is added; nothing else is rewritten), so old data keeps working everywhere.
     const E = ensureLang(entries), C = ensureLang(cards), S = ensureLang(sessions);
     const progress = (progressRaw || []).map(normaliseProgress).filter(Boolean);
     app.settings = settings; app.entries = E.list; app.cards = C.list; app.sessions = S.list; app.lessonProgress = progress;
+    app.listenLog = ensureLang(listenLog || []).list;
     if (E.changed.length || C.changed.length || S.changed.length) {
       try { await db.migrateLang('ja'); } catch (e) { console.warn('language migration deferred', e); }
     }
@@ -139,7 +146,7 @@ export const app = {
       app.settings.targets = TG.list;
       try { await db.setSetting('targets', TG.list); } catch (e) { console.warn('target language migration deferred', e); }
     }
-    app.emit('entries'); app.emit('cards'); app.emit('sessions'); app.emit('lessons');
+    app.emit('entries'); app.emit('cards'); app.emit('sessions'); app.emit('lessons'); app.emit('listen');
   },
   getEntry(id) { return app.entries.find((e) => e.id === id) || null; },
 
@@ -231,6 +238,42 @@ export const app = {
     await app.setSetting('todayTarget', { date: localDateStr(), id: t.id });
     app.emit('targets');
     return app.targets().find((x) => x.id === t.id) || t;
+  },
+  // ---------- v6: 聴解 listening ----------
+  /** Save a finished clip to the listening log (counts toward the streak). */
+  async saveListenLog(rec) {
+    const r = { lang: currentLang(app), ...rec };
+    await db.putListenLog(r);
+    const i = app.listenLog.findIndex((x) => x.id === r.id);
+    if (i >= 0) app.listenLog[i] = r; else app.listenLog.push(r);
+    app.emit('listen');
+    app.emit('streak');
+    return r;
+  },
+  /**
+   * Words tapped in a clip → review cards (kind 'listen'). Each spec goes through ai.fixRecallCard (active recall),
+   * then is de-duplicated against existing cards. `clip` = { videoId, start, end, title } lets Review replay it.
+   */
+  async addListenCards(specs, clip = {}) {
+    let fix = null;
+    try { fix = (await loadAI()).fixRecallCard; } catch { /* ai.js unavailable: specs are recall-safe as built */ }
+    const src = `listen:${clip.videoId || ''}:${Math.round(Number(clip.start) || 0)}`;
+    const ref = clip.videoId ? { videoId: clip.videoId, start: Number(clip.start) || 0, end: Number(clip.end) || 0, title: String(clip.title || '') } : null;
+    const made = [];
+    for (const spec of (specs || []).filter(Boolean)) {
+      const f = typeof fix === 'function' ? fix(spec) : spec;
+      if (!f) continue;
+      const [c] = tagLang(cardsFromAnalysis([{ ...f, kind: 'listen' }], src, app.cards.concat(made)), currentLang(app));
+      if (!c) continue;
+      const line = spec.line && Number.isFinite(Number(spec.line.t)) ? { t: Number(spec.line.t), lineEnd: Number(spec.line.end) || Number(spec.line.t) + 4 } : {};
+      made.push({ ...c, kind: 'listen', ...(ref ? { clip: { ...ref, ...line } } : {}) });
+    }
+    if (made.length) {
+      await db.putCards(made);
+      app.cards.push(...made);
+      app.emit('cards');
+    }
+    return made;
   },
   async patchEntry(id, patch) {
     const next = await db.updateEntry(id, patch);
@@ -836,6 +879,7 @@ const TAB_INFO = {
   mistakes: { label: '間違い', en: 'Mistakes', icon: icons.mistakes },
   trends: { label: '成長', en: 'Trends', icon: icons.trends },
   lessons: { label: '授業', en: 'Lessons', icon: icons.lessons },
+  listen: { label: '聴解', en: 'Listen', icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4.5" height="6.5" rx="1.8"/><rect x="16.5" y="14" width="4.5" height="6.5" rx="1.8"/></svg>' },
 };
 const HUBS = {
   output: { label: '出力', en: 'Output' },
@@ -859,7 +903,7 @@ const setupRouter = {
 };
 const VIEWS = {
   today: todayView, practice: practiceRouter, calendar: calendarView, entry: entryView,
-  review: reviewView, targets: targetsView, mistakes: mistakesView, trends: trendsView, lessons: lessonsView,
+  review: reviewView, targets: targetsView, mistakes: mistakesView, trends: trendsView, lessons: lessonsView, listen: listenView,
   settings: settingsView, setup: setupRouter,
 };
 
@@ -1145,6 +1189,7 @@ async function boot() {
   });
   app.on('entries', () => app.emit('streak'));
   app.on('sessions', () => app.emit('streak'));
+  app.on('listen', () => app.emit('streak'));
   let lastTodayDone = null;
   app.on('streak', () => { const d = app.streaks().todayDone; if (d !== lastTodayDone) { lastTodayDone = d; refreshReminder(); } });
   window.addEventListener('hashchange', route);
@@ -1154,6 +1199,8 @@ async function boot() {
   registerSW();
   refreshReminder();
   setTimeout(runQueue, 1200);
+  // Sound effects (js/sfx.js) read their on/off + volume from app.settings. Dynamic import: never blocks boot.
+  import('./sfx.js').then((m) => m.bindApp?.(app)).catch((e) => console.warn('sfx unavailable', e?.message || e));
   // Automatic folder backup (desktop Chrome/Edge, js/backup.js). Dynamic import: can never block boot.
   setTimeout(() => {
     import('./backup.js').then((m) => m.maybeAutoBackup?.(app))
