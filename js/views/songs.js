@@ -202,6 +202,7 @@ async function renderPlaylist(root, app, listId) {
     const box = $('[data-list]');
     if (!box) return;
     if (st.status === 'loading') { box.innerHTML = String(html`<div class="rd-loading"><span class="lsn-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="small muted">Reading the playlist…</span></div>`); return; }
+    if (st.status === 'needtap') { box.innerHTML = String(html`<div class="rd-loading"><span class="lsn-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="small">Tap ▶ on the video above once — YouTube only shares the song list after it starts playing. You can pause it straight away.</span></div>`); return; }
     if (st.status === 'error') {
       box.innerHTML = String(html`<p class="lsn-err" role="alert">${st.err}</p>
         <p class="small muted">Only public or unlisted playlists can be read by the embedded player (not private ones, “Liked music” or auto-made mixes). Copy the link from YouTube Music: ⋮ → Share → Copy link — it should contain <code>list=PL…</code>.</p>
@@ -249,6 +250,8 @@ async function renderPlaylist(root, app, listId) {
         events: {
           onReady: () => {
             let tries = 0;
+            // YouTube often only fills getPlaylist() once the list is cued (or even once playback starts)
+            try { player.cuePlaylist?.({ listType: 'playlist', list: listId }); } catch { /* */ }
             pollT = setInterval(() => {
               if (!alive) { clearInterval(pollT); return; }
               let ids = null;
@@ -260,16 +263,29 @@ async function renderPlaylist(root, app, listId) {
                 try { const d = player.getVideoData?.(); if (d?.video_id && d.title) st.titles[d.video_id] = d.title; } catch { /* */ }
                 savePlaylist(app, { id: listId, title: listId === SUGGESTED_PLAYLIST.id ? SUGGESTED_PLAYLIST.title : 'Playlist', count: st.ids.length }).catch(() => {});
                 paintList(); fillTitles();
-              } else if (++tries > 32) {
+              } else if (++tries === 40) {
+                // ~10 s with no list: on phones YouTube usually needs one tap on the video first. Keep checking.
+                st.status = 'needtap'; paintList();
+              } else if (tries > 480) {
                 clearInterval(pollT);
-                st.status = 'error'; st.err = 'Couldn’t read the songs in this playlist.'; paintList();
+                st.status = 'error'; st.err = 'Couldn’t read the songs in this playlist. Make sure it is Public or Unlisted (YouTube Music: ⋮ → Edit playlist → Privacy).'; paintList();
               }
             }, 250);
           },
           onStateChange: () => { // the learner may play through the list: pick up titles as they go
+            if (st.status === 'loading' || st.status === 'needtap') {
+              let ids = null; try { ids = player.getPlaylist?.(); } catch { /* */ }
+              if (Array.isArray(ids) && ids.length) {
+                clearInterval(pollT);
+                st.ids = ids.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x)).slice(0, 200);
+                st.status = 'ready';
+                savePlaylist(app, { id: listId, title: listId === SUGGESTED_PLAYLIST.id ? SUGGESTED_PLAYLIST.title : 'Playlist', count: st.ids.length }).catch(() => {});
+                paintList(); fillTitles();
+              }
+            }
             try { const d = player.getVideoData?.(); if (d?.video_id && d.title && !st.titles[d.video_id]) { st.titles[d.video_id] = d.title; if (st.status === 'ready') paintList(); } } catch { /* */ }
           },
-          onError: (ev) => { if (st.status === 'loading' && [2, 100].includes(Number(ev?.data))) { clearInterval(pollT); st.status = 'error'; st.err = 'YouTube couldn’t load this playlist (it may be private or the link is incomplete).'; paintList(); } },
+          onError: (ev) => { const c = Number(ev?.data); if ((st.status === 'loading' || st.status === 'needtap') && [2, 100, 101, 150, 153].includes(c)) { clearInterval(pollT); st.status = 'error'; st.err = [101, 150, 153].includes(c) ? 'YouTube won’t play this playlist inside other apps — usually because it’s Private. In YouTube Music: ⋮ → Edit playlist → Privacy → Unlisted or Public, then try again.' : 'YouTube couldn’t load this playlist — it may be private, or the link may be incomplete (it should contain list=PL… or list=OLAK…).'; paintList(); } },
         },
       });
     }, (e) => { if (!alive) return; st.status = 'error'; st.err = e?.message || 'YouTube’s player couldn’t load. Check your connection.'; paintList(); });

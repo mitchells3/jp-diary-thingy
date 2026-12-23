@@ -75,6 +75,7 @@ export function parseSongUrl(input) {
   if (host === 'youtu.be') id = parts[0] || '';
   else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
     if (parts[0] === 'watch' || parts[0] === 'playlist' || !parts.length) id = url.searchParams.get('v') || '';
+    else if (parts[0] === 'browse' && /^VL/.test(parts[1] || '')) url.searchParams.set('list', parts[1].slice(2)); // music.youtube.com/browse/VLPL…
     else if (['shorts', 'embed', 'live', 'v', 'e'].includes(parts[0])) id = parts[1] || '';
     else if (parts[0] === 'attribution_link') id = url.searchParams.get('v') || '';
     else return null;
