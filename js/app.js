@@ -922,6 +922,10 @@ const VIEWS = {
   sounds: { render: (root, a, param) => import('./views/sounds.js').then((m) => m.render(root, a, param)) },
   // v7: #/report → weekly "does it stick" report (js/views/report.js), loaded on demand
   report: { async render(root, a, param) { return (await import('./views/report.js')).render(root, a, param); } },
+  // first-run welcome, help (what each part is for) and search across everything (js/views/guide.js), on demand
+  welcome: { async render(root, a) { return (await import('./views/guide.js')).renderWelcome(root, a); } },
+  help: { async render(root, a) { return (await import('./views/guide.js')).renderHelp(root, a); } },
+  search: { async render(root, a, param) { return (await import('./views/guide.js')).renderSearch(root, a, param); } },
 };
 
 // Last-used tab per hub (+ last hub), kept in localStorage — per device, not exported.
@@ -1078,6 +1082,18 @@ async function route() {
   window.scrollTo(0, 0);
 }
 
+// ---------- keyboard (Mac/PC): / search, ? help, Esc closes them ----------
+function globalKeys(ev) {
+  if (ev.defaultPrevented || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing || app.isRecording) return;
+  const t = ev.target;
+  if (t && (t.closest?.('input, textarea, select, [contenteditable="true"]') || t.isContentEditable)) return;
+  if (document.getElementById('modal')?.open) return;
+  const view = (location.hash.match(/^#\/([a-z]+)/) || [])[1] || 'today';
+  if (ev.key === '/' && view !== 'search') { ev.preventDefault(); app.navigate('#/search'); }
+  else if (ev.key === '?' && view !== 'help') { ev.preventDefault(); app.navigate('#/help'); }
+  else if (ev.key === 'Escape' && (view === 'help' || view === 'search')) { ev.preventDefault(); if (history.length > 1) history.back(); else app.navigate('#/today'); }
+}
+
 // ---------- service worker ----------
 let updateRequested = false;
 function registerSW() {
@@ -1156,7 +1172,10 @@ async function fixThinCards() {
         fronts = await ai.writeCardCues({ apiKey: app.settings.apiKey, model: app.settings.model || undefined, cards: batch });
       } catch (e) { console.warn('card cue fix skipped', e?.code || e?.message || e); return; }
       const changed = [];
-      for (const c of batch) {
+      for (const c0 of batch) {
+        // Merge onto the newest copy: the learner may have reviewed (or deleted) the card during the Gemini call.
+        const c = app.cards.find((x) => x.id === c0.id);
+        if (!c) continue;
         if (fronts[c.id]) changed.push({ ...c, front: fronts[c.id], ...(c.ankiNoteId ? { ankiDirty: true } : {}) });
         else cueFixFailed.add(c.id);
       }
@@ -1209,7 +1228,10 @@ async function boot() {
   app.on('listen', () => app.emit('streak'));
   let lastTodayDone = null;
   app.on('streak', () => { const d = app.streaks().todayDone; if (d !== lastTodayDone) { lastTodayDone = d; refreshReminder(); } });
+  // a confirm or sheet in the shared #modal belongs to the screen that opened it: going Back closes (cancels) it
+  window.addEventListener('hashchange', () => { const m = document.getElementById('modal'); if (m?.open) { try { m.close('cancel'); } catch { /* ignore */ } } });
   window.addEventListener('hashchange', route);
+  document.addEventListener('keydown', globalKeys);
   await route();
   loadAudio().catch(() => {}); // warm the cache so the record button is instant
   migrateRecallCards().catch((e) => console.warn('card recall migration skipped', e)).finally(() => scheduleCueFix(3000));

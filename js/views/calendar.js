@@ -46,7 +46,7 @@ export async function render(root, app) {
     const isCurMonth = year === t.getFullYear() && month === t.getMonth();
 
     root.innerHTML = String(html`
-      <header class="page-head"><div><p class="eyebrow">Calendar</p><h1 lang="ja">記録</h1></div></header>
+      <header class="page-head"><div><p class="eyebrow">Calendar</p><h1 lang="ja">記録</h1></div><a class="btn btn-secondary btn-small" href="#/search" data-searchlink aria-label="Search past entries">${raw(icons.search)} Search</a></header>
       <section class="streak-row">
         <div class="card stat-tile ${s.todayDone ? 'done' : ''}"><span class="stat-icon">${raw(icons.flame)}</span>
           <span class="stat-num">${s.current}</span><span class="stat-label">current streak<br><span class="muted">${s.todayDone ? 'today done ✓' : s.current ? 'speak today to extend it' : 'start today!'}</span></span></div>

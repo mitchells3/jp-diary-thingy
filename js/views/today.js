@@ -64,6 +64,8 @@ export async function render(root, app) {
 
     <section class="card daily" data-daily hidden aria-label="Today’s checklist"></section>
 
+    <section class="card guide-card" data-guide hidden aria-live="polite"></section>
+
     <section class="card backup-banner" data-backup hidden aria-live="polite"></section>
 
     <section class="card prompt-card" aria-labelledby="prompt-label">
@@ -114,7 +116,10 @@ export async function render(root, app) {
     <section class="today-list" aria-labelledby="today-h">
       <h2 id="today-h" class="section-title">今日の記録 · Today’s entries</h2>
       <ul class="entry-list" data-list></ul>
-    </section>`);
+    </section>
+    <nav class="today-foot small" aria-label="Help">
+      <a href="#/search">${raw(icons.search)} Search past work</a><a href="#/help">What’s what?</a>
+    </nav>`);
 
   const $ = (s) => root.querySelector(s);
   const recBtn = $('[data-rec]'), timerEl = $('[data-timer]'), fill = $('[data-minfill]'), ring = $('[data-ring]');
@@ -144,7 +149,7 @@ export async function render(root, app) {
     const el = $('[data-target]');
     target = await app.todayTarget();
     if (!target) {
-      const show = app.settings.targetsEnabled !== false;
+      const show = app.settings.targetsEnabled !== false && !guideMod?.needsWelcome(app.settings, guideData());
       el.hidden = !show;
       el.innerHTML = show ? String(html`<p class="muted small"><b>今日の目標 · Use this today</b> — after your first analyzed entry, a point from your feedback appears here.</p>`) : '';
       return;
@@ -201,6 +206,51 @@ export async function render(root, app) {
       b.disabled = true; b.textContent = 'Preparing…';
       try { await backupMod.downloadBackup(app); } catch (e) { app.toast(`Backup failed: ${e?.message || e}`, { kind: 'error' }); }
       paintBackup();
+    }
+  });
+
+  // ---------- first-run welcome / "welcome back" after a break (js/guide.js) ----------
+  let guideMod = null;
+  const guideData = () => ({ entries: app.langEntries(), sessions: app.langSessions(), progress: app.langProgress(), cards: app.langCards(),
+    listenLog: app.langListenLog(), readings: app.langReadings() });
+  async function paintGuide() {
+    const el = $('[data-guide]');
+    if (!el) return;
+    try { guideMod = guideMod || await import('../guide.js'); } catch { el.hidden = true; return; }
+    if (!el.isConnected) return;
+    const G = guideMod, data = guideData();
+    if (G.needsWelcome(app.settings, data)) {
+      el.className = 'card guide-card guide-welcome';
+      el.innerHTML = String(html`<p class="gc-title"><span lang="ja">ようこそ！</span> New here?</p>
+        <p class="small muted">Set your level, goals and daily time and see how a day works — 3 quick screens, about a minute.</p>
+        <div class="gc-actions"><a class="btn btn-primary btn-small" href="#/welcome" data-gwelcome>Get started</a>
+          <button type="button" class="btn btn-ghost btn-small" data-gx>Skip — just record</button></div>`);
+      el.hidden = false;
+      return;
+    }
+    const s = app.streaks();
+    const dueN = app.langCards().filter((c) => (Number(c.due) || 0) <= Date.now()).length;
+    const wb = G.welcomeBack({ today, lastActive: G.lastActiveDate(data, today), todayActive: s.todayDone || G.lastActiveDate(data, '9999-12-31') === today,
+      best: s.best, due: dueN, dismissed: app.settings.welcomeBackDismissed || '' });
+    if (!wb) { el.hidden = true; el.innerHTML = ''; return; }
+    el.className = 'card guide-card guide-back';
+    el.innerHTML = String(html`<button type="button" class="icon-btn gc-x" data-gx aria-label="Dismiss">${raw(icons.close)}</button>
+      <p class="gc-title"><span lang="ja">おかえり！</span> Welcome back</p>
+      <p class="small">It’s been ${wb.daysAway} days. No catching up needed — a streak starts again today${wb.best > 1 ? html` (your best is ${wb.best} days)` : ''}.</p>
+      <ol class="small gc-plan"><li>A short diary entry about anything — even what you did while away.</li>
+        ${wb.due ? html`<li>${wb.due > wb.batch ? html`<b>${wb.batch}</b> of your ${wb.due} due cards — the rest wait for the next rounds.` : html`Your ${wb.due} due card${wb.due === 1 ? '' : 's'}.`}</li>` : ''}
+        <li>Today’s lesson, if you have time.</li></ol>
+      <a class="small" href="#/report">See what you did before the break →</a>`);
+    el.hidden = false;
+  }
+  $('[data-guide]').addEventListener('click', async (ev) => {
+    if (ctrl) return;
+    if (ev.target.closest('[data-gx]')) {
+      const G = guideMod;
+      if (G?.needsWelcome(app.settings, guideData())) await app.setSetting('onboardedAt', Date.now());
+      else await app.setSetting('welcomeBackDismissed', today);
+      $('[data-guide]').hidden = true;
+      paintTarget();
     }
   });
 
@@ -348,7 +398,9 @@ export async function render(root, app) {
   offs.push(app.on('lessons', repaintDaily), app.on('cards', repaintDaily), app.on('listen', repaintDaily), app.on('readings', repaintDaily),
     app.on('online', repaintDaily), app.on('settings', ({ key } = {}) => { if (['dailySkip', 'pronStats', 'apiKey', 'dailyChecklist', 'minSeconds'].includes(key)) repaintDaily(); }));
 
-  paintPrompt(); paintStreak(); paintList(); paintTarget(); paintBackup(); paintLessonNudge();
+  paintPrompt(); paintStreak(); paintList(); paintBackup(); paintLessonNudge();
+  paintGuide().finally(() => paintTarget());
+  offs.push(app.on('entries', () => { if (!ctrl) paintGuide(); }), app.on('cards', () => { if (!ctrl) paintGuide(); }));
   offs.push(app.on('lessons', () => { if (!ctrl) paintLessonNudge(); }));
   offs.push(app.on('targets', () => { if (!ctrl) paintTarget(); }));
 
@@ -435,6 +487,9 @@ export async function render(root, app) {
       p = audio.startRecording({ onLevel }); // called synchronously inside the tap (iOS gesture)
     } catch (e) { p = Promise.reject(e); }
     p.then((c) => {
+      // Left Today while the mic was still opening (e.g. during the permission prompt): release it, don't
+      // mark a recording on a view that no longer exists (that would block all navigation).
+      if (!alive) { try { c.cancel(); } catch { /* */ } SFX?.setRecording(false, 'today'); return; }
       ctrl = c;
       busy = false;
       recBtn.disabled = false;
@@ -523,6 +578,17 @@ export async function render(root, app) {
   }
 
   recBtn.addEventListener('click', () => { if (ctrl) stop(); else if (!busy) start(); });
+  // Mac/PC: R starts / stops the recording (not while typing or with a dialog open)
+  const onKey = (ev) => {
+    if ((ev.key !== 'r' && ev.key !== 'R') || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing || ev.repeat) return;
+    if (ev.target?.closest?.('input, textarea, select, [contenteditable="true"]') || document.getElementById('modal')?.open) return;
+    if (recBtn.disabled) return;
+    ev.preventDefault();
+    if (!ctrl) goRecorder();
+    recBtn.click();
+  };
+  document.addEventListener('keydown', onKey);
+  offs.push(() => document.removeEventListener('keydown', onKey));
   cancelBtn.addEventListener('click', async () => {
     if (!ctrl) return;
     const ok = await app.confirm({ title: 'Discard this recording?', body: 'It will not be saved.', ok: 'Discard', danger: true });

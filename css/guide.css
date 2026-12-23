@@ -1,0 +1,90 @@
+/* guide.css — first-run welcome, welcome back, help (what's what), search. Paper-diary look: reuses the card,
+   seg and goal styles from styles.css / lessons.css; only layout + a few accents here. */
+
+/* ---------- welcome (#/welcome): a focused flow, no hub chrome ---------- */
+body:has(.view-welcome) .tabbar, body:has(.view-welcome) .appbar { display: none; }
+.view-welcome { padding-top: max(12px, env(safe-area-inset-top)); }
+.view-welcome { padding-bottom: 32px; }
+.gd-top { margin-bottom: 4px; }
+.gd-dots { display: flex; gap: 6px; justify-content: center; margin: 2px 0 12px; }
+.gd-dots i { width: 22px; height: 4px; border-radius: 2px; background: var(--line); }
+.gd-dots i.on { background: var(--accent); }
+.gd-dots i.done { background: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.gd-hero { text-align: center; }
+.gd-brand {
+  width: 64px; height: 64px; margin: 6px auto 10px; border-radius: 16px; display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-serif); font-weight: 700; font-size: 2rem; color: var(--rec); background: var(--card); border: 1px solid var(--line);
+  transform: rotate(-3deg); box-shadow: 0 2px 0 var(--line);
+}
+.gd-hero h1 { font-size: 1.35rem; line-height: 1.35; }
+.gd-loop { list-style: none; padding: 6px 16px; margin: 12px 0; }
+.gd-loop li { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px dashed var(--line); }
+.gd-loop li:last-child { border-bottom: none; }
+.gd-loop p { margin: 2px 0 0; }
+.gd-n {
+  flex: none; width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 0.85rem; color: var(--accent); border: 1.5px solid var(--accent); background: var(--accent-soft);
+}
+.gd-note { margin: 10px 4px; }
+.gd-actions { display: flex; gap: 10px; justify-content: space-between; margin: 16px 0 8px; }
+.gd-actions .btn-primary { flex: 1; }
+.gd-actions .btn-ghost { flex: none; }
+.gd-radios { display: grid; gap: 8px; }
+.gd-radio { border-radius: 50%; }
+.gd-sub { display: block; margin-top: 14px; }
+.gd-steps { padding-left: 1.2em; margin: 4px 0 10px; }
+.gd-steps li { margin: 3px 0; }
+.gd-keyform { display: flex; gap: 8px; }
+.gd-keyform .input { flex: 1; min-width: 0; }
+.gd-keyform .btn { flex: none; }
+.gd-keyok { display: flex; align-items: center; gap: 6px; color: var(--ok, #2f7d4f); font-weight: 600; margin: 4px 0; }
+.gd-bad { color: var(--rec); }
+
+/* ---------- Today: welcome / welcome-back card ---------- */
+.guide-card { position: relative; border-left: 4px solid var(--accent); }
+.guide-card.guide-back { border-left-color: var(--rec); }
+.gc-title { font-weight: 700; margin: 0 0 4px; }
+.gc-title span { font-family: var(--font-serif); margin-right: 4px; }
+.gc-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.gc-plan { margin: 6px 0 8px; padding-left: 1.3em; }
+.gc-plan li { margin: 2px 0; }
+.gc-x { position: absolute; top: 6px; right: 6px; }
+.guide-back .gc-title { padding-right: 36px; }
+.today-foot { display: flex; justify-content: center; gap: 18px; margin: 18px 0 8px; }
+.today-foot a { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+.today-foot svg { width: 15px; height: 15px; }
+
+/* ---------- review backlog ---------- */
+.rv-backlog { margin: 10px 0 4px; }
+.rv-left { margin: 8px 0 12px; }
+.review-home [data-startall], .review-home [data-start] + .btn { margin-top: 6px; }
+
+/* ---------- help (#/help) ---------- */
+.gd-intro { margin: 0 2px 12px; }
+.gd-group { margin: 18px 0; }
+.gd-feats, .gd-results { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.gd-feat, .gd-hit { display: flex; gap: 12px; align-items: center; text-decoration: none; color: inherit; padding: 12px 14px; margin: 0; }
+.gd-feat .grow, .gd-hit .grow { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.gd-feat > svg, .gd-hit > svg { flex: none; color: var(--muted); }
+.gd-ja {
+  flex: none; min-width: 44px; height: 44px; padding: 0 5px; white-space: nowrap; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-serif); font-weight: 700; background: var(--card-2, var(--card)); border: 1px solid var(--line); font-size: 0.95rem;
+}
+.gd-when { font-style: italic; }
+.gd-keys { margin: 0; display: grid; gap: 8px; }
+.gd-keys div { display: flex; gap: 12px; align-items: baseline; }
+.gd-keys dt { flex: 0 0 8em; }
+.gd-keys dd { margin: 0; }
+kbd {
+  display: inline-block; min-width: 1.6em; padding: 1px 6px; border-radius: 6px; text-align: center; font: 600 0.8rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--card); border: 1px solid var(--line); border-bottom-width: 2px;
+}
+.gd-more { display: grid; gap: 8px; }
+
+/* ---------- search (#/search) ---------- */
+.gd-search { position: relative; }
+.gd-search > svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.gd-search .input { padding-left: 38px; width: 100%; }
+.gd-scope { margin: 8px 2px 4px; }
+.gd-snip { color: var(--ink); overflow-wrap: anywhere; }
+.gd-hit b { overflow-wrap: anywhere; }

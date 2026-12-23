@@ -115,7 +115,7 @@ export async function render(root, app) {
     s = app.settings;
     const n = notifState();
     root.innerHTML = String(html`
-      <header class="page-head"><div><p class="eyebrow">Settings</p><h1 lang="ja">設定</h1></div></header>
+      <header class="page-head"><div><p class="eyebrow">Settings</p><h1 lang="ja">設定</h1></div><a class="btn btn-secondary btn-small" href="#/help" data-helplink>What’s what?</a></header>
 
       <nav class="tools-toc small" aria-label="Settings sections">
         <a href="#set-gemini" data-jump>Gemini</a><a href="#set-voice" data-jump>Voice</a><a href="#set-backup" data-jump>Backups</a><a href="#set-anki" data-jump>Anki</a><a href="#set-lang" data-jump>Language</a><a href="#set-remind" data-jump>Reminders</a><a href="#set-data" data-jump>Data</a>
@@ -396,6 +396,7 @@ export async function render(root, app) {
       if (!ok) return;
       await app.db.deleteAll();
       await clearSavedClips();
+      try { localStorage.removeItem('hn.picLog.v1'); } catch { /* private mode */ } // picture-talk history (js/views/pictures.js)
       await app.reloadAll();
       app.toast('All data deleted.');
       app.navigate('#/today');

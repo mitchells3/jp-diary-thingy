@@ -12,6 +12,7 @@
 // Row: { id, label, ja, state:'done'|'todo'|'partial'|'skipped'|'na', detail, minutes, href, optional, canSkip }
 //   'na' = nothing to do today (no plan / no cards due); it counts as finished but not as done.
 import { localDateStr } from './util.js';
+import { REVIEW_BATCH } from './guide.js';
 
 export const DAILY_ORDER = ['diary', 'lesson', 'review', 'input', 'extra'];
 // Gemini's free voice (TTS) allowance is small, so prefetch stays modest: it shouldn't use up what lessons need live.
@@ -81,13 +82,17 @@ export function dailyItems({
   }
 
   // 3 · review due cards
+  // A backlog counts as done for the day after one full round (REVIEW_BATCH cards): the rest wait, no guilt.
   const due = arr(cards).filter((c) => (Number(c?.due) || 0) <= now).length;
   const reviewedToday = arr(cards).filter((c) => dateOf(c?.lastReviewed) === date).length;
+  const roundDone = due > 0 && reviewedToday >= REVIEW_BATCH;
+  const roundLeft = Math.max(0, Math.min(due, REVIEW_BATCH - reviewedToday));
   items.push({
     id: 'review', label: 'Review cards', ja: '復習', optional: false, canSkip: true, href: '#/review',
-    state: due ? (skipped.has('review') ? 'skipped' : reviewedToday ? 'partial' : 'todo') : reviewedToday ? 'done' : 'na',
-    minutes: due ? Math.max(1, Math.round((Math.min(due, 200) * SEC_PER_CARD) / 60)) : 0,
-    detail: due ? `${plural(due, 'card')} due` : reviewedToday ? `${plural(reviewedToday, 'card')} reviewed` : 'Nothing due',
+    state: roundDone ? 'done' : due ? (skipped.has('review') ? 'skipped' : reviewedToday ? 'partial' : 'todo') : reviewedToday ? 'done' : 'na',
+    minutes: due && !roundDone ? Math.max(1, Math.round((roundLeft * SEC_PER_CARD) / 60)) : 0,
+    detail: roundDone ? `${plural(reviewedToday, 'card')} reviewed · ${due} can wait`
+      : due > REVIEW_BATCH ? `${REVIEW_BATCH} of ${due} due today` : due ? `${plural(due, 'card')} due` : reviewedToday ? `${plural(reviewedToday, 'card')} reviewed` : 'Nothing due',
     left: due,
   });
 

@@ -296,7 +296,7 @@ function mcqButtons(name, options, answer, choice, lang) {
   return html`<div class="mcq" role="group">${options.map((o, i) => {
     const picked = choice === i, done = choice != null;
     const cls = done ? (i === answer ? ' right' : picked ? ' wrong' : ' dim') : '';
-    return html`<button type="button" class="mcq-opt${cls}" data-mcq="${name}" data-i="${i}" ${done ? 'aria-disabled="true"' : ''} lang="${/[\u3040-\u30ff\u3400-\u9fff]/.test(o) ? lang : 'en'}">${done && i === answer ? raw(CHECK) : done && picked ? raw(CROSS) : ''}<span>${o}</span></button>`;
+    return html`<button type="button" class="mcq-opt${cls}" data-mcq="${name}" data-i="${i}" ${done ? raw('aria-disabled="true"') : ''} lang="${/[\u3040-\u30ff\u3400-\u9fff]/.test(o) ? lang : 'en'}">${done && i === answer ? raw(CHECK) : done && picked ? raw(CROSS) : ''}<span>${o}</span></button>`;
   })}</div>`;
 }
 

@@ -84,6 +84,12 @@ export const DEFAULT_SETTINGS = {
   readLength: 'short',          // 'short' | 'medium'
 };
 
+/**
+ * Settings keys written by later features without a default (so they aren't in DEFAULT_SETTINGS) that a backup
+ * must still restore: sound-drill progress, saved song playlists, learned clip lengths, today's prompt/checklist.
+ */
+export const IMPORT_EXTRA_KEYS = ['todayPrompt', 'pronStats', 'songPlaylists', 'listenDurations', 'picScene', 'dailySkip', 'dailyCelebrated', 'onboardedAt', 'welcomeBackDismissed'];
+
 export class StorageError extends Error {
   constructor(message, code = 'storage', cause) { super(message); this.code = code; this.cause = cause; }
 }
@@ -284,7 +290,7 @@ function base64ToBlob(b64, type) {
 export async function exportAll() {
   const [entries, cards, settings, sessions, progress, clips, listenLog, readings] = await Promise.all([getAllEntries(), getAllCards(), getSettings(), getAllSessions(), getAllProgress(),
     getAllClips().catch(() => []), getListenLog().catch(() => []), getAllReadings().catch(() => [])]);
-  const { apiKey, lessonResume, ...safeSettings } = settings; // never export the key (or half-finished lesson state)
+  const { apiKey, lessonResume, mixedResume, ...safeSettings } = settings; // never export the key (or half-finished lesson state)
   const parts = [`{"app":"hanashi-nikki","version":5,"exportedAt":${Date.now()},`,
     `"settings":${JSON.stringify(safeSettings)},`,
     `"entries":${JSON.stringify(entries)},`,
@@ -353,7 +359,7 @@ export async function importAll(data) {
   }
   if (data.settings && typeof data.settings === 'object') {
     for (const [k, v] of Object.entries(data.settings)) {
-      if (k === 'apiKey' || k === 'lessonResume' || !(k in DEFAULT_SETTINGS || k === 'todayPrompt')) continue;
+      if (k === 'apiKey' || k === 'lessonResume' || k === 'mixedResume' || !(k in DEFAULT_SETTINGS || IMPORT_EXTRA_KEYS.includes(k))) continue;
       await setSetting(k, v);
     }
   }

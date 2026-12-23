@@ -11,6 +11,10 @@ pronunciation and pitch-accent notes you can tap to replay, filler counts, score
 - Two hubs: 出力 Output (Today, Practice, Calendar) and 学習 Learn (Review, Targets, Mistakes, Trends, Lessons —
   lessons coming soon). Settings is the gear in the header. Japanese now, with the structure ready for Korean.
 - Say it again: under any correction, hear the corrected sentence in the natural voice, say it back, Gemini checks it.
+- First open: a 3-screen welcome (daily loop · level, grammar starting point, goals, time · free Gemini key). After 3+ days
+  away, Today says おかえり with a gentle plan; big review backlogs come in rounds of 25 (learned cards first).
+- Search everything (diary, practice, cards, targets, lesson grammar/words; カタカナ = ひらがな): Calendar → Search, or `/`.
+  “What’s what?” (Settings, Today footer, or `?`) explains every part. On a Mac, `R` records on Today.
 - Settings → Check my setup: tests your key, models, voice, mic, storage, backups and Anki in one run.
 - Backups: weekly reminder + one-tap download; on desktop Chrome/Edge, automatic daily backups into a folder you pick.
 - Anki: send cards straight into Anki on your computer (AnkiConnect add-on, Anki open; voice attached) or export a

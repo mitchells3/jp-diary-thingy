@@ -4,6 +4,7 @@ import { review, dueCards, previewIntervals, GRADES, listenText } from '../srs.j
 import { speak, stopSpeaking, unlockTTS } from '../tts.js';
 import { icons } from './icons.js';
 import { emptyState } from './common.js';
+import { reviewBatch, REVIEW_BATCH } from '../guide.js';
 
 // Sound effects (lazy; silent if js/sfx.js can't load).
 let SFX = null;
@@ -53,7 +54,10 @@ export async function render(root, app, param) {
       <section class="card review-home">
         <p class="due-num">${due.length}</p>
         <p class="due-label">${due.length === 1 ? 'card due' : 'cards due'}</p>
-        ${due.length ? html`<button class="btn btn-primary btn-wide" data-start>Start review</button>`
+        ${due.length > REVIEW_BATCH ? html`<button class="btn btn-primary btn-wide" data-start>Review ${REVIEW_BATCH} now</button>
+            <p class="small muted rv-backlog">A backlog is easier in rounds: cards you’ve learned before come first, new ones after. Do another round whenever you like.</p>
+            <button class="btn btn-ghost btn-small" data-startall>Review all ${due.length}</button>`
+          : due.length ? html`<button class="btn btn-primary btn-wide" data-start>Start review</button>`
           : html`<p class="muted">${total ? `All caught up! Next card ${next ? formatDateShort(localDateStr(new Date(next.due))) : 'later'}.` : 'Cards are created automatically from your corrections and feedback.'}</p>`}
       </section>
       <section>
@@ -67,9 +71,12 @@ export async function render(root, app, param) {
 
   function session() {
     if (!current) {
+      const left = dueCards(app.langCards()).length;
       return html`<header class="page-head"><div><p class="eyebrow">Review</p><h1 lang="ja">おつかれさま！</h1></div></header>
         <section class="card review-home"><p class="due-num">${done}</p><p class="due-label">reviewed</p>
-        <button class="btn btn-primary btn-wide" data-home>Done</button></section>`;
+        ${left ? html`<p class="muted rv-left" data-left>${left} more ${left === 1 ? 'card is' : 'cards are'} due. Stopping here is fine — they’ll wait.</p>
+          <button class="btn btn-secondary btn-wide" data-start>Another ${Math.min(left, REVIEW_BATCH)}</button>` : ''}
+        <button class="btn ${left ? 'btn-ghost' : 'btn-primary'} btn-wide" data-home>Done for now</button></section>`;
     }
     const iv = previewIntervals(current);
     if (current.kind === 'listen') return listenCard(iv);
@@ -140,11 +147,16 @@ export async function render(root, app, param) {
     }
   }
 
+  let grading = false;
   async function grade(g) {
+    if (grading || !current) return; // a double-tap (or 1+1 on the keyboard) must not grade twice / skip a card
+    grading = true;
     SFX?.play(GRADE_SFX[g], { app });
     stopSpeaking();
-    const updated = review(current, g);
-    await app.db.putCard(updated);
+    // Grade the newest copy: a background fix (card cues, naturalness, Anki sync) may have changed it since the queue was built.
+    const latest = app.cards.find((c) => c.id === current.id) || current;
+    const updated = review(latest, g);
+    try { await app.db.putCard(updated); } finally { grading = false; }
     const i = app.cards.findIndex((c) => c.id === updated.id);
     if (i >= 0) app.cards[i] = updated;
     done++;
@@ -160,7 +172,11 @@ export async function render(root, app, param) {
   root.addEventListener('click', async (ev) => {
     const b = ev.target.closest('button, [data-flip]');
     if (!b) return;
-    if (b.matches('[data-start]')) { try { unlockTTS(); } catch { /* */ } queue = dueCards(app.langCards()); current = queue.shift() || null; done = 0; flipped = false; mode = 'session'; paint(); }
+    if (b.matches('[data-start], [data-startall]')) {
+      try { unlockTTS(); } catch { /* */ }
+      queue = reviewBatch(dueCards(app.langCards()), b.matches('[data-startall]') ? 0 : REVIEW_BATCH);
+      current = queue.shift() || null; done = 0; flipped = false; mode = 'session'; paint();
+    }
     else if (b.matches('[data-home]')) { stopSpeaking(); mode = 'home'; paint(); }
     else if (b.matches('[data-browse]')) { mode = 'browse'; paint(); }
     else if (b.matches('[data-listen]')) { playListen(); }
@@ -176,11 +192,15 @@ export async function render(root, app, param) {
       paint();
     }
   });
-  root.addEventListener('keydown', (ev) => {
-    if (mode !== 'session' || !current) return;
+  // Listen on the document: after "Start review" re-renders, focus is on <body>, so a root listener would miss the keys.
+  const onKey = (ev) => {
+    if (mode !== 'session' || !current || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing) return;
+    if (ev.target?.closest?.('input, textarea, select') || document.getElementById('modal')?.open) return;
     if ((ev.key === ' ' || ev.key === 'Enter') && !flipped && !ev.target.closest?.('button')) { ev.preventDefault(); flipped = true; SFX?.play('flip', { app }); paint(); }
     else if (flipped && ['1', '2', '3', '4'].includes(ev.key)) grade(GRADES[Number(ev.key) - 1]);
-  });
+  };
+  document.addEventListener('keydown', onKey);
+  offs.push(() => document.removeEventListener('keydown', onKey));
   offs.push(app.on('cards', () => { if (mode === 'home') paint(); }));
   paint();
   return () => { offs.forEach((f) => f()); stopSpeaking(); };
