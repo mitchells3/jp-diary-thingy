@@ -85,6 +85,8 @@ export class AIError extends Error {
 // ---------------------------------------------------------------------------------------------------------------
 
 export const CORRECTION_TYPES = ['grammar', 'particle', 'conjugation', 'vocab', 'word_choice', 'register', 'other'];
+/** v7 (Feedback, additive): optional corrections[].severity. Old analyses without it still render (the UI infers one). */
+export const CORRECTION_SEVERITIES = ['major', 'minor', 'style'];
 export const PRON_CATEGORIES = ['long_vowel', 'sokuon', 'n', 'r', 'tsu_su', 'vowel', 'devoicing', 'other'];
 export const TARGET_KINDS = ['grammar', 'word', 'expression'];
 export const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch'];
@@ -256,6 +258,7 @@ export const ANALYSIS_SCHEMA = {
           corrected: str('Corrected fragment.'),
           explanation: str('Short English explanation.'),
           type: { type: 'string', enum: CORRECTION_TYPES },
+          severity: { type: 'string', enum: CORRECTION_SEVERITIES, description: 'major = changes the meaning or clearly ungrammatical; minor = understandable slip; style = correct but a native would say it differently.' },
         },
         required: ['sentenceIndex', 'original', 'corrected', 'explanation', 'type'],
       },
@@ -385,7 +388,7 @@ Output: a single JSON object matching the response schema. All explanations, tip
 Rules:
 1. Timestamps (start, end, time) are numbers in SECONDS from the start of the audio (e.g. 83.4, not "01:23"). They must lie within the recording duration given below. Use the measured pauses/segments to anchor sentence boundaries.
 2. transcript: sentence-level, in order, VERBATIM. Write exactly what was said, including grammar mistakes, wrong words, self-corrections, false starts and fillers (えーと, えっと, あの, あのー, なんか, その, まあ, うーん...). Never correct or tidy the transcript. Use normal Japanese orthography (kanji + kana) for clearly spoken words.
-3. corrections: only REAL errors (grammar, particles, conjugation, vocabulary, word choice, register mismatch). Do not "correct" natural variants or casual-but-correct speech; do not list fillers as corrections. sentenceIndex refers to the transcript array. original = the fragment exactly as in the transcript; corrected = minimal fix; explanation = one or two short English sentences on why.
+3. corrections: only REAL errors (grammar, particles, conjugation, vocabulary, word choice, register mismatch). Do not "correct" natural variants or casual-but-correct speech; do not list fillers as corrections. sentenceIndex refers to the transcript array. original = the fragment exactly as in the transcript; corrected = minimal fix; explanation = one or two short English sentences on why. severity = major (changes the meaning or is clearly ungrammatical: wrong particle, conjugation or word), minor (an understandable slip), or style (correct, but a native would say it differently).
 4. naturalRewrite: the whole entry as a native speaker would naturally say it, keeping the learner's content, meaning and register (plain vs polite); do not add new ideas. translation: natural English of what the learner meant.
 5. pronunciation: only issues you actually HEAR, each with its time. Typical learner issues: long vowels shortened/lengthened (long_vowel), small っ missing or added (sokuon), ん (n), r-sounds (r), つ/す confusion (tsu_su), vowel quality (vowel), vowel devoicing e.g. です/します (devoicing). If pronunciation is good, return an empty array. Never invent issues to fill the list.
 6. pitchAccent: Tokyo standard accent. Only words where you clearly heard a non-standard pattern, with time. expected/heard as H/L per mora plus the type name (heiban, atamadaka, nakadaka, odaka), e.g. expected "LHH (heiban)", heard "HLL (atamadaka)". If unsure, leave it out.
@@ -592,6 +595,7 @@ export function normaliseAnalysis(raw, { model = '', durationSec } = {}) {
         corrected: text(c.corrected),
         explanation: text(c.explanation),
         type: enumOr(c.type, CORRECTION_TYPES, 'other'),
+        ...(enumOr(c.severity, CORRECTION_SEVERITIES, '') ? { severity: enumOr(c.severity, CORRECTION_SEVERITIES, '') } : {}),
       };
     })
     .sort((a, b) => a.sentenceIndex - b.sentenceIndex);

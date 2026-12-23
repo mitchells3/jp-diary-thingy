@@ -26,6 +26,40 @@ export const MISSED_TIP = {
   ending: 'Sentence endings carry meaning: よね, かな, じゃん, ます vs ません.',
   other: '',
 };
+/** Today's-clip suggestion skips videos longer than this (s) while shorter ones are left. */
+export const MAX_SUGGEST_SEC = 20 * 60;
+
+// ---------- learned video lengths (settings key `listenDurations` { videoId: seconds }) ----------
+const DUR_MAX_ENTRIES = 400;
+/** Known length (s) of a video: the library's `duration`, else what the player reported before. 0 = unknown. */
+export function videoDuration(video, durations = null) {
+  const lib = Number(video?.duration) || 0;
+  if (lib > 0) return lib;
+  const d = durations && typeof durations === 'object' ? Number(durations[video?.id]) : 0;
+  return d > 0 ? d : 0;
+}
+/** Store a length the YouTube player reported. -> the new map, or null when nothing changed (no write needed). */
+export function rememberDuration(durations, videoId, seconds) {
+  const sec = Math.round(Number(seconds) || 0);
+  if (!/^[A-Za-z0-9_-]{11}$/.test(String(videoId || '')) || !(sec > 0) || sec > 24 * 3600) return null;
+  const cur = durations && typeof durations === 'object' ? durations : {};
+  if (Math.abs((Number(cur[videoId]) || 0) - sec) <= 1) return null;
+  const next = { ...cur };
+  delete next[videoId];
+  next[videoId] = sec; // newest last, so trimming drops the oldest
+  const keys = Object.keys(next);
+  for (const k of keys.slice(0, Math.max(0, keys.length - DUR_MAX_ENTRIES))) delete next[k];
+  return next;
+}
+/** '12 min' / '45 s' / '1 h 5 min' for a length in seconds ('' when unknown). */
+export function lengthLabel(sec) {
+  const s = Math.round(Number(sec) || 0);
+  if (!(s > 0)) return '';
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`;
+}
+
 /** How long a window Gemini looks at to choose a 30–75 s clip. */
 export const WINDOW_SEC = 150;
 
@@ -48,12 +82,16 @@ function hash(s) {
  *  - kinds rotate: the kind done least recently comes next; kinds that match the learner's goals win ties
  *  - stable for a day (same inputs + date → same pick)
  */
-export function suggestClip({ videos = [], channels = [], log = [], level = 'N3', goals = [], date = localDateStr(), skip = [], exclude = [] } = {}) {
+export function suggestClip({ videos = [], channels = [], log = [], level = 'N3', goals = [], date = localDateStr(), skip = [], exclude = [],
+  durations = null, maxSec = MAX_SUGGEST_SEC } = {}) {
   const chById = new Map((channels || []).map((c) => [c.id, c]));
   const done = new Set((log || []).map((r) => r?.videoId).filter(Boolean));
   const skipSet = new Set([...(skip || []), ...(exclude || [])]);
   const me = lv(level);
-  const pool = (videos || []).filter((v) => v && typeof v.id === 'string' && !done.has(v.id) && !skipSet.has(v.id));
+  const open = (videos || []).filter((v) => v && typeof v.id === 'string' && !done.has(v.id) && !skipSet.has(v.id));
+  // Long videos (known length > maxSec — from the library or learned from the player) only when nothing shorter is left.
+  const short = open.filter((v) => !(videoDuration(v, durations) > maxSec));
+  const pool = short.length ? short : open;
   if (!pool.length) return null;
   const kindOf = (v) => (KINDS.includes(v.kind) ? v.kind : chById.get(v.channel)?.kind || 'everyday');
   const dist = (v) => { const d = lv(v.level || chById.get(v.channel)?.level) - me; return d === 0 ? 0 : d === 1 ? 1 : d === -1 ? 2 : 3 + Math.abs(d); };

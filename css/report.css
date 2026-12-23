@@ -1,0 +1,31 @@
+/* report.css — v7 "does it stick": weekly report (#/report), Lessons "comes back" plan row, Lessons "This week" card. */
+.ls-why-back { color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 3px 9px; align-self: flex-start; margin-top: 4px; }
+.rt-week-card { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; text-decoration: none; color: inherit; margin-top: 12px; }
+.rt-week-card .small { grid-column: 1; }
+.rt-week-go { grid-column: 2; grid-row: 1 / span 2; font-size: 1.4rem; color: var(--muted); }
+
+.rt-head-line { margin: 4px 0 14px; }
+.rt-nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.rt-num { background: var(--card-2); border-radius: calc(var(--radius) - 4px); padding: 10px 8px; text-align: center; }
+.rt-num b { display: block; font-size: 1.35rem; line-height: 1.2; }
+.rt-num span { display: block; font-size: 0.74rem; color: var(--muted); }
+.rt-num i { display: block; font-style: normal; font-size: 0.7rem; color: var(--muted); margin-top: 2px; }
+.rt-num i.up { color: var(--good); }
+.rt-sec-h { font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 14px 0 6px; }
+.rt-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.rt-item { display: grid; gap: 3px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.rt-item:last-child { border-bottom: 0; padding-bottom: 0; }
+.rt-item-title { font-weight: 600; }
+.rt-tag { font-size: 0.72rem; border-radius: 999px; padding: 2px 8px; margin-left: 6px; font-weight: 600; vertical-align: 1px; }
+.rt-tag-using { color: var(--good); background: var(--good-soft); }
+.rt-tag-shaky { color: var(--warn); background: var(--warn-soft); }
+.rt-tag-unused { color: var(--accent); background: var(--accent-soft); }
+.rt-quote { font-size: 0.86rem; }
+.rt-from { text-decoration: line-through; text-decoration-color: var(--bad); color: var(--muted); }
+.rt-to { color: var(--good); font-weight: 600; }
+.rt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.rt-words { display: flex; flex-wrap: wrap; gap: 6px; }
+.rt-chip { background: var(--card-2); border-radius: 999px; padding: 3px 10px; font-size: 0.86rem; }
+.rt-chip.good { background: var(--good-soft); color: var(--good); }
+.rt-how summary { cursor: pointer; }
+.rt-vs { margin: 8px 0 0; text-align: right; }

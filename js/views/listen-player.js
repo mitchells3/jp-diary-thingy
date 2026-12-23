@@ -60,6 +60,7 @@ export function listenErrorMessage(e) {
     case 'network': return e?.status >= 500 ? 'Gemini’s servers are busy right now. Retry in a moment.' : 'Couldn’t reach Gemini. Check your connection and retry.';
     case 'bad_response': return 'Gemini sent an answer the app couldn’t use for this clip. Retry, or try another part of the video.';
     case 'no_speech': return 'There’s no clear Japanese speech in this part of the video (music, silence or another language).';
+    case 'is_song': return 'This is a song. Songs are studied in 歌 Songs (key words, notes and Catch the word) rather than transcribed here.';
     case 'too_large': return 'This part of the video is too long for Gemini — try another clip.';
     case 'aborted': return 'Cancelled.';
     case 'no_module': return e.message;
@@ -161,6 +162,16 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
     added: new Set(), cards: 0, finished: null, blocked: false, ytError: null,
   };
   const rate = () => (RATES.includes(Number(app.settings.listenRate)) ? Number(app.settings.listenRate) : 1);
+  /** Length of this video (s): the library's, else the one the player reported before (settings.listenDurations). 0 = unknown. */
+  const knownDur = () => L.videoDuration(libVideo || { id: videoId }, app.settings.listenDurations);
+  /** Remember the length the YouTube player reports (used by Today's clip, library cards and the long-video warning). */
+  function learnDuration() {
+    try {
+      const sec = Number(player?.player?.getDuration?.()) || 0;
+      const next = L.rememberDuration(app.settings.listenDurations, videoId, sec);
+      if (next) app.setSetting('listenDurations', next).catch?.(() => {});
+    } catch { /* player not ready */ }
+  }
 
   // ---------- layout: top · player (built once, never re-rendered) · stage · foot ----------
   root.innerHTML = String(html`<div class="lp-top" data-top></div><div data-bar></div>
@@ -200,7 +211,8 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
         <p>${listenErrorMessage(e)}</p>
         ${e.code === 'no_speech' && st.autoNext ? html`<p class="small muted">Tried this part and the next one. Some videos open with music or have long quiet stretches.</p>` : ''}
         <div class="btn-row">
-          ${e.code === 'long_video' ? html`<button type="button" class="btn btn-primary" data-longok>Use it anyway</button>`
+          ${e.code === 'is_song' ? html`<a class="btn btn-primary" href="#/listen/songs/${encodeURIComponent(videoId)}">Open in 歌 Songs</a>`
+            : e.code === 'long_video' ? html`<button type="button" class="btn btn-primary" data-longok>Use it anyway</button>`
             : e.code === 'no_key' || e.code === 'auth' ? html`<a class="btn btn-primary" href="#/settings">Open Settings</a>`
             : html`<button type="button" class="btn btn-primary" data-retry>Retry</button>`}
           ${nextOk ? html`<button type="button" class="btn btn-secondary" data-later>Try a later part</button>` : ''}
@@ -379,6 +391,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       videoId, start: windowStart, rate: rate(),
       onState: (s) => {
         if (s === 1) {
+          learnDuration();
           if (st.blocked) { st.blocked = false; $('[data-blocked]').hidden = true; }
           if (!st.heard) { st.heard = true; if (st.step === 1 && !st.gistOpen && st.gist == null) paint(); }
         }
@@ -392,6 +405,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
         showYtError();
       },
     });
+    player.ready?.then(() => { if (alive) learnDuration(); }).catch(() => {});
   }
   async function markSkip() {
     const cur = Array.isArray(app.settings.listenSkip) ? app.settings.listenSkip : [];
@@ -419,15 +433,18 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
     try {
       const key = app.db.clipKey(videoId, windowStart);
       let clip = cleanClip(await app.db.getClip(key).catch(() => null));
-      if (!clip && !libVideo?.duration && !st.longOk && player && !st.ytError) {
-        // Unknown length (pasted link, or library video without duration): warn before analysing a long video (Gemini may bill the whole soundtrack per clip).
-        const mins = await Promise.race([player.ready.then(() => Number(player.player?.getDuration?.()) / 60), new Promise((r) => setTimeout(() => r(0), 4000))]).catch(() => 0);
+      const learned = libVideo?.duration ? 0 : knownDur();
+      if (!clip && !libVideo?.duration && !st.longOk && (learned > 0 || (player && !st.ytError))) {
+        // Not a curated library length (pasted link, or library video without duration): warn before analysing a long video
+        // (Gemini may bill the whole soundtrack per clip). Uses the length learned from the player before, else asks the player.
+        const mins = learned > 0 ? learned / 60
+          : await Promise.race([player.ready.then(() => { learnDuration(); return Number(player.player?.getDuration?.()) / 60; }), new Promise((r) => setTimeout(() => r(0), 4000))]).catch(() => 0);
         if (mins > 20) { analysing = false; st.error = Object.assign(coded('long video', 'long_video'), { minutes: mins }); if (alive) paint(); return; }
       }
       if (!clip) {
         const m = await loadListenAI();
         const ai = await app.loadAI().catch(() => null);
-        const win = L.windowFor(windowStart, libVideo?.duration || 0);
+        const win = L.windowFor(windowStart, knownDur());
         const raw0 = await m.analyzeClip({
           apiKey: app.settings.apiKey, model: app.settings.model || ai?.DEFAULT_MODEL || undefined,
           videoId, windowStart: win.windowStart, windowEnd: win.windowEnd,
@@ -451,7 +468,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       if (st.ytError) return;
       if (e?.code === 'no_speech' && allowAutoNext && !st.autoNext) {
         st.autoNext = true;
-        const nw = L.nextWindow({ end: windowStart + L.WINDOW_SEC }, libVideo?.duration || 0);
+        const nw = L.nextWindow({ end: windowStart + L.WINDOW_SEC }, knownDur());
         if (nw) {
           windowStart = nw.windowStart;
           history.replaceState(null, '', `#/listen/v/${encodeURIComponent(videoId)}/${windowStart}`);
@@ -518,13 +535,14 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       app.toast(`Couldn’t save this clip to your history: ${e?.message || e}`, { kind: 'error' });
     }
     sfx('complete');
+    import('../decor.js').then((d) => d.stamp(null, 'done', { app, delay: 420 })).catch(() => {});
     st.step = 6;
     paint();
     window.scrollTo(0, 0);
   }
 
   async function nextClip() {
-    const dur = libVideo?.duration || Number(player?.player?.getDuration?.()) || 0;
+    const dur = knownDur() || Number(player?.player?.getDuration?.()) || 0;
     const nw = L.nextWindow(st.clip, dur);
     if (!nw) { app.toast('That was the end of the video. Pick another clip.'); app.navigate('#/listen'); return; }
     app.navigate(`#/listen/v/${encodeURIComponent(videoId)}/${nw.windowStart}`);
@@ -631,14 +649,14 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
     else if (b.matches('[data-retry]')) { st.autoNext = false; analyse(); }
     else if (b.matches('[data-longok]')) { st.longOk = true; st.error = null; analyse(); }
     else if (b.matches('[data-later]')) {
-      const nw = L.nextWindow({ end: windowStart + L.WINDOW_SEC }, libVideo?.duration || 0);
+      const nw = L.nextWindow({ end: windowStart + L.WINDOW_SEC }, knownDur());
       if (!nw) { app.toast('That was the end of the video.'); return; }
       app.navigate(`#/listen/v/${encodeURIComponent(videoId)}/${nw.windowStart}`);
     } else if (b.matches('[data-cancel]')) { abort?.abort(); }
     else if (b.matches('[data-skipnext]')) {
       const { suggestClip } = L;
       const pick = suggestClip({ videos: lib.videos, channels: lib.channels, log: app.langListenLog(), level: app.settings.level,
-        goals: app.settings.lessonGoals || [], skip: app.settings.listenSkip || [], exclude: [videoId] });
+        goals: app.settings.lessonGoals || [], skip: app.settings.listenSkip || [], exclude: [videoId], durations: app.settings.listenDurations });
       if (pick) app.navigate(`#/listen/v/${encodeURIComponent(pick.video.id)}/${Math.max(0, Math.floor(Number(pick.video.start) || 0))}`);
       else app.navigate('#/listen');
     }

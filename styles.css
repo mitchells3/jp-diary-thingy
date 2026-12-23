@@ -88,7 +88,9 @@ button { cursor: pointer; }
 .small { font-size: 0.85rem; }
 .center { text-align: center; }
 .grow { flex: 1; min-width: 0; }
-:focus-visible { outline: 2.5px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+/* One focus ring everywhere; it follows each control's own shape (no forced radius — round buttons stay round). */
+:focus-visible { outline: 2.5px solid var(--accent); outline-offset: 2px; }
+a:not([class]):focus-visible { border-radius: 4px; }
 
 /* ---------- layout ---------- */
 #app { min-height: 100vh; min-height: 100dvh; }
@@ -831,3 +833,134 @@ details.tg-group { border-top: none; padding-top: 0; }
 .mk-item { position: relative; }
 .mk-times { position: absolute; top: 8px; right: 10px; font-size: 0.78rem; font-weight: 800; padding: 1px 8px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
 .mk-item[data-n]:not([data-n="1"]) .diff-before { padding-right: 44px; }
+
+
+/* =====================================================================================================
+   v7 decor — a Japanese paper diary: washi, ink, hanko, stationery. Decorative only; text contrast unchanged.
+   (js/decor.js adds .decor-stamp / .decor-petals / .brand-season; everything else here is pure CSS.)
+   ===================================================================================================== */
+:root {
+  --tape: rgba(47, 93, 138, 0.34);           /* washi tape tint — follows the season (html[data-season]) */
+  --seal: #c23a2e;                            /* hanko vermilion */
+  --fiber: rgba(130, 105, 70, 0.07);
+}
+@media (prefers-color-scheme: dark) { :root { --tape: rgba(134, 172, 217, 0.32); --seal: #e0644f; --fiber: rgba(255, 240, 220, 0.035); } }
+html[data-season="spring"] { --tape: rgba(222, 120, 150, 0.38); }
+html[data-season="summer"] { --tape: rgba(110, 130, 210, 0.36); }
+html[data-season="autumn"] { --tape: rgba(210, 95, 50, 0.36); }
+html[data-season="winter"] { --tape: rgba(80, 130, 180, 0.32); }
+html[data-season="newyear"] { --tape: rgba(200, 60, 50, 0.34); }
+
+/* washi paper: a few faint kozo fibres over the warm background (one tiny SVG tile, no filters) */
+body {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' fill='none' stroke='%23826946' stroke-opacity='.07' stroke-width='.7' stroke-linecap='round'%3E%3Cpath d='M12 30c20-6 38 4 60-2M150 18c12 10 30 8 44 20M40 120c10 14 34 18 52 12M170 150c-8 18-2 34 12 46M100 200c24-8 46-2 66 6M8 190c14-6 22 6 34 2M200 90c10 4 20-2 30 6M120 70c6 12 18 16 30 14'/%3E%3C/svg%3E");
+  background-size: 240px 240px;
+}
+@media (prefers-color-scheme: dark) {
+  body { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' fill='none' stroke='%23fff0dc' stroke-opacity='.04' stroke-width='.7' stroke-linecap='round'%3E%3Cpath d='M12 30c20-6 38 4 60-2M150 18c12 10 30 8 44 20M40 120c10 14 34 18 52 12M170 150c-8 18-2 34 12 46M100 200c24-8 46-2 66 6M8 190c14-6 22 6 34 2M200 90c10 4 20-2 30 6M120 70c6 12 18 16 30 14'/%3E%3C/svg%3E"); }
+}
+
+/* washi-tape swatch before section headers */
+.section-title::before {
+  content: ""; display: inline-block; flex: none; width: 16px; height: 8px; margin-right: 8px; vertical-align: 1px;
+  background: repeating-linear-gradient(-45deg, var(--tape) 0 3px, transparent 3px 5px), var(--tape);
+  background-blend-mode: normal; opacity: 0.85; transform: rotate(-6deg);
+  clip-path: polygon(0 0, 12% 12%, 25% 0, 38% 12%, 50% 0, 62% 12%, 75% 0, 88% 12%, 100% 0, 100% 100%, 88% 88%, 75% 100%, 62% 88%, 50% 100%, 38% 88%, 25% 100%, 12% 88%, 0 100%);
+}
+/* a strip of tape holding the day's prompt page, and the corner of each flashcard */
+.prompt-card::after, .flashcard::before {
+  content: ""; position: absolute; pointer-events: none; height: 16px;
+  background: repeating-linear-gradient(90deg, transparent 0 7px, rgba(255, 255, 255, 0.22) 7px 9px), var(--tape);
+  clip-path: polygon(0 0, 4% 18%, 0 36%, 4% 54%, 0 72%, 4% 90%, 0 100%, 100% 100%, 96% 82%, 100% 64%, 96% 46%, 100% 28%, 96% 10%, 100% 0);
+}
+.prompt-card::after { top: -7px; left: calc(50% - 34px); width: 68px; transform: rotate(-2.5deg); }
+.flashcard { position: relative; }
+.flashcard::before { top: 10px; left: -12px; width: 58px; transform: rotate(-38deg); opacity: 0.9; }
+.flashcard { overflow: hidden; }
+
+/* lined paper under the diary transcript and the natural rewrite (lines sit exactly on each text line) */
+.transcript { box-shadow: inset 1.5px 0 0 var(--margin-line); padding-left: 10px; }
+.sentence-text, .rewrite {
+  background-image: linear-gradient(to bottom, transparent calc(100% - 1px), var(--rule) calc(100% - 1px));
+  background-size: 100% 1.75em; background-repeat: repeat-y;
+}
+.rewrite { background-size: 100% 1.85em; }
+
+/* ink-brush stroke under the current tab */
+.tab.active::after {
+  content: ""; position: absolute; left: 50%; bottom: 0; width: 30px; height: 5px; transform: translateX(-50%);
+  background: currentColor; opacity: 0.85;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 8'%3E%3Cpath d='M1 5.2C8 3.4 20 2.4 32 2.8s21 1.1 27 2.3c.7.2.6 1-.1 1.1C51 6.8 40 6.4 30 6.3S10 6.5 2.3 7c-1.1.1-1.8-1.4-1.3-1.8z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 8'%3E%3Cpath d='M1 5.2C8 3.4 20 2.4 32 2.8s21 1.1 27 2.3c.7.2.6 1-.1 1.1C51 6.8 40 6.4 30 6.3S10 6.5 2.3 7c-1.1.1-1.8-1.4-1.3-1.8z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+
+/* calendar: a finished day is a small round seal (double ring, slightly askew like a real stamp) */
+.cal-cell.lv-1, .cal-cell.lv-2, .cal-cell.lv-3 {
+  border-radius: 50%;
+  background-image: radial-gradient(circle, transparent 60%, color-mix(in srgb, currentColor 24%, transparent) 61% 64%, transparent 65%);
+}
+.cal-grid .cal-cell.lv-1:nth-child(3n), .cal-grid .cal-cell.lv-2:nth-child(3n), .cal-grid .cal-cell.lv-3:nth-child(3n) { transform: rotate(-4deg); }
+.cal-grid .cal-cell.lv-1:nth-child(3n+1), .cal-grid .cal-cell.lv-2:nth-child(3n+1), .cal-grid .cal-cell.lv-3:nth-child(3n+1) { transform: rotate(3deg); }
+.cal-legend .lv-1, .cal-legend .lv-3 { border-radius: 50%; }
+
+/* empty states: an open notebook, a brush and a little seal */
+.empty::before {
+  content: ""; display: block; width: 64px; height: 48px; margin: 0 auto 8px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 48' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke='%23a3967f' stroke-width='1.8'%3E%3Cpath d='M5 10c8-3 18-3 27 2 9-5 19-5 27-2v30c-8-3-18-3-27 2-9-5-19-5-27-2z'/%3E%3Cpath d='M32 12v30'/%3E%3Cpath d='M10 19c5-1.4 11-1.2 17 .8M10 25c5-1.4 11-1.2 17 .8M10 31c4-1 8-1 12 0' stroke-width='1.2' stroke-opacity='.7'/%3E%3C/g%3E%3Cpath d='M41 36 55 9' stroke='%236f675c' stroke-width='2.4'/%3E%3Cpath d='M41 36l-2 6 5-4z' fill='%232f5d8a'/%3E%3Ccircle cx='48' cy='31' r='5' stroke='%23c23a2e' stroke-width='1.6' stroke-opacity='.75'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+@media (prefers-color-scheme: dark) {
+  .empty::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 48' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke='%237a7062' stroke-width='1.8'%3E%3Cpath d='M5 10c8-3 18-3 27 2 9-5 19-5 27-2v30c-8-3-18-3-27 2-9-5-19-5-27-2z'/%3E%3Cpath d='M32 12v30'/%3E%3Cpath d='M10 19c5-1.4 11-1.2 17 .8M10 25c5-1.4 11-1.2 17 .8M10 31c4-1 8-1 12 0' stroke-width='1.2' stroke-opacity='.7'/%3E%3C/g%3E%3Cpath d='M41 36 55 9' stroke='%23a69d8f' stroke-width='2.4'/%3E%3Cpath d='M41 36l-2 6 5-4z' fill='%2386acd9'/%3E%3Ccircle cx='48' cy='31' r='5' stroke='%23e0644f' stroke-width='1.6' stroke-opacity='.8'/%3E%3C/svg%3E"); }
+}
+
+/* 話 logo: a tiny seasonal mark in its corner (sakura / hydrangea / momiji / snow / plum) */
+.appbar-brand { position: relative; }
+.brand-season {
+  position: absolute; right: -5px; bottom: -5px; width: 15px; height: 15px; padding: 1.5px; border-radius: 50%;
+  background: var(--bg); color: var(--seal); line-height: 0; pointer-events: none;
+}
+.brand-season[data-season="spring"] { color: #e07a9a; }
+.brand-season[data-season="summer"] { color: #7088d4; }
+.brand-season[data-season="autumn"] { color: #d0552c; }
+.brand-season[data-season="winter"] { color: #6f98c4; }
+.brand-season[data-season="newyear"] { color: #d23f5f; }
+@media (prefers-color-scheme: dark) { .brand-season[data-season="winter"] { color: #a9c4e2; } }
+
+/* hanko seal pressed onto the page (js/decor.js stamp()) */
+.decor-stamp {
+  position: fixed; z-index: 45; width: 92px; height: 92px; color: var(--seal); pointer-events: none;
+  opacity: 0.9; transform: rotate(var(--tilt, -8deg));
+  animation: decor-stamp-down 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+  transition: opacity 0.6s ease, transform 0.6s ease;
+}
+@media (prefers-color-scheme: light) { .decor-stamp { mix-blend-mode: multiply; } }
+.decor-stamp.still { animation: none; }
+.decor-stamp.out { opacity: 0; transform: rotate(var(--tilt, -8deg)) scale(1.05); }
+@keyframes decor-stamp-down {
+  0% { opacity: 0; transform: rotate(calc(var(--tilt, -8deg) - 10deg)) scale(1.7); }
+  60% { opacity: 0.95; transform: rotate(var(--tilt, -8deg)) scale(0.93); }
+  100% { opacity: 0.9; transform: rotate(var(--tilt, -8deg)) scale(1); }
+}
+
+/* seasonal petals (js/decor.js petals()) — transform/opacity only, removed after ~4 s */
+.decor-petals { position: fixed; inset: 0; z-index: 44; pointer-events: none; overflow: hidden; contain: strict; }
+.decor-petals i {
+  position: absolute; top: -26px; display: block; will-change: transform, opacity;
+  animation-name: decor-petal-fall; animation-timing-function: cubic-bezier(0.35, 0.1, 0.6, 1); animation-fill-mode: both;
+}
+.decor-petals svg { display: block; }
+@keyframes decor-petal-fall {
+  0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(0deg); }
+  10% { opacity: 0.95; }
+  80% { opacity: 0.85; }
+  100% { opacity: 0; transform: translate3d(var(--dx, 0), 72vh, 0) rotate(var(--rot, 180deg)); }
+}
+.dp-sakura svg { fill: #f3b6c8; } .dp-sakura i:nth-child(3n) svg { fill: #f7cfdb; }
+.dp-momiji svg { fill: #d6542c; } .dp-momiji i:nth-child(2n) svg { fill: #e8923a; } .dp-momiji i:nth-child(5n) svg { fill: #b8402a; }
+.dp-snow svg { fill: #eef3f9; stroke: #a9bdd3; stroke-width: 1.2; }
+.dp-plum svg { fill: #d6476b; } .dp-plum i:nth-child(2n) svg { fill: #f2f0ea; stroke: #d6476b; stroke-width: 1; }
+.dp-ajisai svg { fill: #8fa3e0; } .dp-ajisai i:nth-child(2n) svg { fill: #b392d8; }
+@media (prefers-color-scheme: dark) { .dp-snow svg { fill: #e9eef5; stroke: none; opacity: 0.85; } }
+@media (prefers-reduced-motion: reduce) {
+  .decor-petals { display: none; }
+  .decor-stamp { animation: none; }
+}

@@ -1,9 +1,11 @@
 // session.js — 練習 live chat (#/practice/<id>) and the read-only summary of an ended session.
 // All model/user text is rendered via html`` (auto-escaped) or textContent — never raw.
-import { html, raw, formatDateJa, formatTime, formatDuration, averageScore, completedUserTurns, isCompletedUserTurn, diffChars } from '../util.js';
+import { html, raw, formatDateJa, formatTime, formatDuration, averageScore, completedUserTurns, isCompletedUserTurn, MISTAKE_LABEL } from '../util.js';
 import { speak, stopSpeaking, isTTSAvailable, styleForScenario } from '../tts.js';
 import { icons } from './icons.js';
 import { createRepeatHost, stopAllRepeats, isRepeatRecording } from '../repeat.js';
+import { createTutorHost, diffRows, inlineDiff, severityTag } from './tutor.js';
+import { groupTurnMistakes, inferSeverity } from '../feedback.js';
 
 const REC_ERRORS = {
   permission: 'Microphone access is blocked. On iPhone: Settings → Apps → Safari (or this app) → Microphone, or tap “aA” → Website Settings → Microphone → Allow. You can still type.',
@@ -41,13 +43,7 @@ export function patternStatuses(prep, turns) {
   return out;
 }
 
-function diffView(a, b) {
-  const parts = diffChars(a, b);
-  const before = parts.filter((p) => p.type !== 'ins').map((p) => p.type === 'del' ? html`<del>${p.text}</del>` : html`<span>${p.text}</span>`);
-  const after = parts.filter((p) => p.type !== 'del').map((p) => p.type === 'ins' ? html`<ins>${p.text}</ins>` : html`<span>${p.text}</span>`);
-  return html`<div class="diff"><div class="diff-row diff-before" lang="ja"><span class="diff-mark" aria-label="You said">✕</span><span>${before}</span></div>
-    <div class="diff-row diff-after" lang="ja"><span class="diff-mark" aria-label="Better">○</span><span>${after}</span></div></div>`;
-}
+const diffView = diffRows; // v7: readable chunks (js/feedback.js chunkDiff)
 
 function scoreBars(scores) {
   const avg = averageScore(scores);
@@ -95,6 +91,10 @@ export async function render(root, app, id) {
   // "Say it again" controls under corrections (kept alive across repaints).
   const repeats = createRepeatHost(app, { style: voiceStyle(), context: 'session' });
   let fixesOpen = false;
+  // v7: "Ask why?" tutor — threads stored on session.tutor
+  const tutor = createTutorHost(app, { kind: 'session', id: s.id });
+  const turnCtx = (t, c) => ({ original: t.ja, corrected: c.corrected, explanation: c.note || '', type: c.type, severity: inferSeverity({ ...c, explanation: c.note }),
+    source: 'session', scenario: s.scenario?.titleEn || '', register: s.scenario?.register || '' });
 
   // ---------- fragments ----------
   function headerHtml(live) {
@@ -180,8 +180,10 @@ export async function render(root, app, id) {
         ${t.ja ? html`<p lang="ja" class="msg-ja">${t.ja}</p>` : html`<p class="msg-ja muted small">${t.pending || t.error ? 'voice reply' : '(unclear)'}</p>`}
       </div>
       <div class="msg-meta">${status}</div>
+      ${done && needsFix && !open ? html`<button type="button" class="turn-diff" data-fix="${k}" aria-label="Correction: ${c.corrected}. Tap for details">${inlineDiff(t.ja, c.corrected)}</button>` : ''}
       ${done && open ? html`<div class="fix-panel">
-        ${needsFix ? html`${diffView(t.ja, c.corrected)}${c.note ? html`<p class="explain">${c.type && c.type !== 'none' ? html`<span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ` : ''}${c.note}</p>` : ''}${raw(repeats.slot(`fix:${k}`, { ja: c.corrected }))}`
+        ${needsFix ? html`${diffView(t.ja, c.corrected)}${c.note ? html`<p class="explain">${c.type && c.type !== 'none' ? html`<span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ` : ''}${c.note}</p>` : ''}
+          <div class="fb-foot">${severityTag(inferSeverity({ ...c, explanation: c.note }))}${raw(tutor.button(turnCtx(t, c)))}</div>${raw(repeats.slot(`fix:${k}`, { ja: c.corrected }))}`
           : html`<p class="explain"><b class="ok-text">Natural — nothing to fix.</b>${c?.note ? html` ${c.note}` : ''}</p>`}
         ${pron.length ? html`<ul class="pron-list">${pron.map((p) => html`<li><b lang="ja">${p.word}</b> — ${p.issue}${p.tip ? html`<br><span class="tip">Tip: ${p.tip}</span>` : ''}</li>`)}</ul>` : ''}
         ${pats.length ? html`<ul class="pat-list">${pats.map((p) => html`<li><span class="${p.correct ? 'ok-text' : 'warn-text'}">${p.correct ? '✓' : '△'}</span> <b lang="ja">${p.ja}</b>${p.note ? html` — ${p.note}` : ''}</li>`)}</ul>` : ''}
@@ -542,6 +544,7 @@ export async function render(root, app, id) {
           return html`<li class="pr pr-${v[0]}"><span class="pr-mark" aria-label="${v[2]}">${v[1]}</span><div><b lang="ja">${p.ja}</b>${p.targetId ? html` <span class="tkind" lang="ja">目標</span>` : ''}
             ${p.note ? html`<p class="small muted">${p.note}</p>` : ''}</div></li>`;
         })}</ul></section>` : ''}
+      ${groupsHtml()}
       ${fixesHtml()}
       <section class="card"><h2 class="card-title">Added for you</h2>
         <p class="added-row">${raw(small(icons.review))}<span><b>${newCards}</b> new review card${newCards === 1 ? '' : 's'}${newCards ? html` · <a href="#/review">Review →</a>` : ''}</span></p>
@@ -557,6 +560,23 @@ export async function render(root, app, id) {
         <button class="btn btn-danger-ghost" data-delsession>${raw(icons.trash)} Delete</button>
       </section>
       <p class="muted small center">AI feedback can be wrong — trust your teacher and your ears.</p>`;
+  }
+  /** v7 summary: this session's corrections grouped by mistake type (most serious first), each with "Ask why?". */
+  function groupsHtml() {
+    const groups = groupTurnMistakes(s.turns);
+    if (!groups.length) return '';
+    const total = groups.reduce((n, g) => n + g.count, 0);
+    return html`<section class="card fbg-groups"><h2 class="card-title">Mistakes by type <span lang="ja" class="muted">間違いの種類</span></h2>
+      <p class="small muted">${total} correction${total === 1 ? '' : 's'} · most important first</p>
+      ${groups.map((g) => html`<div class="fbg-group" data-fbgroup="${g.type}">
+        <h3 class="fbg-head"><span>${(MISTAKE_LABEL[g.type] || [])[1] || g.type}</span> <span lang="ja" class="muted small">${(MISTAKE_LABEL[g.type] || [])[0] || ''}</span>
+          <span class="fbg-count">×${g.count}</span>${severityTag(g.severity)}</h3>
+        <ul class="fbg-list">${g.items.map((it) => {
+          const t = s.turns[it.index];
+          return html`<li><p class="fbg-line">${inlineDiff(it.original, it.corrected)}</p>${it.note ? html`<p class="small muted">${it.note}</p>` : ''}
+            <div class="fb-foot">${raw(tutor.button(turnCtx(t, t.correction)))}</div></li>`;
+        })}</ul></div>`)}
+    </section>`;
   }
   /** Summary: every corrected sentence from this session, to say again (collapsed). */
   function fixesHtml() {
@@ -608,6 +628,7 @@ export async function render(root, app, id) {
     if (speakingKey) { stopSpeaking(); speakingKey = null; repaint(); }
   });
   root.addEventListener('click', async (ev) => {
+    if (tutor.handle(ev)) return;
     const b = ev.target.closest('button, a');
     if (!b) return;
     if (b.matches('[data-back]')) {
@@ -690,7 +711,7 @@ export async function render(root, app, id) {
     stopSpeaking(); stopPlayer(); speakingKey = null;
     try {
       const r = await app.endSession(s.id);
-      if (alive && r?.session?.status === 'summarized') SFX?.play('complete', { app });
+      if (alive && r?.session?.status === 'summarized') { SFX?.play('complete', { app }); import('../decor.js').then((d) => d.stamp(null, 'complete', { app, delay: 420 })).catch(() => {}); }
       if (alive && r?.newCards) app.toast(`${r.newCards} new review card${r.newCards > 1 ? 's' : ''} added.`);
     } catch (e) {
       if (alive) app.toast(app.friendlyTurnError(e, 'summary'), { kind: 'error' });
@@ -724,6 +745,7 @@ export async function render(root, app, id) {
     alive = false;
     offs.forEach((f) => f());
     repeats.destroy();
+    tutor.destroy();
     cancelRec();
     stopSpeaking();
     stopPlayer();

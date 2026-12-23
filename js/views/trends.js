@@ -3,6 +3,7 @@ import { html, formatDateShort, weekKey, addDays, localDateStr, round } from '..
 import { lineChart, barChart } from '../charts.js';
 import { emptyState } from './common.js';
 import { listenStats, MISSED_TIP } from './listen-core.js';
+import { pickDrills, statsSummary, PRON_STATS_KEY } from '../pron.js';
 
 const SCORE_SERIES = [
   ['grammar', 'Grammar'], ['vocabulary', 'Vocabulary'], ['fluency', 'Fluency'],
@@ -53,17 +54,32 @@ export async function render(root, app) {
     if (c) charts.push(barChart(c, { labels: ls.weeks.map((w) => formatDateShort(w.week)), values: ls.weeks.map((w) => w.count), format: (v) => `${Math.round(v)}` }));
   };
 
+  // 音 Sounds (minimal-pair drills): what your diary flags most + per-contrast accuracy (settings.pronStats)
+  const sndStats = statsSummary(app.settings?.[PRON_STATS_KEY]);
+  const sndPicks = pickDrills({ entries, stats: app.settings?.[PRON_STATS_KEY] });
+  const sndTried = sndPicks.filter((d) => sndStats[d.id]);
+  const sndFlag = sndPicks.filter((d) => d.count > 0).slice(0, 3);
+  const soundsCard = html`<section class="card snd-trends" data-sounds-trends>
+      <h2 class="card-title"><span lang="ja">音</span> Sounds to practise</h2>
+      ${sndFlag.length ? html`<p class="small">From your diary feedback: ${sndFlag.map((d, i) => html`${i ? ', ' : ''}<a href="#/sounds/${d.id}">${d.label.toLowerCase()}</a> (${d.count}×)`)}</p>`
+        : html`<p class="small muted">Minimal-pair drills (long vowels, っ, pitch accent…) with native recordings where available.</p>`}
+      ${sndTried.length ? html`<ul class="snd-bars">${sndTried.map((d) => html`<li><span>${d.label}</span>
+        <span class="snd-track"><i style="width:${Math.max(4, sndStats[d.id].accuracy || 0)}%"></i></span><b>${sndStats[d.id].accuracy ?? '–'}%</b></li>`)}</ul>
+        <p class="small muted">Accuracy over the last 5 sessions per sound (listening + AI-judged saying).</p>` : ''}
+      <a class="btn btn-secondary btn-small" href="#/sounds${sndFlag[0] ? `/${sndFlag[0].id}` : ''}" data-sounds-link>${sndFlag[0] ? `Practise ${sndFlag[0].label.toLowerCase()}` : 'Open sound drills'}</a>
+    </section>`;
+
   const few = (n) => n < 2 ? html`<p class="muted small few">Only ${n} data point${n === 1 ? '' : 's'} so far — trends appear after a few entries.</p>` : '';
 
   if (!entries.length) {
-    root.innerHTML = String(html`<header class="page-head"><div><p class="eyebrow">Trends</p><h1 lang="ja">成長</h1></div></header>
-      ${ls.total ? emptyState('No diary entries yet', 'Speaking charts appear here once you record.') : emptyState('No entries yet', 'Your progress charts will grow here as you record.')}${listenCard}`);
+    root.innerHTML = String(html`<header class="page-head"><div><p class="eyebrow">Trends</p><h1 lang="ja">成長</h1></div><a class="btn btn-secondary btn-small" href="#/report" data-report-link>This week</a></header>
+      ${ls.total ? emptyState('No diary entries yet', 'Speaking charts appear here once you record.') : emptyState('No entries yet', 'Your progress charts will grow here as you record.')}${listenCard}${soundsCard}`);
     drawListen();
     return () => charts.forEach((c) => c.destroy());
   }
 
   root.innerHTML = String(html`
-    <header class="page-head"><div><p class="eyebrow">Trends</p><h1 lang="ja">成長</h1></div></header>
+    <header class="page-head"><div><p class="eyebrow">Trends</p><h1 lang="ja">成長</h1></div><a class="btn btn-secondary btn-small" href="#/report" data-report-link>This week</a></header>
     ${chartCard('minutes', 'Speaking minutes per week', 'Last 12 weeks')}
     ${withA.length ? html`${chartCard('scores', 'Scores', 'From Gemini feedback, 0–100', SCORE_SERIES.map(([, n], i) => [n, i + 1]))}${few(withA.length)}` : ''}
     ${withM.length ? html`
@@ -72,7 +88,8 @@ export async function render(root, app) {
       ${chartCard('range', 'Pitch range', 'Semitones — under ~4 sounds flat')}` : ''}
     ${withA.length ? chartCard('fillers', 'Fillers per entry', 'ええと, あの, なんか…') : ''}
     ${!withA.length ? html`<div class="card nudge"><p>Score and filler trends need Gemini feedback. <a href="#/settings">Add your API key</a>.</p></div>` : ''}
-    ${listenCard}`);
+    ${listenCard}
+    ${soundsCard}`);
   drawListen();
 
   const cv = (id) => root.querySelector(`[data-chart="${id}"]`);

@@ -181,6 +181,35 @@ export function prefetchSpeech(text, opts = {}) {
   })();
 }
 
+/** Is this line's audio already saved on disk? (no decoding, no AudioContext — safe outside a tap) */
+async function diskHas(key) {
+  if (typeof caches === 'undefined') return false;
+  try { const c = await caches.open(DISK_CACHE); return !!(await c.match(diskUrl(await hashKey(key)))); } catch { return false; }
+}
+/**
+ * Awaitable prefetch for the daily idle prefetch (js/daily.js runPrefetch): saves the line to the clip cache
+ * (25 MB cap, LRU) without playing it and without creating an AudioContext.
+ * -> 'cached' | 'generated' | 'rate_limit' | 'error' | 'skipped'
+ */
+export async function prefetchSpeechQueued(text, opts = {}) {
+  const t = String(text || '').trim();
+  if (!t || !geminiEnabled()) return 'skipped';
+  const key = voiceKey(t, opts);
+  if (audioCache.has(key)) return 'cached';
+  if (inflight.has(key)) { await inflight.get(key).catch(() => null); return 'cached'; }
+  if (await diskHas(key)) return 'cached';
+  try {
+    const out = await generate(key, t, opts);
+    return out ? 'generated' : 'rate_limit'; // null = every voice model is cooling down (quota)
+  } catch (e) {
+    return e?.code === 'rate_limit' || e?.status === 429 ? 'rate_limit' : 'error';
+  }
+}
+/** True when every Gemini voice model is cooling down (quota) — prefetch should not even start. */
+export async function ttsCoolingDown() {
+  try { gem = gem || await import('./gemini-tts.js'); return !!gem.allTTSCoolingDown(); } catch { return false; }
+}
+
 function stopGemini() {
   if (!gemCurrent) return;
   const g = gemCurrent; gemCurrent = null;

@@ -22,6 +22,13 @@ function sourceLink(card, app) {
     const lid = String(id).slice(7);
     return html`<a class="small" href="#/lessons">From a ${lid.includes('.v.') ? 'words lesson' : 'grammar lesson'} →</a>`;
   }
+  if (String(id).startsWith('song:')) return html`<a class="small" href="#/listen/songs/${encodeURIComponent(String(id).slice(5))}">From a song →</a>`;
+  if (String(id).startsWith('pic:')) return html`<a class="small" href="#/listen/pictures/${encodeURIComponent(String(id).slice(4))}">From picture talk →</a>`;
+  if (String(id).startsWith('read:')) return html`<a class="small" href="#/listen/read/${encodeURIComponent(String(id).slice(5))}">From a read →</a>`;
+  if (String(id).startsWith('listen:')) {
+    const vid = String(id).slice(7).split(':');
+    return html`<a class="small" href="#/listen/v/${encodeURIComponent(vid[0] || '')}/${encodeURIComponent(vid[1] || '0')}">From a listening clip →</a>`;
+  }
   if (String(id).startsWith('s-')) {
     const ses = app.sessions?.find((x) => x.id === id);
     return ses ? html`<a class="small" href="#/practice/${encodeURIComponent(id)}">From practice: <span lang="ja">${ses.scenario?.titleJa || ''}</span> →</a>`
@@ -145,6 +152,7 @@ export async function render(root, app, param) {
     current = queue.shift() || null;
     flipped = false;
     if (!current) setTimeout(() => SFX?.play('complete', { app }), 350); // after the grade chime
+    if (!current && done) import('../decor.js').then((d) => d.stamp(null, 'done', { app, delay: 700 })).catch(() => {}); // 済 seal
     app.emit('cards');
     paint();
   }

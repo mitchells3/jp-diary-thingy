@@ -9,6 +9,8 @@ import * as E from '../lessons-engine.js';
 import { icons } from './icons.js';
 import * as player from './lesson-player.js';
 import * as settingsView from './lesson-settings.js';
+import * as M from '../mixed.js'; // v7 mixed review (pure)
+import * as R from '../retention.js'; // v7 "does it stick": comes-back slot + This week card
 
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -68,8 +70,13 @@ export async function lessonData(app, { rebuild = false } = {}) {
   const mistakes = collectMistakes(app.langEntries(), app.langSessions());
   const sentences = E.learnerSentences(app.langEntries(), app.langSessions());
   const progress = app.langProgress();
+  let comeback = null, retention = [];
+  try { // v7: one learned point that isn't sticking comes back (after weak points, before new ones; max one a day)
+    retention = R.grammarRetention({ points: content.points, progress, entries: app.langEntries(), sessions: app.langSessions(), mistakes });
+    comeback = R.comebackFor({ rows: retention, progress, date: today });
+  } catch (e) { console.warn('retention skipped', e); }
   const gq = E.grammarQueue({ points: content.points, progress, mistakes, targets: app.langTargets(), sentences,
-    avoided: E.avoidedPatterns(app.langSessions()) });
+    avoided: E.avoidedPatterns(app.langSessions()), comeback });
   const customIds = E.matchTopics(content.items, ls.topics);
   const vq = E.vocabQueue({ items: content.items, progress, goals: ls.goals, customIds, mistakes, sentences, date: today, goalInfo: content.goals });
 
@@ -99,7 +106,7 @@ export async function lessonData(app, { rebuild = false } = {}) {
     const next = { date: today, sig, grammar: plan.grammar.map(slim), words: plan.words.map(slim), ...(extra ? { extra } : {}) };
     if (JSON.stringify(next) !== JSON.stringify(snap)) await app.setSetting('lessonPlan', next);
   }
-  return { content, ls, today, mode, gq, vq, plan };
+  return { content, ls, today, mode, gq, vq, plan, retention };
 }
 
 /** Replace one grammar point in today's plan (after "I know this"). */
@@ -163,15 +170,49 @@ export async function todaySummary(app) {
   return { grammar: g.map((x) => x.point.title), words: w.length, minutes: d.plan.estMinutes };
 }
 
+/** v7: css/report.css (plan-row "comes back" chip + This week card); index.html may already link it. */
+export function ensureReportCss() {
+  if (typeof document === 'undefined' || document.querySelector('link[href$="css/report.css"]')) return;
+  const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = new URL('../../css/report.css', import.meta.url).href; document.head.appendChild(l);
+}
+/** v7: small "This week" link card → #/report (lessons done, points sticking, points to bring back). */
+function weekCard(app, d) {
+  ensureReportCss();
+  let w = null;
+  try { w = R.weekNumbers({ entries: app.langEntries(), sessions: app.langSessions(), progress: app.langProgress(), cards: app.langCards(), listenLog: app.langListenLog(), today: d.today }); } catch { return ''; }
+  const rows = d.retention || [];
+  const using = rows.filter((r) => r.status === 'using').length;
+  const back = rows.filter((r) => r.status === 'unused' || r.status === 'shaky').length;
+  if (!w.entries && !w.lessons && !w.sessions && !w.clips && !rows.length) return '';
+  const bits = [`${w.lessons} lesson${w.lessons === 1 ? '' : 's'}`, `${w.entries} entr${w.entries === 1 ? 'y' : 'ies'}`];
+  if (rows.length) bits.push(`${using} sticking`);
+  if (back) bits.push(`${back} to bring back`);
+  return html`<a class="card rt-week-card" href="#/report" data-week-card><span class="ls-card-title">This week</span>
+    <span class="small muted">${bits.join(' · ')}</span><span class="rt-week-go" aria-hidden="true">›</span></a>`;
+}
+
 function dateLabel(today) {
   const d = parseLocalDate(today);
   return `${DOW[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}`;
+}
+
+/** v7 "Mixed review" entry: learned patterns shuffled together (js/mixed.js · #/lessons/mixed). */
+function mixedCard(app, d) {
+  const n = M.learnedCount(d.content?.points || [], app.langProgress());
+  if (!n) return '';
+  const res = app.settings.mixedResume;
+  const paused = res && res.v === 1 && res.date === localDateStr() && !res.empty && (res.ans || []).length > 0;
+  return html`<section class="card ls-card ls-mixed" data-mixed-card aria-labelledby="ls-mixed-h">
+    <div class="ls-plan-head"><span id="ls-mixed-h" class="ls-card-title">Mixed review</span><span class="small muted">about ${M.MIXED_MINUTES} min</span></div>
+    <span class="small muted">${n} pattern${n === 1 ? '' : 's'} you’ve learned, shuffled — the ones that get confused side by side.</span>
+    <a class="btn btn-secondary" data-mixed href="#/lessons/mixed">${paused ? 'Resume mixed review' : 'Start mixed review'}</a></section>`;
 }
 
 export async function render(root, app, param) {
   const p = String(param || '');
   if (p === 'settings') return settingsView.render(root, app);
   if (p === 'known') return (await import('./lesson-known.js')).render(root, app);
+  if (p === 'mixed') return (await import('./mixed.js')).render(root, app); // v7 interleaved review
   if (p === 'words') return player.renderWords(root, app);
   if (p.startsWith('grammar/')) return player.renderGrammar(root, app, p.slice('grammar/'.length));
 
@@ -204,6 +245,7 @@ export async function render(root, app, param) {
           <span class="ls-title" lang="${lang}">${x.point.title}${done ? html` <span class="ls-check" aria-label="done">${raw(icons.check)}</span>` : ''}</span>
           <span class="ls-sub">“${x.point.meaning}”</span>
           ${x.source === 'weak' ? html`<span class="ls-why ls-why-weak">Your weak point · ${x.reason}</span>`
+            : x.source === 'comeback' ? html`<span class="ls-why ls-why-back" data-comeback>Comes back · ${x.reason}</span>`
             : html`<span class="ls-why">Next in Tae Kim order${x.point.level ? ` · ${x.point.level}` : ''}</span>`}
           ${r ? html`<span class="ls-resume small">Paused at step ${r.step} of 7</span>` : ''}
         </div></div>`;
@@ -249,13 +291,15 @@ export async function render(root, app, param) {
           : html`<p class="muted">You’ve covered everything for your goals here — nice. Add a goal or topic to get more.</p>
             <a class="btn btn-secondary" href="#/lessons/settings">Lesson settings</a>`}
       </section>
+      ${mixedCard(app, d)}
       ${coming.length ? html`<section class="card ls-coming" aria-labelledby="ls-coming-h">
         <span id="ls-coming-h" class="ls-card-title">Coming up</span><span class="small muted">Tap one to learn it now.</span>
         <ul>${coming.map((x) => html`<li><a href="#/lessons/grammar/${encodeURIComponent(x.id)}" lang="${lang}">${x.point.title}</a>
           <span class="small ${x.source === 'weak' ? 'ls-warm' : 'muted'}">${x.reason}</span></li>`)}</ul>
       </section>` : ''}
       ${noKey ? html`<p class="small muted ls-note">No Gemini key: lessons use the built-in examples and checks. Add a key in <a href="#/settings">Settings</a> for personal stories and spoken-answer checks.</p>` : ''}
-      <div class="ls-pace"><span>${ls.minutes >= 20 ? '20+' : ls.minutes} min a day · Goals: ${goalNames.join(', ') || 'none'}</span><a href="#/lessons/settings">Change</a></div>`);
+      <div class="ls-pace"><span>${ls.minutes >= 20 ? '20+' : ls.minutes} min a day · Goals: ${goalNames.join(', ') || 'none'}</span><a href="#/lessons/settings">Change</a></div>
+      ${weekCard(app, d)}`);
   }
   const repaint = () => { paint().catch((e) => { console.error(e); }); };
   root.addEventListener('click', async (ev) => {

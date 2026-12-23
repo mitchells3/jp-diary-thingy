@@ -4,9 +4,10 @@
 // progress (id = content id; v3 — 授業 lesson progress per grammar point / word, index 'kind').
 // clips (id = `${videoId}:${windowStart}`; v4 — 聴解 cached Gemini clip analyses, index 'videoId'),
 // listenLog (id; v4 — finished listening clips, index 'date').
+// readings (id; v5 — 多読 graded readings: the generated text + whether/when it was finished, index 'date').
 
 const DB_NAME = 'hanashi-nikki';
-export const DB_VERSION = 4;
+export const DB_VERSION = 5;
 
 /**
  * Every object store with its options and the DB version that introduced it. Upgrades are purely additive:
@@ -22,6 +23,7 @@ export const STORES = [
   { name: 'progress', since: 3, keyPath: 'id', indexes: [['kind', 'kind']] },
   { name: 'clips', since: 4, keyPath: 'id', indexes: [['videoId', 'videoId']] },
   { name: 'listenLog', since: 4, keyPath: 'id', indexes: [['date', 'date']] },
+  { name: 'readings', since: 5, keyPath: 'id', indexes: [['date', 'date']] },
 ];
 
 /**
@@ -76,6 +78,10 @@ export const DEFAULT_SETTINGS = {
   listenRate: 1,                // playback speed 0.75 | 1 | 1.25
   sfx: true,                    // sound effects on/off (js/sfx.js)
   sfxVolume: 0.5,               // 0..1
+  // v7: 多読 graded reading
+  readFurigana: 'new',          // 'all' | 'new' (only new / recently learned words) | 'off'
+  readKind: 'story',            // last genre picked
+  readLength: 'short',          // 'short' | 'medium'
 };
 
 export class StorageError extends Error {
@@ -207,6 +213,16 @@ export const getListenLog = () => tx(['listenLog'], 'readonly', (t) => reqP(stor
 export const putListenLog = (r) => tx(['listenLog'], 'readwrite', (t) => reqP(store(t, 'listenLog').put(r)));
 export const deleteListenLog = (id) => tx(['listenLog'], 'readwrite', (t) => reqP(store(t, 'listenLog').delete(id)));
 
+// ---------- 多読 graded reading (v5) ----------
+export const getAllReadings = () => tx(['readings'], 'readonly', (t) => reqP(store(t, 'readings').getAll()))
+  .then((list) => list.sort((a, b) => a.createdAt - b.createdAt));
+export const getReading = (id) => tx(['readings'], 'readonly', (t) => reqP(store(t, 'readings').get(id)));
+export const putReading = (r) => tx(['readings'], 'readwrite', (t) => reqP(store(t, 'readings').put(r)));
+export const deleteReading = (id) => tx(['readings'], 'readwrite', (t) => reqP(store(t, 'readings').delete(id)));
+/** Pure. Is this a storable reading record? (import validation) */
+export const isReadingRecord = (r) => !!r && typeof r.id === 'string' && !!r.id && Number.isFinite(Number(r.createdAt))
+  && !!r.text && Array.isArray(r.text.paragraphs);
+
 // ---------- cards ----------
 export const getAllCards = () => tx(['cards'], 'readonly', (t) => reqP(store(t, 'cards').getAll()));
 export const putCard = (c) => tx(['cards'], 'readwrite', (t) => reqP(store(t, 'cards').put(c)));
@@ -266,16 +282,17 @@ function base64ToBlob(b64, type) {
 
 /** Build the export as a Blob (streamed in parts so we never hold one giant string). */
 export async function exportAll() {
-  const [entries, cards, settings, sessions, progress, clips, listenLog] = await Promise.all([getAllEntries(), getAllCards(), getSettings(), getAllSessions(), getAllProgress(),
-    getAllClips().catch(() => []), getListenLog().catch(() => [])]);
+  const [entries, cards, settings, sessions, progress, clips, listenLog, readings] = await Promise.all([getAllEntries(), getAllCards(), getSettings(), getAllSessions(), getAllProgress(),
+    getAllClips().catch(() => []), getListenLog().catch(() => []), getAllReadings().catch(() => [])]);
   const { apiKey, lessonResume, ...safeSettings } = settings; // never export the key (or half-finished lesson state)
-  const parts = [`{"app":"hanashi-nikki","version":4,"exportedAt":${Date.now()},`,
+  const parts = [`{"app":"hanashi-nikki","version":5,"exportedAt":${Date.now()},`,
     `"settings":${JSON.stringify(safeSettings)},`,
     `"entries":${JSON.stringify(entries)},`,
     `"sessions":${JSON.stringify(sessions)},`,
     `"progress":${JSON.stringify(progress)},`,
     `"clips":${JSON.stringify(clips)},`,
     `"listenLog":${JSON.stringify(listenLog)},`,
+    `"readings":${JSON.stringify(readings)},`,
     `"cards":${JSON.stringify(cards)},"audio":[`];
   let first = true;
   const audioIds = [...new Set([...entries.map((e) => e.audioId), ...sessions.flatMap(sessionAudioIds)])].filter(Boolean);
@@ -295,7 +312,7 @@ export async function importAll(data) {
   if (!data || data.app !== 'hanashi-nikki' || !Array.isArray(data.entries)) {
     throw new StorageError('That file is not a Hanashi Nikki export.', 'format');
   }
-  let entries = 0, cards = 0, audio = 0, sessions = 0, progress = 0, clips = 0, listenLog = 0;
+  let entries = 0, cards = 0, audio = 0, sessions = 0, progress = 0, clips = 0, listenLog = 0, readings = 0;
   for (const a of data.audio || []) {
     if (!a?.id || typeof a.data !== 'string') continue;
     await putAudio({ id: a.id, blob: base64ToBlob(a.data, a.mimeType), mimeType: a.mimeType });
@@ -324,6 +341,11 @@ export async function importAll(data) {
     if (valid.length) await tx(['listenLog'], 'readwrite', (t) => { valid.forEach((r) => store(t, 'listenLog').put(r)); });
     listenLog = valid.length;
   }
+  if (Array.isArray(data.readings)) {
+    const valid = data.readings.filter(isReadingRecord);
+    if (valid.length) await tx(['readings'], 'readwrite', (t) => { valid.forEach((r) => store(t, 'readings').put(r)); });
+    readings = valid.length;
+  }
   if (Array.isArray(data.cards)) {
     const valid = data.cards.filter((c) => c?.id && c.front);
     if (valid.length) await putCards(valid);
@@ -335,7 +357,7 @@ export async function importAll(data) {
       await setSetting(k, v);
     }
   }
-  return { entries, cards, audio, sessions, progress, clips, listenLog };
+  return { entries, cards, audio, sessions, progress, clips, listenLog, readings };
 }
 
 export async function deleteAll() {

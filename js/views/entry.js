@@ -1,11 +1,14 @@
 // entry.js — entry detail: player, contour chart, scores, transcript + corrections, notes.
 // Everything from Gemini is untrusted: rendered only through html`` (auto-escaped) or textContent.
 import { MASTER_AFTER as T_MASTER } from '../targets.js';
-import { html, raw, formatDateJa, formatTime, formatDuration, round, diffChars, averageScore, isQualifying } from '../util.js';
+import { html, raw, formatDateJa, formatTime, formatDuration, round, averageScore, isQualifying } from '../util.js';
 import { contourChart } from '../charts.js';
 import { icons } from './icons.js';
 import { statusPill } from './common.js';
 import { createRepeatHost, splitSentences, stopAllRepeats } from '../repeat.js';
+import { contrastForNote } from '../content/ja-pairs.js';
+import { createTutorHost, diffRows, severityTag } from './tutor.js';
+import { chunkDiff, attachCorrections, correctionSpans, rankPronunciation, inferSeverity, SEVERITY_LABEL } from '../feedback.js';
 
 // Sound effects (lazy; silent if js/sfx.js can't load).
 let SFX = null;
@@ -24,6 +27,8 @@ const PRON_LABEL = { long_vowel: 'long vowel', sokuon: 'small っ', n: 'ん', r:
   vowel: 'vowel', devoicing: 'devoicing', other: 'other' };
 
 const ts = (sec) => formatDuration(sec);
+/** v7: link from a pronunciation / pitch note to its minimal-pair drill (#/sounds/<contrast>). */
+const soundLink = (cid) => (cid ? html`<a class="snd-link" href="#/sounds/${cid}" data-sound-link="${cid}">Practise this sound →</a>` : '');
 
 function seekBtn(t, label = ts(t), cls = 'ts-btn') {
   return html`<button class="${cls}" data-seek="${Number(t) || 0}" aria-label="Play from ${ts(t)}">${raw(icons.play)}<span>${label}</span></button>`;
@@ -32,12 +37,29 @@ function snippetBtn(t) {
   return html`<button class="snip-btn" data-snip="${Number(t) || 0}" aria-label="Replay this moment at ${ts(t)}">${raw(icons.play)}<span>${ts(t)}</span></button>`;
 }
 
-function diffView(a, b) {
-  const parts = diffChars(a, b);
-  const before = parts.filter((p) => p.type !== 'ins').map((p) => p.type === 'del' ? html`<del>${p.text}</del>` : html`<span>${p.text}</span>`);
-  const after = parts.filter((p) => p.type !== 'del').map((p) => p.type === 'ins' ? html`<ins>${p.text}</ins>` : html`<span>${p.text}</span>`);
-  return html`<div class="diff"><div class="diff-row diff-before" lang="ja"><span class="diff-mark" aria-label="You said">✕</span><span>${before}</span></div>
-    <div class="diff-row diff-after" lang="ja"><span class="diff-mark" aria-label="Better">○</span><span>${after}</span></div></div>`;
+const diffView = diffRows; // v7: readable chunks (js/feedback.js chunkDiff)
+
+const PUNCT_ONLY = /^[\s、。，．,.!?！？「」『』（）()・…〜~]*$/u;
+const tail = (s, n) => { const a = Array.from(s || ''); let t = a.slice(-n).join(''); const k = Math.max(t.lastIndexOf('。'), t.lastIndexOf('、')); return k >= 0 ? t.slice(k + 1) : t; };
+const head = (s, n) => { const t = Array.from(s || '').slice(0, n).join(''); const k = t.search(/[。、]/u); return k >= 0 ? t.slice(0, k + 1) : t; };
+
+/** v7: whole entry "You said" vs "Natural version", diffed into tappable chunks mapped back to corrections. */
+export function compareModel(a) {
+  if (!a?.transcript?.length || !String(a.naturalRewrite || '').trim()) return null;
+  const said = a.transcript.map((t) => t.text).join('');
+  const segs = attachCorrections(chunkDiff(said, a.naturalRewrite), correctionSpans(a.transcript, a.corrections), a.corrections);
+  const changes = [];
+  segs.forEach((s, j) => {
+    if (s.type !== 'change') return;
+    s.punct = PUNCT_ONLY.test(s.from + s.to);
+    if (s.punct) return;
+    const left = segs[j - 1]?.type === 'same' ? tail(segs[j - 1].text, 10) : '';
+    const right = segs[j + 1]?.type === 'same' ? head(segs[j + 1].text, 10) : '';
+    s.n = changes.length;
+    s.window = { original: left + s.from + right, corrected: left + s.to + right };
+    changes.push(s);
+  });
+  return { segs, changes };
 }
 
 function moraPattern(s) {
@@ -88,6 +110,16 @@ function fluencyStats(m, analysis) {
 
 const T_KIND = { grammar: 'Grammar', word: 'Word', expression: 'Expression', correction: 'Say it right' };
 
+/** v7: "2 fix first · 1 small slip · 1 style" above the corrections. */
+function sevSummary(corrections) {
+  const list = Array.isArray(corrections) ? corrections : [];
+  if (!list.length) return '';
+  const n = { major: 0, minor: 0, style: 0 };
+  for (const c of list) n[inferSeverity(c)]++;
+  return html`<p class="sev-summary small">${['major', 'minor', 'style'].filter((k) => n[k]).map((k) => html`<span class="sev-count">${severityTag(k)} ×${n[k]}</span>`)}
+    ${n.major ? html`<span class="muted">· start with the “${SEVERITY_LABEL.major[0]}” ones</span>` : ''}</p>`;
+}
+
 /** "Use this today" result for this entry + new targets suggested from it. */
 function targetSection(entry, a, app) {
   if (!a) return '';
@@ -125,6 +157,55 @@ export async function render(root, app, id) {
   // "Say it again" controls (kept alive across repaints).
   const repeats = createRepeatHost(app, { style: 'clear and natural, like a friendly Japanese teacher', context: 'entry' });
   let rewriteOpen = false;
+  // v7: "Ask why?" tutor (threads stored on entry.tutor) + selected change in the compare view
+  const tutor = createTutorHost(app, { kind: 'entry', id: entry.id });
+  let selChange = -1;
+  const corrCtx = (c, sentence) => ({ original: c.original, corrected: c.corrected, explanation: c.explanation, type: c.type,
+    severity: inferSeverity(c), sentence, source: 'entry' });
+  const corrFoot = (c, sentence) => html`<div class="fb-foot">${severityTag(inferSeverity(c))}${raw(tutor.button(corrCtx(c, sentence)))}</div>`;
+  function compareSection(a) {
+    const m = compareModel(a);
+    if (!m || !m.changes.length) return '';
+    const { segs, changes } = m;
+    if (selChange >= changes.length) selChange = -1;
+    const chg = (s, side) => {
+      const text = side === 'a' ? s.from : s.to;
+      if (s.punct) return text ? (side === 'a' ? html`<del class="chg-punct">${text}</del>` : html`<ins class="chg-punct">${text}</ins>`) : '';
+      const on = s.n === selChange;
+      const label = `Change ${s.n + 1}: ${s.from || '(nothing)'} → ${s.to || '(dropped)'}`;
+      if (!text) return side === 'a' ? html`<button type="button" class="chg chg-gap chg-${s.kind} ${on ? 'on' : ''}" data-chg="${s.n}" aria-pressed="${on}" aria-label="${label}">‸</button>` : '';
+      const inner = side === 'a' ? html`<del>${text}</del>` : html`<ins>${text}</ins>`;
+      return html`<button type="button" class="chg chg-${s.kind} ${on ? 'on' : ''}" data-chg="${s.n}" aria-pressed="${on}" aria-label="${label}">${inner}</button>`;
+    };
+    const col = (side) => segs.map((s) => (s.type === 'same' ? html`<span>${s.text}</span>` : chg(s, side)));
+    const nFix = changes.filter((c) => c.kind === 'fix').length, nFill = changes.filter((c) => c.kind === 'filler').length;
+    const sel = selChange >= 0 ? changes[selChange] : null;
+    let detail = html`<p class="small muted cmp-hint">Tap a highlighted part to see why it changed.</p>`;
+    if (sel) {
+      const c = sel.ci >= 0 ? a.corrections[sel.ci] : null;
+      const sentence = c ? a.transcript[c.sentenceIndex]?.text : '';
+      detail = html`<div class="cmp-detail" role="region" aria-label="About this change">
+        <div class="cmp-nav"><button type="button" class="mini-btn" data-chgstep="-1" aria-label="Previous change" ${selChange <= 0 ? 'disabled' : ''}>‹</button>
+          <span class="small muted">${selChange + 1} / ${changes.length}</span>
+          <button type="button" class="mini-btn" data-chgstep="1" aria-label="Next change" ${selChange >= changes.length - 1 ? 'disabled' : ''}>›</button>
+          <button type="button" class="mini-btn cmp-close" data-chgclose aria-label="Close">${raw(icons.close)}</button></div>
+        <p class="cmp-change" lang="ja">${sel.from ? html`<del>${sel.from}</del>` : html`<span class="muted small">(added)</span>`} → ${sel.to ? html`<ins>${sel.to}</ins>` : html`<span class="muted small">(dropped)</span>`}</p>
+        ${c ? html`<p class="explain"><span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${corrFoot(c, sentence)}`
+          : sel.kind === 'filler' ? html`<p class="explain">${severityTag('filler')} ${SEVERITY_LABEL.filler[1]}. Fillers are normal when you speak; fewer of them sounds more fluent.</p>`
+          : html`<p class="explain">${severityTag('style')} The natural version says this part differently. Yours may be fine too — ask if you’re not sure.</p>
+            <div class="fb-foot">${raw(tutor.button({ original: sel.window.original, corrected: sel.window.corrected,
+              explanation: 'The natural rewrite phrases this part differently (not marked as an error).', type: 'word_choice', severity: 'style', source: 'entry' }))}</div>`}
+      </div>`;
+    }
+    return html`<section class="card cmp-card"><h2 class="card-title">You said vs natural <span lang="ja" class="muted">比べてみよう</span></h2>
+      <p class="small muted">${changes.length} change${changes.length === 1 ? '' : 's'}${nFix ? html` · <b>${nFix}</b> from corrections` : ''}${nFill ? ` · ${nFill} filler${nFill === 1 ? '' : 's'}` : ''}</p>
+      <div class="cmp-cols">
+        <div class="cmp-col cmp-said"><p class="label">You said</p><p lang="ja" class="cmp-text">${col('a')}</p></div>
+        <div class="cmp-col cmp-nat"><p class="label">Natural version</p><p lang="ja" class="cmp-text">${col('b')}</p></div>
+      </div>
+      <div data-cmpdetail>${detail}</div>
+    </section>`;
+  }
   const repeatSlot = (c) => (c?.corrected && String(c.corrected).trim()
     ? raw(repeats.slot(`c:${(entry.analysis?.corrections || []).indexOf(c)}:${c.corrected}`, { ja: c.corrected })) : '');
   function rewritePractice(text) {
@@ -161,16 +242,17 @@ export async function render(root, app, id) {
 
     const transcript = a?.transcript?.length ? html`<section class="card">
       <h2 class="card-title">Transcript & corrections <span lang="ja" class="muted">書き起こし</span></h2>
+      ${sevSummary(a.corrections)}
       <ol class="transcript">${a.transcript.map((s, i) => {
         const cs = (a.corrections || []).filter((c) => Number(c.sentenceIndex) === i);
         return html`<li class="sentence">${seekBtn(s.start)}<div class="sentence-body"><p lang="ja" class="sentence-text">${s.text}</p>
-          ${cs.map((c) => html`<div class="correction">${diffView(c.original, c.corrected)}
-            <p class="explain"><span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${repeatSlot(c)}</div>`)}
+          ${cs.map((c) => html`<div class="correction corr-${inferSeverity(c)}">${diffView(c.original, c.corrected)}
+            <p class="explain"><span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${corrFoot(c, s.text)}${repeatSlot(c)}</div>`)}
         </div></li>`;
       })}</ol>
       ${(() => {
         const orphan = (a.corrections || []).filter((c) => !(Number(c.sentenceIndex) >= 0 && Number(c.sentenceIndex) < a.transcript.length));
-        return orphan.length ? html`<div class="orphans">${orphan.map((c) => html`<div class="correction">${diffView(c.original, c.corrected)}<p class="explain"><span class="tag">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${repeatSlot(c)}</div>`)}</div>` : '';
+        return orphan.length ? html`<div class="orphans">${orphan.map((c) => html`<div class="correction corr-${inferSeverity(c)}">${diffView(c.original, c.corrected)}<p class="explain"><span class="tag">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${corrFoot(c, '')}${repeatSlot(c)}</div>`)}</div>` : '';
       })()}
     </section>` : '';
 
@@ -180,17 +262,23 @@ export async function render(root, app, id) {
       <details><summary class="card-title">English translation</summary><p class="translation">${a.translation}</p></details>
     </section>` : '';
 
-    const pron = a?.pronunciation?.length ? html`<section class="card"><h2 class="card-title">Pronunciation <span lang="ja" class="muted">発音</span></h2>
-      <ul class="notes">${a.pronunciation.map((p) => html`<li class="note">${snippetBtn(p.time)}<div>
-        <p><b lang="ja">${p.word}</b>${p.reading ? html` <span lang="ja" class="muted">（${p.reading}）</span>` : ''} <span class="tag">${PRON_LABEL[p.category] || p.category}</span></p>
-        <p>${p.issue}</p>${p.tip ? html`<p class="tip">Tip: ${p.tip}</p>` : ''}</div></li>`)}</ul></section>` : '';
+    // v7: ranked — sounds that can change the word, and sounds that came up more than once, first; top 3 shown.
+    const ranked = rankPronunciation(a?.pronunciation);
+    const pronLi = (p) => html`<li class="note pron-note"><span class="pron-rank" aria-label="Priority ${p.rank}">${p.rank}</span>${snippetBtn(p.time)}<div>
+        <p><b lang="ja">${p.word}</b>${p.reading ? html` <span lang="ja" class="muted">（${p.reading}）</span>` : ''} <span class="tag">${PRON_LABEL[p.category] || p.category}</span>${p.repeats > 1 ? html` <span class="small muted">×${p.repeats} in this entry</span>` : ''}</p>
+        <p>${p.issue}</p>${p.tip ? html`<p class="tip">Tip: ${p.tip}</p>` : ''}${p.rank <= 3 && p.why ? html`<p class="small muted pron-why">Why it matters: ${p.why}</p>` : ''}${soundLink(contrastForNote(p))}</div></li>`;
+    const pron = ranked.length ? html`<section class="card"><h2 class="card-title">Pronunciation <span lang="ja" class="muted">発音</span></h2>
+      ${ranked.length > 1 ? html`<p class="small muted">Most important first.</p>` : ''}
+      <ol class="notes pron-ranked">${ranked.slice(0, 3).map(pronLi)}</ol>
+      ${ranked.length > 3 ? html`<details class="pron-more"><summary class="small">${ranked.length - 3} more note${ranked.length - 3 === 1 ? '' : 's'}</summary><ol class="notes pron-ranked">${ranked.slice(3).map(pronLi)}</ol></details>` : ''}
+      </section>` : '';
 
     const pitch = a?.pitchAccent?.length ? html`<section class="card"><h2 class="card-title">Pitch accent <span lang="ja" class="muted">アクセント</span></h2>
       <ul class="notes">${a.pitchAccent.map((p) => html`<li class="note">${snippetBtn(p.time)}<div>
         <p><b lang="ja">${p.word}</b>${p.reading ? html` <span lang="ja" class="muted">（${p.reading}）</span>` : ''}</p>
         <div class="patterns"><span class="pat"><span class="pat-label">expected</span>${moraPattern(p.expected)}</span>
           <span class="pat"><span class="pat-label">you said</span>${moraPattern(p.heard)}</span></div>
-        ${p.tip ? html`<p class="tip">${p.tip}</p>` : ''}</div></li>`)}</ul></section>` : '';
+        ${p.tip ? html`<p class="tip">${p.tip}</p>` : ''}${soundLink('pitch')}</div></li>`)}</ul></section>` : '';
 
     const fillers = a?.fluency?.fillers?.length ? html`<div class="fillers"><span class="muted">Fillers:</span> ${a.fluency.fillers.map((f) => html`<button class="chip" data-snip="${Number(f.time) || 0}"><span lang="ja">${f.text}</span> <small>${ts(f.time)}</small></button>`)}</div>` : '';
 
@@ -218,6 +306,7 @@ export async function render(root, app, id) {
     </section>` : ''}
     ${targetSection(entry, a, app)}
     ${transcript}
+    ${a ? compareSection(a) : ''}
     ${rewrite}
     ${pron}
     ${pitch}
@@ -265,6 +354,18 @@ export async function render(root, app, id) {
     }
   }
 
+  /** Repaint only the compare card (keeps audio/chart/repeat controls untouched). */
+  function paintCompare() {
+    const card = root.querySelector('.cmp-card');
+    if (!card || !entry.analysis) { paint(); return; }
+    const tmp = document.createElement('div');
+    tmp.innerHTML = String(compareSection(entry.analysis));
+    const next = tmp.firstElementChild;
+    if (next) card.replaceWith(next);
+    const d = root.querySelector('.cmp-detail');
+    if (d && selChange >= 0) d.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
   function seek(t, snippet) {
     const el = root.querySelector('[data-audio]');
     if (!el) return;
@@ -284,8 +385,12 @@ export async function render(root, app, id) {
   root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('[data-rptgroup]')) rewriteOpen = ev.target.open; }, true);
 
   root.addEventListener('click', async (ev) => {
+    if (tutor.handle(ev)) return;
     const t = ev.target.closest('button, a');
     if (!t) return;
+    if (t.dataset.chg != null) { const n = Number(t.dataset.chg); selChange = selChange === n ? -1 : n; paintCompare(); return; }
+    if (t.dataset.chgstep != null) { selChange = Math.max(0, selChange + Number(t.dataset.chgstep)); paintCompare(); return; }
+    if (t.matches('[data-chgclose]')) { selChange = -1; paintCompare(); return; }
     if (t.matches('[data-back]')) {
       ev.preventDefault();
       if (app.routeCount > 1) history.back();
@@ -304,7 +409,7 @@ export async function render(root, app, id) {
       const p = app.analyzeEntryById(entry.id);
       entry = app.getEntry(entry.id) || entry;
       paint();
-      try { await p; SFX?.play('complete', { app }); app.toast('Feedback updated.'); } catch (e) { app.toast(app.friendlyAIError(e), { kind: 'error' }); }
+      try { await p; SFX?.play('complete', { app }); import('../decor.js').then((d) => d.stamp(null, 'good', { app, delay: 420 })).catch(() => {}); app.toast('Feedback updated.'); } catch (e) { app.toast(app.friendlyAIError(e), { kind: 'error' }); }
       return;
     }
     if (t.matches('[data-delete]')) {
@@ -339,6 +444,7 @@ export async function render(root, app, id) {
   return () => {
     offs.forEach((f) => f());
     repeats.destroy();
+    tutor.destroy();
     chart?.destroy();
     const el = root.querySelector('[data-audio]');
     if (el) { el.pause(); el.removeAttribute('src'); }

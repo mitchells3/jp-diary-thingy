@@ -23,6 +23,7 @@ import * as mistakesView from './views/mistakes.js';
 import * as lessonsView from './views/lessons.js';
 import * as listenView from './views/listen.js';
 import { listenPseudoEntries } from './views/listen-core.js';
+import { mixedPseudoEntries } from './mixed.js';
 
 // ---------- lazily loaded modules owned by other agents ----------
 let audioP = null, aiP = null, practiceP = null, contentP = null, lessonAIP = null;
@@ -88,6 +89,7 @@ export const app = {
   sessions: [],
   lessonProgress: [], // v4: IndexedDB `progress` records (授業 lessons)
   listenLog: [],      // v6: IndexedDB `listenLog` records (聴解 finished clips)
+  readings: [],       // v7: IndexedDB `readings` records (多読 graded reading)
   content: null,      // resolved js/content/index.js once loaded
   practice: null, // resolved js/practice-ai.js once loaded
   practiceMinTurns: 5, // PRACTICE_MIN_TURNS (updated from practice-ai.js when it loads)
@@ -112,7 +114,10 @@ export const app = {
     const entries = app.langEntries();
     const pseudo = sessionPseudoEntries(app.langSessions(), app.practiceMinTurns, Number(min) || 60)
       .concat(lessonPseudoEntries(app.langProgress(), Number(min) || 60)) // a finished lesson qualifies its day
-      .concat(listenPseudoEntries(app.langListenLog(), Number(min) || 60)); // so does a finished listening clip
+      .concat(mixedPseudoEntries(app.langProgress(), Number(min) || 60)) // so does a finished mixed review (v7)
+      .concat(listenPseudoEntries(app.langListenLog(), Number(min) || 60)) // so does a finished listening clip
+      .concat([...new Set(app.langReadings().flatMap((r) => (Array.isArray(r.finishedDates) ? r.finishedDates : [r.finishedDate])).filter(Boolean))] // and a finished graded read (v7)
+        .map((date) => ({ id: `read-${date}`, date, createdAt: 0, durationSec: Number(min) || 60, pseudo: 'read' })));
     return computeStreaks(pseudo.length ? entries.concat(pseudo) : entries, min, localDateStr());
   },
   // ---------- v3: study language (js/lang.js) — views show only the current language's records ----------
@@ -123,6 +128,7 @@ export const app = {
   langTargets: () => byLang(app.targets(), currentLang(app)),
   langProgress: () => byLang(app.lessonProgress, currentLang(app)),
   langListenLog: () => byLang(app.listenLog, currentLang(app)),
+  langReadings: () => byLang(app.readings || [], currentLang(app)),
   async setSetting(key, value) {
     await db.setSetting(key, value);
     app.settings[key] = value;
@@ -146,7 +152,8 @@ export const app = {
       app.settings.targets = TG.list;
       try { await db.setSetting('targets', TG.list); } catch (e) { console.warn('target language migration deferred', e); }
     }
-    app.emit('entries'); app.emit('cards'); app.emit('sessions'); app.emit('lessons'); app.emit('listen');
+    try { app.readings = ensureLang((await db.getAllReadings()) || []).list; } catch (e) { console.warn('readings unavailable', e); app.readings = []; } // v7
+    app.emit('entries'); app.emit('cards'); app.emit('sessions'); app.emit('lessons'); app.emit('listen'); app.emit('readings');
   },
   getEntry(id) { return app.entries.find((e) => e.id === id) || null; },
 
@@ -164,6 +171,12 @@ export const app = {
       if (seeded.length) { list = tagLang(seeded, currentLang(app)); await app.saveTargets(app.targets().concat(list)); }
     }
     const today = localDateStr();
+    if (app.settings.todayTarget?.date !== today) { // v7: prefer a lesson point the learner hasn't used since (retention.js)
+      try {
+        const pick = await (await import('./retention.js')).preferredTargetFor(app);
+        if (pick) { await app.setSetting('todayTarget', { date: today, id: pick.id }); return pick; }
+      } catch (e) { console.warn('retention target skipped', e?.message || e); }
+    }
     const t = T.pickTarget(list, today, app.settings.todayTarget);
     if (t && (app.settings.todayTarget?.date !== today || app.settings.todayTarget?.id !== t.id)) {
       await app.setSetting('todayTarget', { date: today, id: t.id });
@@ -905,6 +918,10 @@ const VIEWS = {
   today: todayView, practice: practiceRouter, calendar: calendarView, entry: entryView,
   review: reviewView, targets: targetsView, mistakes: mistakesView, trends: trendsView, lessons: lessonsView, listen: listenView,
   settings: settingsView, setup: setupRouter,
+  // v7: 音 Sounds minimal-pair drills (#/sounds, #/sounds/<contrast>) — loaded on demand
+  sounds: { render: (root, a, param) => import('./views/sounds.js').then((m) => m.render(root, a, param)) },
+  // v7: #/report → weekly "does it stick" report (js/views/report.js), loaded on demand
+  report: { async render(root, a, param) { return (await import('./views/report.js')).render(root, a, param); } },
 };
 
 // Last-used tab per hub (+ last hub), kept in localStorage — per device, not exported.
@@ -1201,6 +1218,8 @@ async function boot() {
   setTimeout(runQueue, 1200);
   // Sound effects (js/sfx.js) read their on/off + volume from app.settings. Dynamic import: never blocks boot.
   import('./sfx.js').then((m) => m.bindApp?.(app)).catch((e) => console.warn('sfx unavailable', e?.message || e));
+  // Paper-diary decor (js/decor.js): seasonal mark on the 話 logo, New Year greeting. Never blocks boot.
+  import('./decor.js').then((m) => m.init?.(app)).catch((e) => console.warn('decor unavailable', e?.message || e));
   // Automatic folder backup (desktop Chrome/Edge, js/backup.js). Dynamic import: can never block boot.
   setTimeout(() => {
     import('./backup.js').then((m) => m.maybeAutoBackup?.(app))

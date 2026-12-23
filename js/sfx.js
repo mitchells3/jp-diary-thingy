@@ -2,9 +2,10 @@
 //
 //   import('./sfx.js').then((m) => m.play('correct', { app }));
 //
-// Sounds: tap · step · correct · wrong · close · complete · streak · flip · recStart · recStop.
-// One palette: soft sine/triangle tones in C major (E5/B5 chime, C-major arpeggio), filtered noise for the whoosh.
-// Everything is short (≤ 600 ms; 'complete' ≤ 1.2 s) and quiet by default.
+// Sounds: tap · step · correct · wrong · close · complete · streak · flip · stamp · recStart · recStop.
+// One "paper diary" palette: soft sine/triangle tones in C major / C pentatonic (E5/B5 chime), filtered noise for
+// paper (step = a light page, flip = a page turn), a glassy wind-chime (風鈴) for 'complete', and a soft hanko
+// thud + paper press for 'stamp' (js/decor.js). Everything is short (≤ 600 ms; 'complete' ≤ 1.2 s) and quiet.
 //
 // Rules:
 //  * Settings are read at play time: app.settings.sfx (default true) and app.settings.sfxVolume (0–1, default 0.5).
@@ -27,25 +28,41 @@ const chime = (f, t, d, g) => [
   { type: 'sine', f: f * 2, t, d: d * 0.6, g: g * 0.12, a: 0.004 },   // a touch of shimmer
   { type: 'triangle', f: f / 2, t, d: d * 0.7, g: g * 0.1, a: 0.01 }, // and warmth
 ];
+// 風鈴 wind-chime strike: a pure tone plus quiet inharmonic partials (×2.76, ×5.4) like a small glass bell.
+const bell = (f, t, d, g) => [
+  { type: 'sine', f, t, d, g, a: 0.004 },
+  { type: 'sine', f: f * 2.76, t, d: d * 0.45, g: g * 0.16, a: 0.003 },
+  { type: 'sine', f: f * 5.4, t, d: d * 0.2, g: g * 0.05, a: 0.002 },
+];
 export const SOUNDS = {
   tap: { voices: [{ type: 'sine', f: [1500, 1150], t: 0, d: 0.035, g: 0.1, a: 0.002 }] },
-  step: { voices: [{ type: 'triangle', f: [1900, 1650], t: 0, d: 0.05, g: 0.14, a: 0.002 }, { type: 'sine', f: 3800, t: 0, d: 0.025, g: 0.03, a: 0.001 }] },
+  step: { voices: [ // a light page: short paper swish + the faintest tick so it still reads on phone speakers
+    { type: 'noise', t: 0, d: 0.13, g: 0.2, a: 0.03, bp: [1300, 3800], q: 0.8 },
+    { type: 'triangle', f: [1900, 1650], t: 0.01, d: 0.04, g: 0.05, a: 0.002 },
+  ] },
   correct: { voices: [...chime(659.25, 0, 0.32, 0.42), ...chime(987.77, 0.09, 0.42, 0.4)] },               // E5 → B5
   wrong: { voices: [
     { type: 'sine', f: [200, 128], t: 0, d: 0.22, g: 0.5, a: 0.008, lp: 700 },
     { type: 'triangle', f: [100, 80], t: 0, d: 0.2, g: 0.2, a: 0.01, lp: 400 },
   ] },
   close: { voices: [{ type: 'triangle', f: 440, t: 0, d: 0.16, g: 0.3, a: 0.006 }, { type: 'triangle', f: 493.88, t: 0.11, d: 0.22, g: 0.26, a: 0.006 }] }, // A4 → B4, soft
-  complete: { voices: [
-    ...chime(523.25, 0, 0.45, 0.34), ...chime(659.25, 0.09, 0.45, 0.34),
-    ...chime(783.99, 0.18, 0.5, 0.34), ...chime(1046.5, 0.27, 0.8, 0.36),                                 // C5 E5 G5 C6
+  complete: { voices: [ // 風鈴: a breath of air, then five glassy strikes up the C pentatonic (G5 C6 D6 E6 G6)
+    { type: 'noise', t: 0, d: 0.5, g: 0.03, a: 0.15, bp: [2800, 5200], q: 1.2 },
+    ...bell(783.99, 0.02, 0.6, 0.26), ...bell(1046.5, 0.13, 0.62, 0.24), ...bell(1174.66, 0.24, 0.6, 0.2),
+    ...bell(1318.51, 0.36, 0.7, 0.2), ...bell(1567.98, 0.47, 0.7, 0.18),
   ] },
   streak: { voices: [
     { type: 'sine', f: 1567.98, t: 0, d: 0.28, g: 0.18, a: 0.003 }, { type: 'sine', f: 2093, t: 0.05, d: 0.28, g: 0.17, a: 0.003 },
     { type: 'sine', f: 2637.02, t: 0.1, d: 0.3, g: 0.16, a: 0.003 }, { type: 'sine', f: 3135.96, t: 0.15, d: 0.38, g: 0.15, a: 0.003 },
     { type: 'noise', t: 0.05, d: 0.4, g: 0.05, a: 0.05, bp: [5000, 8000], q: 2 },
   ] },
-  flip: { voices: [{ type: 'noise', t: 0, d: 0.17, g: 0.32, a: 0.04, bp: [500, 2600], q: 0.9 }] },
+  flip: { voices: [{ type: 'noise', t: 0, d: 0.24, g: 0.3, a: 0.08, bp: [600, 3400], q: 0.7 }] }, // a page turn
+  stamp: { voices: [ // hanko: soft low thud + paper press, then the lift
+    { type: 'sine', f: [150, 62], t: 0, d: 0.17, g: 0.55, a: 0.003, lp: 520 },
+    { type: 'triangle', f: [92, 56], t: 0, d: 0.14, g: 0.26, a: 0.004, lp: 320 },
+    { type: 'noise', t: 0, d: 0.08, g: 0.2, a: 0.002, bp: [2400, 900], q: 0.8 },
+    { type: 'noise', t: 0.07, d: 0.13, g: 0.05, a: 0.03, bp: [1400, 3000], q: 0.7 },
+  ] },
   recStart: { voices: [{ type: 'sine', f: 660, t: 0, d: 0.032, g: 0.3, a: 0.003 }, { type: 'sine', f: 990, t: 0.03, d: 0.038, g: 0.3, a: 0.003 }] },
   recStop: { voices: [{ type: 'sine', f: 990, t: 0, d: 0.06, g: 0.28, a: 0.003 }, { type: 'sine', f: 660, t: 0.06, d: 0.09, g: 0.28, a: 0.003 }] },
 };

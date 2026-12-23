@@ -256,12 +256,12 @@ export function weakReason(sig) {
 const progMap = (progress) => new Map(arr(progress).map((p) => [p.id, p]));
 
 /**
- * Grammar queue: weak points first (score desc), then Tae Kim order. Skips 'known'/'mastered' points and
+ * Grammar queue: weak points first (score desc), then at most one "comes back" point (v7), then Tae Kim order. Skips 'known'/'mastered' points and
  * points the learner already uses correctly; points already taught come back only as weak points with a
  * mistake made after their last lesson.
  * -> [{ id, point, source:'weak'|'curriculum', reason, score }]
  */
-export function grammarQueue({ points = [], progress = [], mistakes = [], targets = [], sentences = [], avoided = [], now = Date.now() } = {}) {
+export function grammarQueue({ points = [], progress = [], mistakes = [], targets = [], sentences = [], avoided = [], comeback = null, now = Date.now() } = {}) {
   const prog = progMap(progress);
   const sorted = arr(points).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const known = knownByUse(sorted, sentences, mistakes);
@@ -282,6 +282,16 @@ export function grammarQueue({ points = [], progress = [], mistakes = [], target
   for (const p of weakList) {
     used.add(p.id);
     out.push({ id: p.id, point: p, source: 'weak', reason: weakReason(weak.get(p.id)), score: weak.get(p.id).score });
+  }
+  // v7 "comes back" (retention.js comebackFor): ONE learned point the learner isn't using / is shaky on — after the true
+  // weak points, before new curriculum points. Ignored if it's already queued as a weak point.
+  const cb = Array.isArray(comeback) ? comeback[0] : comeback;
+  if (cb?.id && !used.has(cb.id)) {
+    const p = sorted.find((x) => x.id === cb.id) || cb.point;
+    if (p) {
+      used.add(p.id);
+      out.push({ id: p.id, point: p, source: 'comeback', reason: s(cb.reason) || 'Comes back: you learned this but haven’t used it yet', status: cb.status || '', score: 0 });
+    }
   }
   for (const p of sorted) {
     if (used.has(p.id) || skip(p)) continue;

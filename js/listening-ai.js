@@ -30,7 +30,7 @@ export const listenConfig = {
 
 export const MISSED_KINDS = ['long_vowel', 'small_tsu', 'particle', 'contraction', 'word', 'ending', 'other'];
 const REGISTERS = ['polite', 'casual', 'mixed'];
-const SPEECH = ['native', 'unclear', 'not_japanese'];
+const SPEECH = ['native', 'unclear', 'not_japanese', 'song'];
 
 const JA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
 const JA_G = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/gu;
@@ -94,7 +94,7 @@ const MCQ = (what) => ({
 export const CLIP_SCHEMA = {
   type: 'object',
   properties: {
-    speech: { type: 'string', enum: SPEECH, description: 'native = clear natural Japanese speech found; unclear = mostly music/noise/silence; not_japanese = the speech is not Japanese.' },
+    speech: { type: 'string', enum: SPEECH, description: 'native = clear natural Japanese speech found; unclear = mostly music/noise/silence; not_japanese = the speech is not Japanese; song = the Japanese in this part is sung (a song or music video) — do NOT transcribe it.' },
     start: N('Start of the chosen stretch, in ABSOLUTE seconds from the start of the whole video.'),
     end: N('End of the chosen stretch, in ABSOLUTE seconds from the start of the whole video.'),
     title: S('Short English title for the stretch (≤ 8 words).'),
@@ -146,7 +146,7 @@ export function buildClipPrompt({ windowStart, windowEnd, level = 'N3', goals = 
   const g = asArray(goals).map((x) => clip(x, 40)).filter(Boolean).slice(0, 6);
   return [
     `The attached video is clipped to ${ws}s–${we}s of the whole video. ALL timestamps you return must be ABSOLUTE seconds from the start of the whole video (so between ${ws} and ${we}), not relative to the clip.`,
-    '1. Listen to the audio. If there is no clear Japanese speech (mostly music, silence, noise) set speech "unclear"; if the speech is not Japanese set speech "not_japanese"; in both cases return empty lines and placeholder values for the rest.',
+    '1. Listen to the audio. If there is no clear Japanese speech (mostly music, silence, noise) set speech "unclear"; if the speech is not Japanese set speech "not_japanese"; if the Japanese is SUNG (a song, music video, singing) set speech "song" and never transcribe sung lyrics; in all three cases return empty lines and placeholder values for the rest.',
     `2. Otherwise choose ONE continuous 30–60 second stretch of natural spoken Japanese inside ${ws}s–${we}s. Prefer a self-contained exchange or point (starts at the beginning of a sentence, ends at the end of one), with as little music or silence as possible. Set start/end to it.`,
     '3. Transcribe EXACTLY what is said in that stretch, line by line (one sentence or turn per line). Keep fillers (えっと, あの, まあ), hesitations, contractions (〜ちゃう, 〜てる, 〜じゃん, 〜んだ) and casual forms exactly as spoken — do NOT clean up, complete or correct anything. Do not use on-screen captions if they differ from the audio.',
     '   For each line: t and end in absolute seconds (as precise as you can), reading = the whole line in hiragana, en = natural English, speaker letter.',
@@ -276,6 +276,7 @@ export function normaliseClip(raw, { windowStart = 0, windowEnd } = {}) {
   if (!isObj(raw)) throw bad('Clip: invalid response');
   const speech = SPEECH.includes(raw.speech) ? raw.speech : 'native';
   if (speech === 'not_japanese') throw new AIError('no_speech', 'The speech in this part is not Japanese');
+  if (speech === 'song') throw new AIError('is_song', 'This part is a song');
   const rawLines = asArray(raw.lines)
     .map((l, i) => (isObj(l) ? { _i: i, t: l.t ?? l.start, end: l.end, ja: clip(l.ja ?? l.text, 300), reading: clip(l.reading, 400), en: clip(l.en, 400), speaker: clip(l.speaker, 12) } : null))
     .filter((l) => l && hasJa(l.ja) && jaCount(l.ja) >= Math.min(2, l.ja.length))

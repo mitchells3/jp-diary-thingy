@@ -268,6 +268,7 @@ function celebrateStreak(app, before) {
     const now = app.streaks().current;
     if (now > before && SFX?.isMilestone?.(now)) {
       setTimeout(() => { SFX?.play('streak', { app }); app.toast?.(`🔥 ${now}-day streak!`); }, 1100);
+      import('../decor.js').then((d) => d.petals({ app })).catch(() => {}); // seasonal petals for the milestone
     }
   } catch { /* */ }
 }
@@ -732,6 +733,7 @@ export async function renderGrammar(root, app, id) {
     await saveResume(app, 'grammar', null); // finished: nothing to resume
     app.emit('streak');
     kit.sfx('complete');
+    import('../decor.js').then((d) => d.stamp(null, 'complete', { app, delay: 380 })).catch(() => {}); // 完 seal
     celebrateStreak(app, streakBefore);
   }
   function stepLock() {
@@ -752,6 +754,8 @@ export async function renderGrammar(root, app, id) {
       <section class="card lp-card"><span class="lp-card-label">Review schedule</span>
         <div class="lp-sched">${sched.map((s) => html`<span>${s}</span>`)}</div>
         <span class="small muted">${L.cards ? `${L.cards} card${L.cards === 1 ? '' : 's'} added${parts ? ` (${parts})` : ''} · in Review now; send them to Anki from Settings.` : 'These cards were already in Review.'}</span></section>
+      ${app.langProgress().filter((x) => x.kind === 'grammar' && (x.status === 'learning' || x.status === 'mastered')).length >= 2
+        ? html`<a class="lp-link" data-mix-link href="#/lessons/mixed">Mix it with what you know →</a>` : ''}
       ${w0 ? html`<section class="card lp-card lp-next"><span class="ls-card-title">Next: ${nextWords.length} words${data.content.goals[w0.goal] ? html` · <span lang="ja">${data.content.goals[w0.goal].ja}</span>` : ''} ${topicLabel(w0.item.topic)}</span>
         <span class="small muted">about ${Math.max(3, Math.round(nextWords.length * 0.7))} minutes · or save them for later</span></section>` : ''}`;
   }
@@ -1167,6 +1171,7 @@ export async function renderWords(root, app) {
     st.lock = { cards: made, back, minutes: Math.max(1, Math.round((Date.now() - (st.startedAt || Date.now())) / 60000)), at: Date.now() };
     await saveResume(app, 'words', null);
     kit.sfx('complete');
+    import('../decor.js').then((d) => d.stamp(null, 'complete', { app, delay: 380 })).catch(() => {}); // 完 seal
     celebrateStreak(app, streakBefore);
   }
   function summaryCard() {

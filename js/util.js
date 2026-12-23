@@ -257,7 +257,7 @@ export const HUB_TABS = {
 };
 export const HUB_IDS = Object.keys(HUB_TABS);
 /** Routes that belong to a hub without being one of its tabs. */
-const HUB_EXTRA = { entry: 'output' };
+const HUB_EXTRA = { report: 'learn', entry: 'output', sounds: 'learn' };
 
 /** Which hub a route (view name) belongs to: 'output' | 'learn' | null (settings, setup, unknown). */
 export function hubForView(view) {

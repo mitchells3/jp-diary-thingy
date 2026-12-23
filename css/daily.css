@@ -1,0 +1,44 @@
+/* daily.css — the compact "Today" checklist on 今日 (js/views/today.js + js/daily.js). Visual rules only. */
+.daily { padding: 8px; margin: 0 0 10px; }
+.daily-bar { display: flex; align-items: center; gap: 8px; }
+.daily-count {
+  flex: none; display: inline-flex; align-items: center; gap: 2px; min-height: 44px; padding: 0 6px 0 10px;
+  border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: inherit; cursor: pointer;
+}
+.daily-num { font-size: 0.92rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.daily-num b { color: var(--ink); font-size: 1.05rem; }
+.daily-chev { display: inline-flex; color: var(--muted); transition: transform 0.15s ease; }
+.daily-chev svg { width: 18px; height: 18px; }
+.daily-count[aria-expanded="true"] .daily-chev { transform: rotate(90deg); }
+.daily-next { flex: 1; min-width: 0; min-height: 44px; padding: 8px 12px; justify-content: space-between; }
+.daily-next-main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.daily-next-min { flex: none; font-size: 0.8rem; font-weight: 600; opacity: 0.85; padding: 2px 8px; border-radius: 99px;
+  background: color-mix(in srgb, var(--on-accent) 18%, transparent); }
+.daily-done { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; font-weight: 600; color: var(--good); font-size: 0.95rem; line-height: 1.3; }
+.daily.all-done { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); background: color-mix(in srgb, var(--good-soft) 60%, var(--card)); }
+
+.daily-list { list-style: none; margin: 8px 0 0; padding: 0; border-top: 1px solid var(--line); }
+.daily-row { display: flex; align-items: center; gap: 10px; padding: 6px 2px; border-bottom: 1px solid var(--line); min-height: 48px; }
+.daily-row:last-child { border-bottom: 0; }
+.daily-ico {
+  flex: none; width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--muted); font-weight: 700;
+}
+.daily-ico svg { width: 16px; height: 16px; }
+.is-done .daily-ico { background: var(--good); color: #fff; }
+.daily-open { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; }
+.daily-half { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--accent); box-sizing: border-box;
+  background: linear-gradient(90deg, var(--accent) 50%, transparent 50%); }
+.daily-link { flex: 1; min-width: 0; display: flex; flex-direction: column; text-decoration: none; color: var(--ink); padding: 2px 0; }
+.daily-label { font-weight: 600; font-size: 0.95rem; }
+.daily-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.is-done .daily-label, .is-skipped .daily-label, .is-na .daily-label { color: var(--muted); font-weight: 500; }
+.is-skipped .daily-label { text-decoration: line-through; }
+.daily-opt { font-size: 0.72rem; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 99px; padding: 0 6px; margin-left: 4px; }
+.daily-min { flex: none; }
+.daily-skip { flex: none; min-height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 0.82rem; cursor: pointer; }
+
+@keyframes daily-pulse { 0% { box-shadow: 0 0 0 0 var(--rec-soft); } 70% { box-shadow: 0 0 0 18px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+.rec-btn.daily-pulse { animation: daily-pulse 0.8s ease-out 2; }
+@media (prefers-reduced-motion: reduce) { .rec-btn.daily-pulse { animation: none; outline: 3px solid var(--rec); } .daily-chev { transition: none; } }
+.daily-bonus { flex: none; min-height: 40px; }

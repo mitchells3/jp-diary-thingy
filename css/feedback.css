@@ -1,0 +1,111 @@
+/* css/feedback.css — v7 Feedback agent: severity tags, "Ask why?" tutor sheet, You-said-vs-natural compare,
+   compact practice diffs, mistake groups, ranked pronunciation. Uses the theme variables from styles.css. */
+
+/* ---------- severity ---------- */
+.sev { display: inline-block; font-size: 0.7rem; font-weight: 700; padding: 1px 8px; border-radius: 6px; vertical-align: 1px; white-space: nowrap; }
+.sev-major { background: var(--bad-soft); color: var(--bad); }
+.sev-minor { background: var(--warn-soft); color: var(--warn); }
+.sev-style { background: var(--accent-soft); color: var(--accent); }
+.sev-filler { background: var(--card-2); color: var(--muted); border: 1px solid var(--line); }
+.sev-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: -2px 0 8px; }
+.sev-count { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }
+.correction.corr-major { border-left: 3px solid var(--bad); padding-left: 9px; }
+.correction.corr-minor { border-left: 3px solid var(--warn); padding-left: 9px; }
+.correction.corr-style { border-left: 3px solid var(--line); padding-left: 9px; }
+
+.fb-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 6px 0 2px; }
+.ask-why {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 2px 12px 2px 4px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--card); color: var(--accent); font-size: 0.8rem; font-weight: 700; cursor: pointer;
+}
+.ask-why > span:first-child {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%;
+  background: var(--accent-soft); font-weight: 800;
+}
+.ask-why:hover { border-color: var(--accent); }
+
+/* ---------- compare: You said vs natural ---------- */
+.cmp-cols { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 6px; }
+@media (min-width: 720px) { .cmp-cols { grid-template-columns: 1fr 1fr; } }
+.cmp-col { background: var(--card-2); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; min-width: 0; }
+.cmp-col .label { margin: 0 0 2px; }
+.cmp-text { margin: 0; font-family: var(--font-serif); font-size: 1.02rem; line-height: 1.9; overflow-wrap: anywhere; }
+.chg {
+  display: inline; padding: 0; margin: 0; border: none; background: none; font: inherit; color: inherit; cursor: pointer;
+  border-radius: 4px; min-height: 0; line-height: inherit; -webkit-tap-highlight-color: transparent;
+}
+.chg del, .chg ins { padding: 1px 1px; }
+.chg.on del, .chg.on ins, .chg.on.chg-gap { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chg-filler del { color: var(--muted); background: var(--card); text-decoration-thickness: 1px; }
+.chg-rewrite ins { font-weight: 600; background: var(--accent-soft); color: var(--accent); }
+.chg-rewrite del { color: var(--muted); background: var(--card); }
+.chg-gap { color: var(--good); font-weight: 800; padding: 0 2px; }
+.chg-punct { opacity: 0.55; font-weight: 400; background: none; }
+.cmp-hint { margin: 8px 0 0; }
+.cmp-detail { margin-top: 10px; padding: 8px 12px 10px; border-radius: 12px; border: 1px solid var(--accent); background: var(--card); }
+.cmp-nav { display: flex; align-items: center; gap: 6px; }
+.cmp-nav .cmp-close { margin-left: auto; border: none; color: var(--muted); }
+.cmp-change { font-size: 1.1rem; margin: 6px 0 4px; }
+
+/* ---------- practice: compact diff under a corrected turn ---------- */
+.turn-diff {
+  display: block; max-width: 100%; margin-top: 4px; padding: 5px 10px; text-align: left; border-radius: 12px;
+  border: 1px dashed var(--warn); background: var(--card); color: var(--ink); font: inherit; font-size: 0.92rem; line-height: 1.6; cursor: pointer;
+}
+.fb-inline del { font-weight: 400; }
+.fbg-group { padding: 6px 0; border-top: 1px dashed var(--line); }
+.fbg-group:first-of-type { border-top: none; }
+.fbg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.98rem; margin: 4px 0; }
+.fbg-count { font-weight: 800; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fbg-list { list-style: none; margin: 0; padding: 0; }
+.fbg-list li { padding: 6px 0; }
+.fbg-line { margin: 0; font-size: 1rem; line-height: 1.7; }
+
+/* ---------- ranked pronunciation ---------- */
+.pron-ranked { list-style: none; }
+.pron-rank {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-top: 6px;
+  border-radius: 50%; background: var(--warn-soft); color: var(--warn); font-size: 0.78rem; font-weight: 800;
+}
+.pron-note:nth-child(n+2) .pron-rank { background: var(--card-2); color: var(--muted); }
+.pron-why { margin-top: 2px; }
+.pron-more > summary { cursor: pointer; color: var(--accent); padding: 6px 0; }
+
+/* ---------- tutor sheet ---------- */
+.tutor-sheet {
+  border: none; padding: 0; margin: auto auto 0; width: 100%; max-width: 640px; max-height: min(88vh, 88dvh);
+  border-radius: 20px 20px 0 0; background: var(--card); color: var(--ink); box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.25);
+}
+.tutor-sheet::backdrop { background: rgba(20, 15, 10, 0.45); }
+@media (min-width: 720px) { .tutor-sheet { margin: auto; border-radius: 20px; } }
+.tutor-inner { display: flex; flex-direction: column; max-height: min(88vh, 88dvh); }
+.tutor-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 8px; border-bottom: 1px solid var(--line); }
+.tutor-head h2 { font-size: 1.08rem; margin: 0; }
+.tutor-head .grow { flex: 1; min-width: 0; }
+.tutor-body { flex: 1; overflow-y: auto; padding: 10px 16px; overscroll-behavior: contain; }
+.tutor-ctx { background: var(--card-2); border-radius: 12px; padding: 8px 12px; }
+.tutor-ctx .explain { margin: 6px 0 0; }
+.tutor-sentence { margin: 4px 0 0; }
+.tutor-thread { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.tq { align-self: flex-end; max-width: 88%; }
+.tq-bubble { margin: 0; padding: 7px 12px; border-radius: 16px 16px 4px 16px; background: var(--accent); color: var(--on-accent); }
+.ta { align-self: flex-start; max-width: 96%; padding: 8px 12px; border-radius: 16px 16px 16px 4px; border: 1px solid var(--line); background: var(--card); }
+.ta p { margin: 0 0 6px; } .ta p:last-child { margin-bottom: 0; }
+.ta-busy { display: inline-flex; align-items: center; gap: 8px; }
+.ta-err { border-color: var(--bad); background: var(--bad-soft); }
+.ta-ex { list-style: none; margin: 6px 0 0; padding: 0; }
+.ta-ex li { padding: 6px 0 0; border-top: 1px dashed var(--line); }
+.ta-ex-row { display: flex; align-items: flex-start; gap: 6px; }
+.ta-ja { flex: 1; font-family: var(--font-serif); font-size: 1.05rem; font-weight: 600; }
+.ta-note { font-style: italic; }
+.tutor-foot { padding: 8px 16px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.tutor-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; }
+.tutor-chips .chip { flex: none; white-space: nowrap; cursor: pointer; color: var(--accent); font-weight: 600; }
+.tutor-chips .chip:disabled { opacity: 0.45; }
+.tutor-form { display: flex; align-items: flex-end; gap: 6px; }
+.tutor-form textarea {
+  flex: 1; min-width: 0; min-height: 44px; max-height: 120px; resize: none; padding: 10px 12px; border-radius: 22px;
+  border: 1px solid var(--line); background: var(--card-2); color: var(--ink); font: inherit; font-size: 16px; line-height: 1.4;
+}
+.tutor-form textarea:focus { outline: none; border-color: var(--accent); }
+.tutor-count { margin: 4px 0 0; }

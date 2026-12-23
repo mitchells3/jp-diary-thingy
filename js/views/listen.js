@@ -2,6 +2,9 @@
 //   #/listen                      → home: today's clip, paste a link, library by kind/channel, history (this file)
 //   #/listen/v/<videoId>/<start>  → clip player (5 steps)                   js/views/listen-player.js
 //   #/listen/history              → full history
+//   #/listen/read[/…]             → 多読 graded reading (home, reader)                  js/views/read.js (lazy)
+//   #/listen/songs[/…]            → 歌 song vocabulary (no lyrics) + Catch the word      js/views/songs.js (lazy)
+//   #/listen/pictures[/…]         → 写真で話そう describe a photo aloud                  js/views/pictures.js (lazy)
 // Needs a Gemini key (Gemini writes the transcript + questions) and internet (YouTube). Library: js/content/ja-listening.js.
 import { html, raw, formatDateShort } from '../util.js';
 import { parseYouTubeUrl } from '../yt.js';
@@ -19,6 +22,18 @@ const PLAY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor
 function head(sub = '') {
   return html`<header class="page-head"><div><p class="eyebrow">聴解 · Listen${sub ? ` · ${sub}` : ''}</p><h1 lang="ja">聴解</h1></div></header>`;
 }
+/** Stylesheets for the Read / Songs / Pictures modes (index.html may already link them; older cached shells may not). */
+function ensureCss(name) {
+  if (typeof document === 'undefined' || document.querySelector(`link[href$="css/${name}"]`)) return;
+  const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = new URL(`../../css/${name}`, import.meta.url).href; document.head.appendChild(l);
+}
+const MODES = [['listen', '#/listen', '聴く', 'Listen'], ['read', '#/listen/read', '読む', 'Read'], ['songs', '#/listen/songs', '歌', 'Songs'], ['pictures', '#/listen/pictures', '写真', 'Pictures']];
+/** 聴く Listen | 読む Read | 歌 Songs | 写真 Pictures switch (input side). Styles in css/read.css + css/media.css. */
+export function inputModes(active = 'listen') {
+  ensureCss('read.css'); ensureCss('media.css');
+  return html`<nav class="rd-modes md-modes" aria-label="Input practice">${MODES.map(([k, href, ja, en]) => html`
+    <a class="rd-mode" href="${href}" ${k === 'read' ? raw('data-readtab') : ''} data-mode-tab="${k}" ${active === k ? raw('aria-current="page"') : ''}><span lang="ja">${ja}</span> <span class="md-mode-en">${en}</span></a>`)}</nav>`;
+}
 function historyItem(r) {
   const s = Number(r.dictationScore);
   return html`<li><a class="lsn-hist" href="${clipHref(r.videoId, r.windowStart)}">
@@ -33,6 +48,25 @@ export async function render(root, app, param) {
   const m = p.match(/^v\/([A-Za-z0-9_-]{11})(?:\/(\d+))?$/);
   if (m) return renderClip(root, app, m[1], Number(m[2]) || 0);
   if (p === 'history') return renderHistory(root, app);
+  if (p === 'read' || p.startsWith('read/')) {
+    let mod;
+    try { mod = await import('./read.js'); } catch (e) {
+      console.warn('reading view unavailable', e?.message || e);
+      root.innerHTML = String(html`${head('Read')}${inputModes('read')}<section class="card"><p>Reading couldn’t load. Check your connection and reload the app.</p></section>`);
+      return undefined;
+    }
+    return mod.render(root, app, p.slice(5));
+  }
+  const media = p.match(/^(songs|pictures)(?:\/(.*))?$/);
+  if (media) {
+    let mod;
+    try { mod = await import(media[1] === 'songs' ? './songs.js' : './pictures.js'); } catch (e) {
+      console.warn(`${media[1]} view unavailable`, e?.message || e);
+      root.innerHTML = String(html`${head()}${inputModes(media[1])}<section class="card"><p>This part of the app couldn’t load. Check your connection and reload the app.</p></section>`);
+      return undefined;
+    }
+    return mod.render(root, app, media[2] || '');
+  }
 
   let alive = true;
   const offs = [];
@@ -46,7 +80,7 @@ export async function render(root, app, param) {
     const noKey = !app.settings.apiKey;
     const offline = isOffline();
     const pick = L.suggestClip({ videos: lib.videos, channels: lib.channels, log, level: app.settings.level || 'N3',
-      goals: Array.isArray(app.settings.lessonGoals) ? app.settings.lessonGoals : [], skip: app.settings.listenSkip || [] });
+      goals: Array.isArray(app.settings.lessonGoals) ? app.settings.lessonGoals : [], skip: app.settings.listenSkip || [], durations: app.settings.listenDurations });
     const stats = L.listenStats(log);
     const chById = new Map(lib.channels.map((c) => [c.id, c]));
     const done = new Set(log.map((r) => r.videoId));
@@ -56,7 +90,7 @@ export async function render(root, app, param) {
     const shown = lib.videos.filter((v) => !skip.has(v.id) && (ui.kind === 'all' || kindOf(v) === ui.kind) && (!ui.channel || v.channel === ui.channel));
     const channelsHere = lib.channels.filter((c) => lib.videos.some((v) => v.channel === c.id && (ui.kind === 'all' || kindOf(v) === ui.kind)));
 
-    root.innerHTML = String(html`${head()}
+    root.innerHTML = String(html`${head()}${inputModes('listen')}
       ${offline ? html`<section class="card nudge lsn-empty" data-offline><p><b>You’re offline.</b> Listening plays YouTube videos, so it needs internet. Your history is below.</p></section>`
         : noKey ? html`<section class="card nudge lsn-empty" data-nokey><p><b>Listening needs a free Gemini key.</b> Gemini watches each clip once and writes the transcript, questions and dictation line — the audio is always a real native speaker.</p>
           <a class="btn btn-secondary" href="#/settings">Add your key in Settings</a></section>` : ''}
@@ -91,7 +125,7 @@ export async function render(root, app, param) {
         <ul class="lsn-list">${shown.slice(0, 40).map((v) => html`<li><a class="lsn-item${done.has(v.id) ? ' done' : ''}" href="${clipHref(v.id, v.start)}">
             ${thumbImg(v.id, 'lsn-item-thumb', 96, 54)}
             <span class="lsn-item-main"><span class="lsn-item-title">${v.title || 'YouTube video'}</span>
-              <span class="small muted">${chById.get(v.channel)?.name || ''}${v.level ? ` · ${v.level}` : ''}${done.has(v.id) ? ' · done' : ''}</span></span></a></li>`)}</ul>
+              <span class="small muted">${chById.get(v.channel)?.name || ''}${v.level ? ` · ${v.level}` : ''}${L.lengthLabel(L.videoDuration(v, app.settings.listenDurations)) ? ` · ${L.lengthLabel(L.videoDuration(v, app.settings.listenDurations))}` : ''}${done.has(v.id) ? ' · done' : ''}</span></span></a></li>`)}</ul>
         ${!shown.length ? html`<p class="small muted">Nothing here yet.</p>` : ''}
       </section>` : ''}
       <section class="card lsn-history" aria-labelledby="lsn-hist-h">
@@ -111,6 +145,8 @@ export async function render(root, app, param) {
     const parsed = parseYouTubeUrl(v);
     if (!parsed) { ui.pasteError = 'That doesn’t look like a YouTube link. Try one like https://youtu.be/… or https://www.youtube.com/watch?v=…'; paint(); return; }
     ui.pasteError = '';
+    // Songs are studied in 歌 Songs (words + notes, never lyrics) — not transcribed line by line here.
+    if (/music\.youtube\.com/i.test(v)) { app.navigate(`#/listen/songs/${encodeURIComponent(parsed.videoId)}`); return; }
     app.navigate(clipHref(parsed.videoId, parsed.start));
   });
   root.addEventListener('click', (ev) => {

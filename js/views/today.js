@@ -9,6 +9,21 @@ import { MASTER_AFTER as T_MASTER } from '../targets.js';
 let SFX = null;
 import('../sfx.js').then((m) => { SFX = m; }, () => {});
 
+// v7 daily flow (js/daily.js): the compact "Today" checklist + idle prefetch of lesson audio. css/daily.css is linked
+// here too in case index.html doesn't link it yet.
+function ensureDailyCss() {
+  if (typeof document === 'undefined' || document.querySelector('link[href$="css/daily.css"]')) return;
+  const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = new URL('../../css/daily.css', import.meta.url).href; document.head.appendChild(l);
+}
+const DAILY_OPEN_KEY = 'hn-daily-open';         // localStorage: checklist expanded ('1') or compact
+const PREFETCH_KEY = 'hanashi-tts-prefetch';     // localStorage: { date, n, stopped } — per device, not exported
+const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+let prefetchRunning = false; // one prefetch run per page (module-level: survives re-renders of Today)
+const STATE_ICON = { done: icons.check, skipped: '<span aria-hidden="true">–</span>', na: '<span aria-hidden="true">·</span>',
+  partial: '<span class="daily-half" aria-hidden="true"></span>', todo: '<span class="daily-open" aria-hidden="true"></span>' };
+const STATE_WORD = { done: 'done', skipped: 'skipped today', na: 'nothing to do today', partial: 'started', todo: 'to do' };
+
 const RING_R = 70;
 const RING_C = 2 * Math.PI * RING_R;
 
@@ -47,6 +62,8 @@ export async function render(root, app) {
       <a href="#/calendar" class="streak-chip" data-streak aria-label="Streak"></a>
     </header>
 
+    <section class="card daily" data-daily hidden aria-label="Today’s checklist"></section>
+
     <section class="card backup-banner" data-backup hidden aria-live="polite"></section>
 
     <section class="card prompt-card" aria-labelledby="prompt-label">
@@ -59,8 +76,6 @@ export async function render(root, app) {
     </section>
 
     <section class="card target-card" data-target hidden aria-labelledby="target-label"></section>
-
-    <a class="card lesson-nudge" data-lnudge href="#/lessons" hidden></a>
 
     <section class="recorder" aria-label="Recorder">
       <div class="rec-wrap">
@@ -80,6 +95,8 @@ export async function render(root, app) {
       <button class="btn btn-ghost btn-small" data-cancel hidden>Discard recording</button>
       <div class="rec-error" data-recerr role="alert" hidden></div>
     </section>
+
+    <a class="card lesson-nudge" data-lnudge href="#/lessons" hidden></a>
 
     <section class="card pipeline" data-pipeline hidden aria-live="polite">
       <h2 class="card-title">Processing</h2>
@@ -129,7 +146,7 @@ export async function render(root, app) {
     if (!target) {
       const show = app.settings.targetsEnabled !== false;
       el.hidden = !show;
-      el.innerHTML = show ? String(html`<p class="muted small"><b>今日の目標 · Use this today</b><br>After your first analyzed entry, a grammar point or word from your feedback will appear here for you to practise.</p>`) : '';
+      el.innerHTML = show ? String(html`<p class="muted small"><b>今日の目標 · Use this today</b> — after your first analyzed entry, a point from your feedback appears here.</p>`) : '';
       return;
     }
     const done = target.correctDates?.length || 0;
@@ -201,6 +218,135 @@ export async function render(root, app) {
         <span class="small muted ln-what">${what.map((w, i) => html`${i ? ' + ' : ''}${w}`)}</span></span>${raw(icons.chevR)}`);
     el.hidden = false;
   }
+
+  // ---------- v7: one daily flow — compact checklist + "Next" (js/daily.js; never blocks Today) ----------
+  let dailyMod = null, dailyTok = 0, lastData = null, alive = true, idleId = 0, justSavedAt = 0;
+  const ric = (fn) => (typeof requestIdleCallback === 'function' ? requestIdleCallback(fn, { timeout: 20000 }) : setTimeout(fn, 2500));
+  const cic = (id) => { try { (typeof cancelIdleCallback === 'function' ? cancelIdleCallback : clearTimeout)(id); } catch { /* */ } };
+  async function gatherDaily() {
+    dailyMod = dailyMod || await import('../daily.js');
+    let d = null;
+    try { d = await (await import('./lessons.js')).lessonData(app); } catch (e) { console.warn('daily: lesson plan skipped', e?.message || e); }
+    let mixedAvailable = false;
+    try { mixedAvailable = (await import('../mixed.js')).learnedCount(d?.content?.points || [], app.langProgress()) > 0; } catch { /* */ }
+    const plan = d?.plan ? { grammar: d.plan.grammar.map((x) => ({ id: x.id, title: x.point?.title || '' })),
+      words: d.plan.words.map((x) => ({ id: x.id })), estMinutes: d.plan.estMinutes } : null;
+    const items = dailyMod.dailyItems({
+      date: today, minSeconds: minSec, entries: app.langEntries(), plan, progress: app.langProgress(), cards: app.langCards(),
+      now: Date.now(), listenLog: app.langListenLog(), readings: app.langReadings(), pronStats: app.settings.pronStats,
+      mixedAvailable, skip: dailyMod.skippedToday(app.settings.dailySkip, today), hasKey: !!app.settings.apiKey, online: navigator.onLine !== false,
+    });
+    return { d, items };
+  }
+  async function paintDaily() {
+    const el = $('[data-daily]');
+    if (!el || app.settings.dailyChecklist === false) { if (el) el.hidden = true; return; }
+    const tok = ++dailyTok;
+    let got;
+    try { got = await gatherDaily(); } catch (e) { console.warn('daily checklist skipped', e?.message || e); el.hidden = true; return; }
+    if (tok !== dailyTok || !el.isConnected) return;
+    lastData = got.d;
+    const { items } = got;
+    const sum = dailyMod.dailySummary(items);
+    const open = lsGet(DAILY_OPEN_KEY) === '1';
+    const n = sum.next;
+    el.classList.toggle('all-done', sum.allDone);
+    el.innerHTML = String(html`<div class="daily-bar">
+        <button type="button" class="daily-count" data-dtoggle aria-expanded="${open ? 'true' : 'false'}" aria-controls="daily-list"
+          aria-label="${`Today’s checklist: ${sum.done} of ${sum.total} done. ${open ? 'Hide' : 'Show'} the list`}">
+          <span class="daily-num"><b>${sum.done}</b>/${sum.total}</span><span class="daily-chev" aria-hidden="true">${raw(icons.chevR)}</span></button>
+        ${n && !sum.allDone ? html`<a class="btn btn-primary daily-next" data-dnext="${n.id}" href="${n.href}">
+            <span class="daily-next-main">Next: ${n.label}</span>${n.minutes ? html`<span class="daily-next-min">${n.minutes} min</span>` : ''}</a>`
+          : html`<p class="daily-done" data-ddone role="status"><span aria-hidden="true">🎉</span> All done! <span lang="ja">お疲れさま</span></p>
+            ${n ? html`<a class="btn btn-ghost btn-small daily-bonus" data-dnext="${n.id}" href="${n.href}" aria-label="${`Bonus: ${n.label}`}">+ ${n.href.includes('mixed') ? 'Mixed' : n.href.includes('sounds') ? 'Sounds' : n.label}</a>` : ''}`}
+      </div>
+      <ol id="daily-list" class="daily-list" data-dlist ${open ? '' : raw('hidden')}>
+        ${items.map((it) => html`<li class="daily-row is-${it.state}${it.optional ? ' is-optional' : ''}" data-drow="${it.id}">
+          <span class="daily-ico" aria-hidden="true">${raw(STATE_ICON[it.state] || '')}</span>
+          <a class="daily-link" href="${it.href}" data-dgo="${it.id}"><span class="daily-label">${it.label}${it.optional ? html` <span class="daily-opt">optional</span>` : ''}</span>
+            <span class="daily-detail small muted">${it.detail}<span class="sr-only">, ${STATE_WORD[it.state] || ''}</span></span></a>
+          ${it.minutes && !['done', 'na', 'skipped'].includes(it.state) ? html`<span class="daily-min small muted">${it.minutes} min</span>` : ''}
+          ${it.canSkip && it.state !== 'done' && it.state !== 'na' ? html`<button type="button" class="daily-skip" data-dskip="${it.id}">${it.state === 'skipped' ? 'Undo' : 'Skip'}</button>` : ''}
+        </li>`)}
+      </ol>`);
+    el.hidden = false;
+    if (sum.allDone && app.settings.dailyCelebrated !== today) {
+      app.setSetting('dailyCelebrated', today).catch?.(() => {});
+      // the diary pipeline just played 'complete' itself — don't double it
+      if (!ctrl && !busy && Date.now() - justSavedAt > 4000) SFX?.play('complete', { app });
+    }
+  }
+  function goRecorder() {
+    const rec = root.querySelector('.recorder');
+    rec?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    try { recBtn.focus({ preventScroll: true }); } catch { /* */ }
+    recBtn.classList.remove('daily-pulse'); void recBtn.offsetWidth; recBtn.classList.add('daily-pulse');
+    setTimeout(() => recBtn.classList.remove('daily-pulse'), 1600);
+  }
+  $('[data-daily]').addEventListener('click', async (ev) => {
+    if (ctrl) return;
+    const t = ev.target;
+    if (t.closest('[data-dtoggle]')) {
+      const open = lsGet(DAILY_OPEN_KEY) !== '1';
+      lsSet(DAILY_OPEN_KEY, open ? '1' : '0');
+      $('[data-dlist]').hidden = !open;
+      const b = t.closest('[data-dtoggle]');
+      b.setAttribute('aria-expanded', open ? 'true' : 'false');
+      b.setAttribute('aria-label', b.getAttribute('aria-label').replace(/(Hide|Show) the list/, open ? 'Hide the list' : 'Show the list'));
+      return;
+    }
+    const sk = t.closest('[data-dskip]');
+    if (sk) {
+      dailyMod = dailyMod || await import('../daily.js');
+      await app.setSetting('dailySkip', dailyMod.toggleSkip(app.settings.dailySkip, sk.dataset.dskip, today));
+      return; // the 'settings' event repaints
+    }
+    const go = t.closest('[data-dnext="diary"], [data-dgo="diary"]');
+    if (go) { ev.preventDefault(); goRecorder(); return; }
+    if (t.closest('[data-dnext], [data-dgo]')) { try { SFX?.play('tap', { app }); } catch { /* */ } }
+  });
+
+  // ---------- idle prefetch: Gemini voice audio for today's (or the next) lesson ----------
+  function prefetchSources(d) {
+    const done = (id) => (app.getProgress(id)?.doneDates || []).includes(today);
+    let grammar = (d?.plan?.grammar || []).filter((x) => !done(x.id)).map((x) => x.point);
+    let words = (d?.plan?.words || []).filter((x) => !done(x.id)).map((x) => x.item);
+    if (!grammar.length && !words.length) { // today's lesson is finished: get the next one (likely tomorrow's) ready
+      const inPlan = new Set((d?.plan?.grammar || []).map((x) => x.id));
+      grammar = (d?.gq || []).filter((x) => !inPlan.has(x.id) && !done(x.id)).slice(0, 1).map((x) => x.point);
+    }
+    return { grammar: grammar.filter(Boolean), words: words.filter(Boolean) };
+  }
+  async function idlePrefetch() {
+    if (prefetchRunning || !alive || !dailyMod || !lastData) return;
+    let tts;
+    try { tts = await import('../tts.js'); } catch { return; }
+    if (!tts.prefetchSpeechQueued) return;
+    const budget = dailyMod.budgetFor((() => { try { return JSON.parse(lsGet(PREFETCH_KEY) || 'null'); } catch { return null; } })(), today);
+    const allowed = dailyMod.prefetchAllowed({ online: navigator.onLine !== false, hasKey: !!app.settings.apiKey, engine: tts.activeEngine(),
+      connection: navigator.connection || null, budget, coolingDown: await tts.ttsCoolingDown() });
+    if (!allowed.ok) return;
+    const texts = dailyMod.prefetchTexts(prefetchSources(lastData));
+    if (!texts.length) return;
+    prefetchRunning = true;
+    const rate = Number(app.settings.ttsRate) || 0.95;
+    // each request waits for the next idle moment; stops when Today is left, the app is hidden, or a recording starts
+    // spaced out (≥4 s apart) so it never bursts; the first one waits until Today has been open a while
+    const idle = () => new Promise((r) => { setTimeout(() => { idleId = ric(() => r()); }, window.__hnPrefetchGapMs ?? 4000); });
+    try {
+      await dailyMod.runPrefetch({ texts, budget,
+        shouldContinue: () => alive && !ctrl && !app.isRecording && document.visibilityState !== 'hidden' && navigator.onLine !== false,
+        fetchOne: async (t) => { await idle(); if (!alive || ctrl || app.isRecording) return 'skipped'; return tts.prefetchSpeechQueued(t, { rate }); },
+        onBudget: (b) => lsSet(PREFETCH_KEY, JSON.stringify({ date: b.date, n: b.n, stopped: b.stopped })) });
+    } catch (e) { console.warn('prefetch stopped', e?.message || e); } finally { prefetchRunning = false; }
+  }
+  ensureDailyCss();
+  let prefetchTimer = 0;
+  paintDaily().then(() => { if (alive) prefetchTimer = setTimeout(() => { if (alive) idleId = ric(() => idlePrefetch()); }, window.__hnPrefetchDelayMs ?? 8000); });
+  offs.push(() => clearTimeout(prefetchTimer));
+  const repaintDaily = () => { if (!ctrl && alive) paintDaily(); };
+  offs.push(app.on('lessons', repaintDaily), app.on('cards', repaintDaily), app.on('listen', repaintDaily), app.on('readings', repaintDaily),
+    app.on('online', repaintDaily), app.on('settings', ({ key } = {}) => { if (['dailySkip', 'pronStats', 'apiKey', 'dailyChecklist', 'minSeconds'].includes(key)) repaintDaily(); }));
 
   paintPrompt(); paintStreak(); paintList(); paintTarget(); paintBackup(); paintLessonNudge();
   offs.push(app.on('lessons', () => { if (!ctrl) paintLessonNudge(); }));
@@ -362,10 +508,12 @@ export async function render(root, app) {
     busy = false;
     recBtn.disabled = false;
     setProgress(0);
+    justSavedAt = Date.now();
     paintList(); paintStreak();
     SFX?.play('complete', { app }); // entry saved (and analysed, when Gemini answered)
+    import('../decor.js').then((d) => d.stamp(null, 'done', { app, delay: 420 })).catch(() => {});
     const streakNow = app.streaks().current;
-    if (streakNow > streakBefore && SFX?.isMilestone?.(streakNow)) setTimeout(() => { SFX?.play('streak', { app }); app.toast(`🔥 ${streakNow}-day streak!`); }, 1100);
+    if (streakNow > streakBefore && SFX?.isMilestone?.(streakNow)) { setTimeout(() => { SFX?.play('streak', { app }); app.toast(`🔥 ${streakNow}-day streak!`); }, 1100); import('../decor.js').then((d) => d.celebrate({ app, delay: 1100 })).catch(() => {}); }
     if (outcome.needsKey) {
       $('[data-nudge]').hidden = false;
       app.toast('Saved! Add a Gemini key in Settings to get feedback.', { action: 'Open entry', onAction: () => app.navigate(`#/entry/${entryId}`) });
@@ -387,7 +535,7 @@ export async function render(root, app) {
     hint.textContent = 'Discarded. Tap to start again.';
   });
 
-  offs.push(app.on('entries', () => { paintList(); paintStreak(); }));
+  offs.push(app.on('entries', () => { paintList(); paintStreak(); repaintDaily(); }));
   offs.push(app.on('entry', () => paintList()));
   offs.push(app.on('visible', () => {
     if (!ctrl && localDateStr() !== today) app.navigate('#/today');
@@ -395,6 +543,7 @@ export async function render(root, app) {
   }));
 
   return () => {
+    alive = false; cic(idleId);
     offs.forEach((f) => f());
     clearInterval(timerId);
     if (ctrl) { try { ctrl.cancel(); } catch { /* */ } ctrl = null; }
