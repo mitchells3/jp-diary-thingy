@@ -94,7 +94,8 @@ export const CARD_RULE = `ACTIVE RECALL ONLY: the front is a question the learne
   (a) fix-it (for real mistakes): 「<the learner's original wrong sentence>」 — what's wrong? → back: the corrected sentence + why;
   (b) say-it: an English sentence or situation from what they talked about + "→ 日本語?" (a hint like "(use a 'decide to' pattern)" is fine, but never write the Japanese pattern itself) → back: the Japanese;
   (c) cloze: a Japanese sentence from their own content with ＿＿ where the target goes + an English hint in parentheses → back: the full sentence with the target in 【】. The blank must be a word or phrase, never the whole sentence: the rest of the sentence has to stay visible as context. If the whole sentence is what's being tested, use (b) with its English meaning instead.
-  answer = the exact key Japanese expression being tested (used to check the front doesn't reveal it). back = the answer first, then a short why. note = context such as the original mistake.`;
+  answer = the exact key Japanese expression being tested (used to check the front doesn't reveal it). back = the answer first, then a short why. note = context such as the original mistake.
+SOUND NATIVE: anything the learner is meant to SAY (say-it answers, corrected sentences, useful phrases) must be what a native speaker would actually say in that situation and register — not a literal translation or textbook sentence. E.g. "I'm free tomorrow" to a friend is 明日空いてるよ／明日なら大丈夫, not 明日は都合がいいです (that's for polite scheduling with a client or teacher). Casual speech with friends uses contractions and drops particles the way people really do (〜てる, 〜じゃん, 行く？). Say-it fronts must name who you're talking to and the register so only one answer fits, e.g. "To a friend (casual): 'I'm free tomorrow' → 日本語?" or "To your manager (polite): …". Put the register in the back's why, e.g. "(casual, friends)". Exception: for a less common or mainly written word, a neutral or written-style example is fine — label it "(written / formal — not for chat)" so it's learned as vocabulary, not as a phrase to say.`;
 
 const recallNorm = (v) => String(v ?? '').replace(/[\s\u3000、。,.!?！？「」『』【】（）()〜~～・…:："'“”‘’]/g, '').toLowerCase();
 
@@ -178,6 +179,51 @@ export async function writeCardCues({ apiKey, model, cards = [], signal, onProgr
     const front = `“${meaning}” → 日本語?${hint ? ` (${hint})` : ''}`;
     if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(front.replace('日本語', ''))) continue;
     out[c.id] = front;
+  }
+  return out;
+}
+
+export const NATURAL_SCHEMA = {
+  type: 'object',
+  properties: { changes: { type: 'array', items: { type: 'object', properties: {
+    id: str('The card id, copied exactly.'),
+    front: str('The improved front (active recall: never contains the Japanese answer; say-it fronts name who you talk to and the register).'),
+    back: str('The improved back: natural Japanese answer first, then a short why with the register in parentheses.'),
+    reason: str('One short English line: what sounded unnatural and why the new version is what people really say.'),
+  }, required: ['id', 'front', 'back', 'reason'] } } },
+  required: ['changes'],
+};
+
+/**
+ * Review existing cards for naturalness. Returns ONLY cards whose Japanese a native speaker wouldn't actually say
+ * in that situation (textbook/literal phrasing, wrong register), rewritten. Up to 30 cards per call.
+ * -> [{ id, front, back, reason }]
+ */
+export async function naturalizeCards({ apiKey, model, cards = [], signal, onProgress } = {}) {
+  const list = cards.filter((c) => c?.id && c.back).slice(0, 30);
+  if (!list.length) return [];
+  const lines = list.map((c) => JSON.stringify({ id: c.id, kind: c.kind, front: c.front, back: c.back, note: c.note || '' })).join('\n');
+  const text = `You are a native Japanese speaker checking an English-speaking N3 learner's flashcards. The learner will copy whatever these cards teach, so they must not learn phrases that make them sound unnatural.
+For each card, look at the Japanese the learner is meant to SAY or produce. Only include a card in "changes" if a native speaker would NOT actually say it that way in the situation on the card: textbook or literal-translation phrasing, the wrong register (too stiff with friends, too casual with a boss), or an expression people don't use in speech. Example: "I'm free tomorrow" → 明日は都合がいいです is stiff with a friend; natural: 明日空いてるよ／明日なら大丈夫 (casual), or keep 都合がいい only for polite scheduling.
+Leave cards alone when they're already natural, when a correct-but-formal sentence matches a formal situation, or when the card is about a less common / written word (then a written-style example is fine — at most add "(written / formal — not for chat)" to the back if it's missing).
+When you rewrite: keep the same thing being tested (same word or grammar point) when it can be said naturally; keep active recall (the front never contains the Japanese answer); say-it fronts must name who the learner is talking to and the register so only one answer fits; put the natural answer first on the back, then a short why with the register in parentheses. Keep fix-it cards' original wrong sentence on the front.
+Cards (one JSON per line):
+${lines}`;
+  const r = await generateJson({ apiKey, model, signal, onProgress, schema: NATURAL_SCHEMA, parts: [{ text }], maxOutputTokens: 8192, timeoutMs: 60000, maxModels: 3, what: 'a naturalness check' });
+  const raw = r?.data?.changes ?? r?.changes;
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const out = [];
+  for (const x of Array.isArray(raw) ? raw : []) {
+    const c = byId.get(String(x?.id || ''));
+    const front = String(x?.front || '').trim();
+    const back = String(x?.back || '').trim();
+    const reason = String(x?.reason || '').trim();
+    if (!c || !front || !back) continue;
+    if (front === c.front && back === c.back) continue;
+    // keep active recall: the first Japanese chunk of the new back must not appear on the new front
+    const ans = (back.match(/^[\s「『]*([^\s。！？!?（(]+)/u) || [])[1] || '';
+    if (ans && ans.length >= 2 && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(ans) && front.includes(ans)) continue;
+    out.push({ id: c.id, front, back, reason });
   }
   return out;
 }

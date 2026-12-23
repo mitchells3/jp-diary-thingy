@@ -268,3 +268,18 @@
 .fc-listen .fc-front { font-size: 1.05rem; }
 .fc-en { margin: 4px 0 0; color: var(--muted); }
 .flashcard.fc-listen { cursor: default; }
+
+/* "Make my cards sound natural" (card-natural.js) */
+.nat-cta { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.nat-cta p { margin: 4px 0 0; }
+.nat-bar { height: 6px; border-radius: 3px; background: var(--line, rgba(127,127,127,.2)); overflow: hidden; margin: 10px 0; }
+.nat-bar i { display: block; height: 100%; background: var(--accent, #2f5d8a); transition: width .3s; }
+.nat-item.off { opacity: .55; }
+.nat-head { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.nat-head input { width: 20px; height: 20px; flex: none; margin-top: 2px; }
+.nat-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.nat-cols > div { padding: 10px; border-radius: 10px; background: var(--bg-soft, rgba(127,127,127,.07)); min-width: 0; overflow-wrap: anywhere; }
+.nat-new { box-shadow: inset 0 0 0 1.5px var(--ok, #3f7d4e); }
+.nat-cols p { margin: 4px 0; }
+.nat-front { font-size: .9em; color: var(--muted, #6e665b); }
+@media (max-width: 420px) { .nat-cols { grid-template-columns: 1fr; } }

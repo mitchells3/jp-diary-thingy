@@ -30,7 +30,8 @@ function sourceLink(card, app) {
   return html`<a class="small" href="#/entry/${encodeURIComponent(id)}">From your entry →</a>`;
 }
 
-export async function render(root, app) {
+export async function render(root, app, param) {
+  if (String(param || '') === 'natural') return (await import('./card-natural.js')).render(root, app);
   let mode = 'home';
   let queue = [], current = null, flipped = false, done = 0, filter = '';
   const offs = [];
@@ -51,7 +52,10 @@ export async function render(root, app) {
       <section>
         <div class="section-row"><h2 class="section-title">All cards (${total})</h2>${total ? html`<button class="btn btn-ghost btn-small" data-browse>Browse</button>` : ''}</div>
         ${total ? '' : emptyState('No cards yet', 'Record an entry with a Gemini key set to get your first cards.')}
-      </section>`;
+      </section>
+      ${total ? html`<section class="card nat-cta"><div><b>Sound natural?</b>
+        <p class="small muted">Check your cards for phrases a native speaker wouldn’t really say, and fix them before they stick.</p></div>
+        <a class="btn btn-secondary btn-small" href="#/review/natural">Check cards</a></section>` : ''}`;
   }
 
   function session() {
