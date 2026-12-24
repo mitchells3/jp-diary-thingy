@@ -6,7 +6,8 @@
 // COPYRIGHT: no lyrics are shown, stored or reconstructed anywhere here. js/songs.js lyricGuard() validates the breakdown;
 // only that validated object is cached (IndexedDB `clips`, id `song:<videoId>`, lines: []). All model text goes
 // through html`` (escaped).
-import { html, raw } from '../util.js';
+import { html, raw, announce, untimedChoices } from '../util.js';
+import { captureFocus } from '../a11y.js';
 import { createPlayer, loadYouTubeAPI, NOCOOKIE_HOST, isNotEmbeddable } from '../yt.js';
 import { speak, unlockTTS, stopSpeaking, isTTSAvailable } from '../tts.js';
 import { inputModes } from './listen.js';
@@ -188,7 +189,7 @@ async function renderHome(root, app) {
 
 async function renderPlaylist(root, app, listId) {
   let alive = true, player = null, pollT = 0;
-  const st = { status: 'loading' /* loading | ready | error */, ids: [], titles: {}, err: '', added: false };
+  const st = { status: 'loading' /* loading | needtap | ready | error */, ids: [], titles: {}, err: '', added: false, blocked: new Set(), skips: 0 };
   root.innerHTML = String(html`${head('Playlist')}${inputModes('songs')}
     <p><a class="lp-link" href="#/listen/songs">← Songs</a></p>
     <section class="card lsn-player" aria-label="YouTube playlist player">
@@ -214,7 +215,7 @@ async function renderPlaylist(root, app, listId) {
       <p class="small muted">Tap a song to break it down. Titles come from YouTube; a few may show as “Song N” until you open them.</p>
       <ul class="lsn-list">${st.ids.map((id, i) => html`<li><a class="lsn-item" href="${songHref(id)}" data-open="${id}">
         ${thumbImg(id, 'lsn-item-thumb', 96, 54)}
-        <span class="lsn-item-main"><span class="lsn-item-title">${st.titles[id] || `Song ${i + 1}`}</span><span class="small muted">${i + 1} of ${st.ids.length}</span></span></a></li>`)}</ul>`);
+        <span class="lsn-item-main"><span class="lsn-item-title">${st.titles[id] || `Song ${i + 1}`}</span><span class="small muted">${i + 1} of ${st.ids.length}${st.blocked.has(id) ? ' · plays only on YouTube Music (you can still study it)' : ''}</span></span></a></li>`)}</ul>`);
   }
 
   async function fillTitles() {
@@ -234,7 +235,7 @@ async function renderPlaylist(root, app, listId) {
   }
 
   function start() {
-    st.status = 'loading'; st.err = ''; paintList();
+    st.status = 'loading'; st.err = ''; st.skips = 0; paintList();
     clearInterval(pollT);
     try { player?.destroy?.(); } catch { /* */ }
     player = null;
@@ -285,7 +286,32 @@ async function renderPlaylist(root, app, listId) {
             }
             try { const d = player.getVideoData?.(); if (d?.video_id && d.title && !st.titles[d.video_id]) { st.titles[d.video_id] = d.title; if (st.status === 'ready') paintList(); } } catch { /* */ }
           },
-          onError: (ev) => { const c = Number(ev?.data); if ((st.status === 'loading' || st.status === 'needtap') && [2, 100, 101, 150, 153].includes(c)) { clearInterval(pollT); st.status = 'error'; st.err = [101, 150, 153].includes(c) ? 'YouTube won’t play this playlist inside other apps — usually because it’s Private. In YouTube Music: ⋮ → Edit playlist → Privacy → Unlisted or Public, then try again.' : 'YouTube couldn’t load this playlist — it may be private, or the link may be incomplete (it should contain list=PL… or list=OLAK…).'; paintList(); } },
+          onError: (ev) => {
+            const c = Number(ev?.data);
+            if (!(st.status === 'loading' || st.status === 'needtap')) return;
+            if ([101, 150, 153].includes(c)) {
+              // One SONG can't be embedded (its label turned embedding off) — common on YouTube Music. The playlist itself is
+              // fine: read the list anyway; if it isn't there yet, cue the playlist from the next song and keep polling.
+              let ids = null; try { ids = player.getPlaylist?.(); } catch { /* */ }
+              let idx = 0; try { idx = Number(player.getPlaylistIndex?.()) || 0; } catch { /* */ }
+              let cur = ''; try { cur = player.getVideoData?.()?.video_id || ''; } catch { /* */ }
+              if (Array.isArray(ids) && ids.length) {
+                if (cur) st.blocked.add(cur); else if (ids[idx]) st.blocked.add(ids[idx]);
+                clearInterval(pollT);
+                st.ids = ids.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x)).slice(0, 200);
+                st.status = 'ready';
+                savePlaylist(app, { id: listId, title: listId === SUGGESTED_PLAYLIST.id ? SUGGESTED_PLAYLIST.title : 'Playlist', count: st.ids.length }).catch(() => {});
+                paintList(); fillTitles();
+                return;
+              }
+              if (cur) st.blocked.add(cur);
+              if (st.skips < 8) { st.skips++; try { player.cuePlaylist?.({ listType: 'playlist', list: listId, index: st.skips }); } catch { /* */ } return; }
+              clearInterval(pollT); st.status = 'error';
+              st.err = 'YouTube wouldn’t share this playlist’s songs — the first several songs can’t play inside other apps. You can still paste single song links here.'; paintList();
+              return;
+            }
+            if ([2, 100].includes(c)) { clearInterval(pollT); st.status = 'error'; st.err = 'YouTube couldn’t load this playlist — it may be private, or the link may be incomplete (it should contain list=PL… or list=OLAK…).'; paintList(); }
+          },
         },
       });
     }, (e) => { if (!alive) return; st.status = 'error'; st.err = e?.message || 'YouTube’s player couldn’t load. Check your connection.'; paintList(); });
@@ -343,7 +369,7 @@ async function renderSong(root, app, videoId) {
     onBlocked: () => { const b = $('[data-blocked]'); if (b) b.hidden = false; },
     onState: (s) => {
       if (s === 1) { const b = $('[data-blocked]'); if (b) b.hidden = true; }
-      if (s === 0 && st.g?.phase === 'playing') endGame();
+      if (s === 0 && (st.g?.phase === 'playing' || st.g?.phase === 'untimed')) endGame();
     },
   });
   player.ready.then(() => {
@@ -399,7 +425,9 @@ async function renderSong(root, app, videoId) {
         <span id="md-game-h" class="ls-card-title">Catch the word</span>
         <p class="small muted">The song plays from the start. One word at a time appears — tap <b>Heard it!</b> (or press Space) the moment you hear it sung. Timings are Gemini’s estimates, so this is practice, not a test.</p>
         ${rec.catchBest ? html`<p class="small">Your best: <b>${rec.catchBest.pct}%</b></p>` : ''}
-        <button type="button" class="btn btn-primary btn-wide" data-gamestart>${raw(PLAY)} Start (${timed.length} words)</button></section>`;
+        <button type="button" class="btn btn-primary btn-wide" data-gamestart>${raw(PLAY)} Start (${timed.length} words)</button>
+        <button type="button" class="btn btn-secondary btn-wide" data-gamestart-untimed>Untimed — the song pauses, you pick the word</button>
+        <p class="small muted">Untimed: no rush and no tapping to the beat — at each word the song stops and you choose what you heard from 3 words.</p></section>`;
     }
     if (g.phase === 'done') {
       const s = g.summary;
@@ -412,20 +440,37 @@ async function renderSong(root, app, videoId) {
         <p class="small muted">Missed ones: tap the time to hear that part again. Timings are approximate — a “miss” can just mean Gemini’s estimate was off.</p>
         <button type="button" class="btn btn-secondary btn-wide" data-gamestart>Play again</button></section>`;
     }
+    if (g.phase === 'untimed') {
+      const uw = game.words[g.i];
+      const n = Math.min(g.i + 1, game.words.length);
+      return html`<section class="card md-game md-game-on md-untimed" data-gamecard aria-labelledby="md-game-h">
+        <div class="ls-plan-head"><span id="md-game-h" class="ls-card-title">Catch the word · untimed</span><span class="small muted">${n} / ${game.words.length}</span></div>
+        ${g.asking ? html`<p class="md-ask"><b>Which word did you just hear?</b></p>
+            <div class="md-choices" role="group" aria-label="Choose the word you heard">${g.choices.map((c, k) => html`<button type="button" class="btn btn-ghost md-choice" data-pick="${k}" lang="ja">${c}</button>`)}</div>
+            <button type="button" class="btn btn-ghost btn-small" data-hearagain>⟲ Hear that part again</button>`
+          : g.answered ? html`<p class="md-fb small md-fb-${g.fb?.kind || 'hit'}">${g.fb?.text || ''}</p>
+            <div class="md-game-row"><button type="button" class="btn btn-primary" data-untimednext>${g.i + 1 >= game.words.length ? 'Finish' : 'Continue the song ▶'}</button>
+              <button type="button" class="btn btn-ghost btn-small" data-hearagain>⟲ Hear it again</button></div>`
+          : html`<p class="small muted">${uw ? 'Listening… the song will pause at the next word.' : 'That’s all the words.'}</p>`}
+        <div class="md-game-row"><button type="button" class="btn btn-ghost btn-small" data-gamestop>Stop</button></div></section>`;
+    }
     const w = game.current();
     const fb = g.fb;
     return html`<section class="card md-game md-game-on" data-gamecard>
       <div class="ls-plan-head"><span class="ls-card-title">Catch the word</span><span class="small muted">${game.index() + 1 > game.words.length ? game.words.length : game.index() + 1} / ${game.words.length}</span></div>
-      <div class="md-target" aria-live="polite">${w ? html`<span class="small muted">Listen for</span><b lang="ja">${w.word}</b>${w.reading && w.reading !== w.word ? html`<span lang="ja" class="md-r">${w.reading}</span>` : ''}<span class="small muted">${w.meaning}</span>` : html`<span class="small muted">That’s all the words — let the song finish or stop.</span>`}</div>
+      <div class="md-target">${w ? html`<span class="small muted">Listen for</span><b lang="ja">${w.word}</b>${w.reading && w.reading !== w.word ? html`<span lang="ja" class="md-r">${w.reading}</span>` : ''}<span class="small muted">${w.meaning}</span>` : html`<span class="small muted">That’s all the words — let the song finish or stop.</span>`}</div>
       <button type="button" class="btn btn-primary md-tap" data-tap ${w ? '' : raw('disabled')}>Heard it!</button>
-      <p class="md-fb small ${fb ? `md-fb-${fb.kind}` : ''}" role="status">${fb ? fb.text : ''}${fb?.t != null ? html` <button type="button" class="md-time" data-seek="${fb.t}">⟲ replay ≈${fmtSec(fb.t)}</button>` : ''}</p>
+      <p class="md-fb small ${fb ? `md-fb-${fb.kind}` : ''}">${fb ? fb.text : ''}${fb?.t != null ? html` <button type="button" class="md-time" data-seek="${fb.t}">⟲ replay ≈${fmtSec(fb.t)}</button>` : ''}</p>
       <div class="md-game-row"><button type="button" class="btn btn-ghost btn-small" data-gameskip ${w ? '' : raw('disabled')}>Skip word</button>
         <button type="button" class="btn btn-ghost btn-small" data-gamestop>Stop</button></div></section>`;
   }
 
   function paintGame() {
     const el = $('[data-gamecard]');
+    // v8: keep keyboard / screen-reader focus on the game's main control across repaints
+    const restore = captureFocus(el || root, '[data-gamecard] [data-tap]:not([disabled]), [data-gamecard] [data-untimednext], [data-gamecard] [data-pick], [data-gamecard] [data-gamestart], [data-gamecard] [data-gamestop]');
     if (el) el.outerHTML = String(gameCard()); else paintBody();
+    restore();
   }
 
   function paintBody() {
@@ -515,10 +560,12 @@ async function renderSong(root, app, videoId) {
     gameT = setInterval(() => {
       if (!alive || st.g?.phase !== 'playing') { clearInterval(gameT); return; }
       const r = game.tick(player.currentTime());
-      if (r?.missed) { st.g.fb = { kind: 'miss', text: `Missed 「${r.missed.word}」 — it was around ${fmtSec(r.missed.t)}.`, t: Math.max(0, r.missed.t - 4) }; paintGame(); }
+      if (r?.missed) { st.g.fb = { kind: 'miss', text: `Missed 「${r.missed.word}」 — it was around ${fmtSec(r.missed.t)}.`, t: Math.max(0, r.missed.t - 4) }; paintGame(); announceGame(); }
       if (game.done() && player.currentTime() > (game.words[game.words.length - 1]?.t || 0) + CATCH.missAfter + 2) endGame();
     }, 250);
     paintGame();
+    const first = game.current();
+    if (first) announce(`Listen for ${first.word}, ${first.meaning || ''}. Press Heard it when you hear it.`);
     $('[data-tap]')?.focus();
   }
   function tap() {
@@ -531,7 +578,84 @@ async function renderSong(root, app, videoId) {
     else if (r.result === 'early') st.g.fb = { kind: 'early', text: 'Not yet — keep listening.' };
     else st.g.fb = { kind: 'early', text: 'Hmm, that’s later than expected — it may come again. Keep listening.' };
     paintGame();
+    if (r.result === 'hit' || r.result === 'close') announceGame();
     $('[data-tap]')?.focus();
+  }
+  /** v8: hit/miss feedback (+ the next word) spoken once through the polite region — never a live region over the song. */
+  function announceGame() {
+    const fb = st.g?.fb;
+    const next = st.g?.phase === 'playing' ? game?.current() : null;
+    if (fb) announce(`${fb.text}${next ? ` Next: listen for ${next.word}, ${next.meaning || ''}.` : ''}`);
+  }
+  // ---------- v8: untimed Catch the word — the song pauses at each word; pick it from 3 ----------
+  const UNTIMED_LAG = 1.5; // s after the word's estimated time, so it has been sung
+  function startUntimed() {
+    const words = (A()?.words || []).filter((w) => w && w.t != null && w.t !== '' && Number.isFinite(Number(w.t)))
+      .map((w) => ({ ...w, t: Number(w.t) })).sort((a, b) => a.t - b.t);
+    const results = new Array(words.length).fill(null);
+    game = {
+      words, results, untimed: true,
+      summary() { const caught = results.filter((r) => r === 'hit').length; return { caught, close: 0, total: words.length, pct: words.length ? Math.round((caught / words.length) * 100) : 0 }; },
+    };
+    st.g = { phase: 'untimed', i: 0, asking: false, answered: false, choices: [], fb: null, pauseAt: null };
+    try { unlockTTS(); } catch { /* */ }
+    stopSpeaking();
+    player.seek(0); player.play();
+    clearInterval(gameT);
+    gameT = setInterval(untimedTick, 200);
+    paintGame();
+    announce(`Untimed game: ${words.length} words. The song pauses at each word and you choose what you heard.`);
+    $('[data-gamestop]')?.focus();
+  }
+  function untimedTick() {
+    const g = st.g;
+    if (!alive || g?.phase !== 'untimed') { clearInterval(gameT); return; }
+    if (g.asking || g.answered) {
+      if (g.pauseAt != null && player.currentTime() >= g.pauseAt) { player.pause(); g.pauseAt = null; } // "hear again" stops at the word
+      return;
+    }
+    const w = game.words[g.i];
+    if (!w) { endGame(); return; }
+    if (player.currentTime() >= w.t + UNTIMED_LAG) {
+      player.pause();
+      g.asking = true;
+      g.choices = untimedChoices(game.words, g.i);
+      paintGame();
+      announce(`Paused. Which word did you just hear? ${g.choices.join(', ')}.`);
+      $('[data-pick]')?.focus();
+    }
+  }
+  function pickUntimed(k) {
+    const g = st.g;
+    if (g?.phase !== 'untimed' || !g.asking) return;
+    const w = game.words[g.i];
+    const choice = g.choices[k];
+    const right = choice === w.word;
+    game.results[g.i] = right ? 'hit' : 'missed';
+    g.fb = right ? { kind: 'hit', text: `✓ Right — 「${w.word}」 (${w.meaning}).` }
+      : { kind: 'miss', text: `✗ It was 「${w.word}」${w.reading && w.reading !== w.word ? ` (${w.reading})` : ''} — ${w.meaning}. You picked 「${choice}」.` };
+    sfx(right ? 'correct' : 'wrong', app);
+    g.asking = false; g.answered = true; g.pauseAt = null;
+    paintGame();
+    announce(g.fb.text);
+    $('[data-untimednext]')?.focus();
+  }
+  function nextUntimed() {
+    const g = st.g;
+    if (g?.phase !== 'untimed') return;
+    g.i++; g.answered = false; g.fb = null; g.pauseAt = null;
+    if (g.i >= game.words.length) { endGame(); return; }
+    player.play();
+    paintGame();
+    $('[data-gamestop]')?.focus();
+  }
+  function hearAgain() {
+    const g = st.g;
+    const w = game?.words[g?.i];
+    if (!w) return;
+    g.pauseAt = w.t + UNTIMED_LAG;
+    stopSpeaking();
+    player.seek(Math.max(0, w.t - 4)); player.play();
   }
   async function endGame() {
     if (!game) return;
@@ -544,6 +668,7 @@ async function renderSong(root, app, videoId) {
     }
     sfx('complete', app);
     if (alive) paintGame();
+    announce(`Catch the word done: ${summary.caught} of ${summary.total} caught.`);
   }
   function stopGame() {
     clearInterval(gameT);
@@ -572,8 +697,13 @@ async function renderSong(root, app, videoId) {
     }
     if (t.closest('[data-cancel]')) { abort?.abort(); abort = null; st.busy = false; paintBody(); return; }
     if (t.closest('[data-gamestart]')) { startGame(); return; }
+    if (t.closest('[data-gamestart-untimed]')) { startUntimed(); return; }
+    const pick = t.closest('[data-pick]');
+    if (pick) { pickUntimed(Number(pick.dataset.pick)); return; }
+    if (t.closest('[data-untimednext]')) { nextUntimed(); return; }
+    if (t.closest('[data-hearagain]')) { hearAgain(); return; }
     if (t.closest('[data-tap]')) { tap(); return; }
-    if (t.closest('[data-gameskip]')) { const w = game?.skip(); if (w) { st.g.fb = { kind: 'miss', text: `Skipped 「${w.word}」.`, t: Math.max(0, w.t - 4) }; paintGame(); } return; }
+    if (t.closest('[data-gameskip]')) { const w = game?.skip(); if (w) { st.g.fb = { kind: 'miss', text: `Skipped 「${w.word}」.`, t: Math.max(0, w.t - 4) }; paintGame(); announceGame(); } return; }
     if (t.closest('[data-gamestop]')) { stopGame(); }
   });
   const onKey = (ev) => {

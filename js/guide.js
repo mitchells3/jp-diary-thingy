@@ -4,6 +4,7 @@
 //   needsWelcome(settings, data)        → show the first-run welcome? (never once there's any data or it was finished)
 //   welcomePatch(choices)               → settings to save from the welcome's "about you" step
 //   PLACEMENTS / placementIds(...)      → grammar starting point → content ids to mark 'known'
+//   placementFor(level)                 → suggested placement id for a level (N2 → 'n3', N1 → 'n2', else 'start')
 //   lastActiveDate(data, today)         → last day (before today) with any study activity, or ''
 //   welcomeBack({...})                  → null | { daysAway, due, batch, best } — shown on Today after ≥ AWAY_DAYS away
 //   reviewOrder(due) / reviewBatch(...) → due cards in catch-up order / the first `size` of them
@@ -49,7 +50,14 @@ export const PLACEMENTS = [
   { id: 'start', maxOrder: 0, title: 'From the start of Tae Kim’s guide', desc: 'Late N4 → N3, in his order. Easy ones go fast — tap “I know this” to skip any.' },
   { id: 'taekim', maxOrder: 10000, title: 'I know most of Tae Kim’s guide', desc: 'Skip it and start with the N3 grammar that comes after. Weak points from your diary still come back first.' },
   { id: 'n3', maxOrder: 20000, title: 'I’m solid on N3', desc: 'Start at N2. Anything you get wrong in your diary is still taught first.' },
+
+  { id: 'n2', maxOrder: 30000, title: 'I’m solid on N2', desc: 'Start at N1. Diary mistakes are still taught first, and easier points you haven’t met come back later.' },
 ];
+
+/** Suggested placement for a level (the learner can still pick another): N5–N3 → start, N2 → n3, N1 → n2. */
+export function placementFor(level) {
+  return level === 'N1' ? 'n2' : level === 'N2' ? 'n3' : 'start';
+}
 
 /** Content ids (grammar points) to mark as known for a placement, skipping ones that already have progress. */
 export function placementIds(points, placementId, progress = []) {

@@ -5,13 +5,18 @@
 //   the point of the drill (pitch set) AND was checked against a source (see SOURCES). Segmental sets leave it out.
 //   accentAlt: other accent numbers a dictionary also accepts (none of them may equal the partner's accent).
 //
-// AUDIO. No recording URL is hard-coded: at build time (2026-12-23) Wikimedia Commons could not be reached from the
-// build machine, so nothing could be verified. Instead js/pron.js looks recordings up AT RUN TIME from Wikimedia
-// Commons (Lingua Libre files "LL-Q5287 (jpn)-<speaker>-<word>.wav", CORS via origin=*), reads each file's licence
-// and author from the Commons API, keeps only freely licensed ones (CC BY / CC BY-SA / CC0 / public domain) and shows
-// the attribution. Sets with voice:'native-only' (pitch) are never spoken by a synthetic voice — a TTS engine can put
-// the accent in the wrong place, which would teach the wrong thing. Other sets fall back to the app's voice (labelled
-// "AI voice") when a pair has no native recording for both words.
+// AUDIO. Native recordings come from Wikimedia Commons / Lingua Libre (volunteer speakers; files
+// "LL-Q5287 (jpn)-<speaker>-<word>.wav"). Two layers:
+//   1. Pre-verified (AUDIO below, attached to each word as `audio: { url, page, licence, author, speaker }`): looked
+//      up on Commons at build time (2026-12-24) — exact file name = the word as written (pitch: kanji only, never a
+//      kana homophone), licence read from the file's extmetadata (only CC BY / CC BY-SA / CC0 / PD kept), API reports
+//      audio/wav. One speaker for both words of a pair wherever possible. Pairs with audio for BOTH words get
+//      `native: true`.
+//   2. Words without `audio` are still looked up AT RUN TIME by js/pron.js (same filename + licence rules), so files
+//      added to Commons later are picked up.
+// Sets with voice:'native-only' (pitch) are never spoken by a synthetic voice — a TTS engine can put the accent in the
+// wrong place, which would teach the wrong thing. Other sets fall back to the app's voice (labelled "AI voice") when a
+// pair has no native recording for both words.
 //
 // Kept to contrasts English speakers actually confuse; every word is common enough to be worth knowing unless marked.
 
@@ -23,7 +28,7 @@ export const SOURCES = {
     'Schaefer & Darcy (2020), "Fried persimmons and dried oysters": 着る LH / 切る HL',
     'おにぎり君の日本語発音教室, 動詞のアクセント: 変える heiban; 帰る drop moves earlier (か＼える) — https://aiueo.cc/pages_v2/en/pronounce/web/pw103.php',
   ],
-  audio: 'Wikimedia Commons / Lingua Libre (volunteer native speakers), looked up at run time; licence + author shown per file.',
+  audio: 'Wikimedia Commons / Lingua Libre (volunteer native speakers): pre-verified files in AUDIO (build time, 2026-12-24) + run-time lookup for the rest; licence + author shown per file.',
 };
 
 /** Contrast sets, in the order shown. categories = js/ai.js PRON_CATEGORIES that point to this set. */
@@ -156,6 +161,175 @@ export const PAIRS = {
     { id: 'kaeru', a: w('帰る', 'かえる', 'to go home', { accent: 1, accentAlt: [2] }), b: w('変える', 'かえる', 'to change (something)', { accent: 0 }) },
   ],
 };
+
+/**
+ * Pre-verified native recordings, keyed '<contrast>/<pairId>' -> { a?, b? } (see AUDIO above). Speakers: Fukujinzuke
+ * (CC BY 4.0) and 葵心 (CC0). Other Lingua Libre speakers were skipped where their native status/dialect is unclear.
+ */
+export const AUDIO = {
+  'long/obasan': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/8/86/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%81%8A%E3%81%B0%E3%81%95%E3%82%93.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%81%8A%E3%81%B0%E3%81%95%E3%82%93.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/b/b7/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%81%8A%E3%81%B0%E3%81%82%E3%81%95%E3%82%93.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%81%8A%E3%81%B0%E3%81%82%E3%81%95%E3%82%93.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'long/ojisan': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/f/f5/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%81%8A%E3%81%98%E3%81%95%E3%82%93.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%81%8A%E3%81%98%E3%81%95%E3%82%93.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/0/07/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%81%8A%E3%81%98%E3%81%84%E3%81%95%E3%82%93.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%81%8A%E3%81%98%E3%81%84%E3%81%95%E3%82%93.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'long/biru': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/f/fe/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%83%93%E3%83%AB.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%83%93%E3%83%AB.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/f/f2/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%83%93%E3%83%BC%E3%83%AB.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%83%93%E3%83%BC%E3%83%AB.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'long/shujin': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/1/1a/LL-Q5287_%28jpn%29-Fukujinzuke-%E4%B8%BB%E4%BA%BA.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E4%B8%BB%E4%BA%BA.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'long/yuki': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/1/1b/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%9B%AA.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%9B%AA.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/d/d4/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%8B%87%E6%B0%97.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%8B%87%E6%B0%97.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'long/tori': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/7/77/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%B3%A5.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%B3%A5.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/8/8d/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%80%9A%E3%82%8A.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%80%9A%E3%82%8A.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'long/tokei': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/0/06/LL-Q5287_%28jpn%29-%E8%91%B5%E5%BF%83-%E6%99%82%E8%A8%88.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-%E8%91%B5%E5%BF%83-%E6%99%82%E8%A8%88.wav', licence: 'CC0', author: '葵心', speaker: '葵心' },
+  },
+  'long/seki': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/3/39/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%B8%AD.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%B8%AD.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/b/b6/LL-Q5287_%28jpn%29-Fukujinzuke-%E4%B8%96%E7%B4%80.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E4%B8%96%E7%B4%80.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'long/ie': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/5/59/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%AE%B6.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%AE%B6.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/c/c0/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%81%84%E3%81%84%E3%81%88.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%81%84%E3%81%84%E3%81%88.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'sokuon/kite': {
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/f/f0/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%88%87%E6%89%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%88%87%E6%89%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'sokuon/saka': {
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/1/1a/LL-Q5287_%28jpn%29-Fukujinzuke-%E4%BD%9C%E5%AE%B6.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E4%BD%9C%E5%AE%B6.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'sokuon/oto': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/8/8e/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%9F%B3.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%9F%B3.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/2/2b/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%A4%AB.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%A4%AB.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'sokuon/kata': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/8/8d/LL-Q5287_%28jpn%29-Fukujinzuke-%E8%82%A9.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E8%82%A9.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'sokuon/kaki': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/e/e4/LL-Q5287_%28jpn%29-Fukujinzuke-%E6%9F%BF.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E6%9F%BF.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'sokuon/shita': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/0/08/LL-Q5287_%28jpn%29-Fukujinzuke-%E4%B8%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E4%B8%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'n/kinen': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/d/dd/LL-Q5287_%28jpn%29-Fukujinzuke-%E7%A6%81%E7%85%99.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E7%A6%81%E7%85%99.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'n/tani': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/4/47/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%8D%98%E4%BD%8D.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%8D%98%E4%BD%8D.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/d/d7/LL-Q5287_%28jpn%29-Fukujinzuke-%E8%B0%B7.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E8%B0%B7.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'n/kanji': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/2/26/LL-Q5287_%28jpn%29-Fukujinzuke-%E6%BC%A2%E5%AD%97.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E6%BC%A2%E5%AD%97.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/d/dc/LL-Q5287_%28jpn%29-Fukujinzuke-%E7%81%AB%E4%BA%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E7%81%AB%E4%BA%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'n/sanka': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/b/ba/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%8F%82%E5%8A%A0.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%8F%82%E5%8A%A0.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'voicing/tenki': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/7/77/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%A4%A9%E6%B0%97.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%A4%A9%E6%B0%97.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/b/b4/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%9B%BB%E6%B0%97.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%9B%BB%E6%B0%97.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'voicing/kin': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/3/39/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%87%91.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%87%91.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/2/2b/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%8A%80.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%8A%80.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'voicing/kagi': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/e/e4/LL-Q5287_%28jpn%29-Fukujinzuke-%E6%9F%BF.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E6%9F%BF.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/7/75/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%8D%B5.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%8D%B5.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'voicing/daigaku': {
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/b/b2/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%A4%A7%E5%AD%A6.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%A4%A7%E5%AD%A6.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'voicing/pan': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/1/13/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%83%91%E3%83%B3.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%83%91%E3%83%B3.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'tsu_su/tsuki': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/8/8a/LL-Q5287_%28jpn%29-Fukujinzuke-%E6%9C%88.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E6%9C%88.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/f/f8/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%A5%BD%E3%81%8D.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%A5%BD%E3%81%8D.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'tsu_su/natsu': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/0/00/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%A4%8F.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%A4%8F.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/5/5d/LL-Q5287_%28jpn%29-Fukujinzuke-%E8%8C%84%E5%AD%90.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E8%8C%84%E5%AD%90.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'tsu_su/itsu': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/8/81/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%81%84%E3%81%A4.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%81%84%E3%81%A4.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/7/7b/LL-Q5287_%28jpn%29-Fukujinzuke-%E6%A4%85%E5%AD%90.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E6%A4%85%E5%AD%90.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'tsu_su/tsuru': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/f/fa/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%87%A3%E3%82%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%87%A3%E3%82%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/a/ab/LL-Q5287_%28jpn%29-Fukujinzuke-%E3%81%99%E3%82%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E3%81%99%E3%82%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'tsu_su/tsuku': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/e/e8/LL-Q5287_%28jpn%29-Fukujinzuke-%E7%9D%80%E3%81%8F.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E7%9D%80%E3%81%8F.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/9/98/LL-Q5287_%28jpn%29-Fukujinzuke-%E7%A9%BA%E3%81%8F.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E7%A9%BA%E3%81%8F.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'yoon/byouin': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/d/d3/LL-Q5287_%28jpn%29-Fukujinzuke-%E7%97%85%E9%99%A2.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E7%97%85%E9%99%A2.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'yoon/kyou': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/8/87/LL-Q5287_%28jpn%29-Fukujinzuke-%E4%BB%8A%E6%97%A5.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E4%BB%8A%E6%97%A5.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'yoon/ryou': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/3/3d/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%87%8F.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%87%8F.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'yoon/juu': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/5/51/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%8D%81.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%8D%81.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/7/7a/LL-Q5287_%28jpn%29-Fukujinzuke-%E8%87%AA%E7%94%B1.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E8%87%AA%E7%94%B1.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'pitch/ame': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/1/1d/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%9B%A8.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%9B%A8.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/8/88/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%A3%B4.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%A3%B4.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'pitch/hashi': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/4/41/LL-Q5287_%28jpn%29-Fukujinzuke-%E7%AE%B8.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E7%AE%B8.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/9/9b/LL-Q5287_%28jpn%29-Fukujinzuke-%E6%A9%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E6%A9%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'pitch/kami': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/a/aa/LL-Q5287_%28jpn%29-%E8%91%B5%E5%BF%83-%E7%A5%9E.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-%E8%91%B5%E5%BF%83-%E7%A5%9E.wav', licence: 'CC0', author: '葵心', speaker: '葵心' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/8/8d/LL-Q5287_%28jpn%29-Fukujinzuke-%E7%B4%99.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E7%B4%99.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'pitch/kaki-p': {
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/e/e4/LL-Q5287_%28jpn%29-Fukujinzuke-%E6%9F%BF.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E6%9F%BF.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'pitch/aka': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/a/a2/LL-Q5287_%28jpn%29-Fukujinzuke-%E8%B5%A4.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E8%B5%A4.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/5/51/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%9E%A2.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%9E%A2.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'pitch/asa': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/7/7a/LL-Q5287_%28jpn%29-Fukujinzuke-%E6%9C%9D.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E6%9C%9D.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/6/68/LL-Q5287_%28jpn%29-Fukujinzuke-%E9%BA%BB.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E9%BA%BB.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'pitch/kau': {
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/d/d8/LL-Q5287_%28jpn%29-Fukujinzuke-%E8%B2%B7%E3%81%86.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E8%B2%B7%E3%81%86.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'pitch/kiru': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/f/fa/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%88%87%E3%82%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%88%87%E3%82%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/c/c2/LL-Q5287_%28jpn%29-Fukujinzuke-%E7%9D%80%E3%82%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E7%9D%80%E3%82%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+  'pitch/kaeru': {
+    a: { url: 'https://upload.wikimedia.org/wikipedia/commons/2/25/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%B8%B0%E3%82%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%B8%B0%E3%82%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+    b: { url: 'https://upload.wikimedia.org/wikipedia/commons/6/6a/LL-Q5287_%28jpn%29-Fukujinzuke-%E5%A4%89%E3%81%88%E3%82%8B.wav', page: 'https://commons.wikimedia.org/wiki/File:LL-Q5287_(jpn)-Fukujinzuke-%E5%A4%89%E3%81%88%E3%82%8B.wav', licence: 'CC BY 4.0', author: 'Fukujinzuke', speaker: 'Fukujinzuke' },
+  },
+
+};
+
+// Attach: word.audio (additive) and pair.native = true when both words have a pre-verified recording.
+for (const [key, sides] of Object.entries(AUDIO)) {
+  const [cid, pid] = key.split('/');
+  const pair = (PAIRS[cid] || []).find((p) => p.id === pid);
+  if (!pair) continue;
+  for (const s of ['a', 'b']) if (sides[s]) pair[s].audio = sides[s];
+  if (pair.a.audio && pair.b.audio) pair.native = true;
+}
 
 /** Contrast for a diary pronunciation note ({ category, issue, tip, word }) or null. Pure. */
 export function contrastForNote(note) {

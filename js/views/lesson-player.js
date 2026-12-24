@@ -343,7 +343,7 @@ export async function renderGrammar(root, app, id) {
     // Skip cards whose front is only a blank + vague hint (being rewritten in the background; see app fixThinCards).
     const thin = (c) => { const f = String(c.front || ''); return f.includes('＿') && !/→\s*日本語/.test(f)
       && (f.replace(/＿+/g, '').match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length < 2; };
-    const due = dueCards(app.langCards()).filter((c) => c.lessonId !== id && !thin(c));
+    const due = dueCards(app.reviewCards ? app.reviewCards() : app.langCards()).filter((c) => c.lessonId !== id && !thin(c));
     const pick = [...due.filter((c) => c.lessonId), ...due.filter((c) => !c.lessonId)].slice(0, 2);
     st.warm = { items: pick.map((c) => ({ cardId: c.id, type: c.kind === 'listen' ? 'listen' : c.kind === 'vocab' && data.content.byId.get(c.lessonId)?.word ? 'mcq' : 'recall' })), res: {} };
   }

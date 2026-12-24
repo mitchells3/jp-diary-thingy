@@ -12,6 +12,7 @@ import {
   CARD_KINDS, CARD_RULE, fixRecallCard, CORRECTION_TYPES, TARGET_KINDS, normaliseNextTargets, toNumber, enumOr, asText, asArray, isObj,
 } from './ai.js';
 import { targetKey } from './targets.js';
+import { levelProfile, readingsRule } from './level.js';
 
 /** User turns needed for a session to count toward the streak. */
 export const PRACTICE_MIN_TURNS = 5;
@@ -129,9 +130,9 @@ export const SCENARIOS = [
   },
   {
     id: 'drill-translate', kind: 'drill', drillType: 'translate', register: 'polite',
-    titleJa: '英語→日本語', titleEn: 'Translate EN→JA', descEn: 'Say natural Japanese for everyday English sentences at N3.',
+    titleJa: '英語→日本語', titleEn: 'Translate EN→JA', descEn: 'Say natural Japanese for everyday English sentences at your level.',
     userRole: 'Say each English sentence in natural Japanese.',
-    aiRole: 'You run a translation drill. Give ONE everyday English sentence at a time for the learner to say in Japanese. Sentences are realistic and test N3 grammar (〜ようにする, 〜ことにした, 〜てしまう, 〜のに, 〜ばよかった, passive, causative, 〜そう/〜らしい, conditionals...), 8-20 words, getting gradually harder; vary topics. reply.en = the NEXT English sentence; reply.ja = a very short reaction to their attempt in Japanese (e.g. いいですね！ / おしい！). Accept any natural correct translation; only correct real errors or meaning changes.',
+    aiRole: 'You run a translation drill. Give ONE everyday English sentence at a time for the learner to say in Japanese. Sentences are realistic and test grammar at the learner\'s JLPT level (see the Learner line; e.g. at N3: 〜ようにする, 〜ことにした, 〜てしまう, 〜のに, 〜ばよかった, passive, causative, 〜そう/〜らしい, conditionals...), with length to match (short at N5/N4, 8-20 words from N3 up), getting gradually harder; vary topics. reply.en = the NEXT English sentence; reply.ja = a very short reaction to their attempt in Japanese (e.g. いいですね！ / おしい！). Accept any natural correct translation; only correct real errors or meaning changes.',
   },
   {
     id: 'drill-describe', kind: 'drill', drillType: 'describe', register: 'polite',
@@ -230,7 +231,7 @@ function patternList(prep) {
 
 function scenarioLine(sc, level) {
   const kind = sc.kind === 'drill' ? `Drill (${sc.drillType || 'qa'})` : 'Role-play conversation';
-  return `${kind}: ${sc.titleEn || sc.titleJa}${sc.titleJa ? ` (${sc.titleJa})` : ''}. Register: ${sc.register}. Learner: adult JLPT ${level}. Learner's role: ${sc.userRole || '-'}`;
+  return `${kind}: ${sc.titleEn || sc.titleJa}${sc.titleJa ? ` (${sc.titleJa})` : ''}. Register: ${sc.register}. Learner: adult JLPT ${levelProfile(level).level} (${levelProfile(level).label}). Learner's role: ${sc.userRole || '-'}`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -377,7 +378,7 @@ export function buildPrepPrompt({ scenario, level = 'N3', activeTargets = [], re
 Steps:
 1. opening: ${sc.kind === 'drill'
     ? (isTranslate(sc)
-      ? 'the first drill item. opening.en = one everyday English sentence to translate (N3 grammar, 8-20 words); opening.ja = a short Japanese instruction such as 「次の文を日本語で言ってください。」.'
+      ? `the first drill item. opening.en = one everyday English sentence to translate (${level} grammar, ${levelProfile(level).rank <= 2 ? '4-10' : '8-20'} words); opening.ja = a short Japanese instruction such as 「次の文を日本語で言ってください。」.`
       : 'the first drill prompt/question in Japanese (opening.ja) with English (opening.en).')
     : 'the partner\'s first line, in character, ending with a question that invites a real answer.'}
 2. modelAnswer: a natural "textbook" reply a good ${level} learner could realistically give to that opening${isTranslate(sc) ? ' (= a natural translation)' : ''}: 2-4 sentences, register ${sc.register}, at or slightly above ${level}.
@@ -597,7 +598,7 @@ export function buildSummaryPrompt({ scenario, level = 'N3', prep, turns = [], a
   const sc = resolveScenario(scenario);
   const pats = patternList(prep);
   const userTurns = asArray(turns).filter((t) => isObj(t) && t.role === 'user').length;
-  const system = `You review a finished Japanese output-practice session for an adult JLPT ${level} learner. Return one JSON object matching the schema. English for feedback, Japanese for Japanese examples; no furigana except for kanji above ${level} (reading in parentheses).
+  const system = `You review a finished Japanese output-practice session for an adult JLPT ${level} learner. Return one JSON object matching the schema. English for feedback, Japanese for Japanese examples. Readings: ${readingsRule(level)}
 - scores 0-100 calibrated for ${level} speaking/writing spontaneously: 50 = typical ${level}, 70 = clearly above level, 85+ = near-native for this aspect, <40 = hard to understand. Do NOT inflate. naturalness = how native-like the phrasing and register were for this scenario.${userTurns < PRACTICE_MIN_TURNS ? ` This session was short (${userTurns} learner turns): say so in the summary and keep scores tentative.` : ''}
 - patternResults: one entry for EVERY key pattern listed (ja exactly as listed): used, correct (false if not used), note (how it went, or one way it could have been used).
 - strengths: 1-4 specific things. focusNext: ONE concrete thing.

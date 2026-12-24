@@ -6,6 +6,7 @@
 // key in the x-goog-api-key header only). See CONTRACT.md "v7".
 
 import { AIError, generateJson, toNumber, asText, asArray, isObj } from './ai.js';
+import { levelProfile } from './level.js';
 
 export { AIError };
 
@@ -84,7 +85,7 @@ export const READING_SCHEMA = {
                 reading: S('Hiragana reading of the token — ONLY when the token contains kanji. Kana only, no kanji.'),
                 base: S('Dictionary form if the token is a conjugated verb/adjective (e.g. 預けて → 預ける). Omit otherwise.'),
                 gloss: S('Short English meaning (≤ 5 words) for content words. REQUIRED for every word marked new.'),
-                isNew: { type: 'boolean', description: 'true if an N3 learner probably does not know this word yet (not in the known list, above N3).' },
+                isNew: { type: 'boolean', description: 'true if the learner probably does not know this word yet (not in the known list, above their JLPT level).' },
                 written: { type: 'boolean', description: 'true if the word is mainly written / formal and not used in casual talk.' },
                 wordId: S('The id from the TARGET or KNOWN word list if this token is that word (any conjugated form). Omit otherwise.'),
               },
@@ -106,13 +107,14 @@ const wordLine = (w) => `${clip(w.id, 60)}: ${clip(w.word, 30)}${w.reading && w.
 
 /** Pure. { system, user } for generateReading. */
 export function buildReadingPrompt({ level = 'N3', goals = [], topics = [], knownWords = [], targetWords = [], grammarPoints = [], kind = 'story', length = 'short' } = {}) {
+  const P = levelProfile(level);
   const k = KIND_INFO[kind] ? kind : 'story';
   const L = LENGTH_INFO[length] ? LENGTH_INFO[length] : LENGTH_INFO.short;
-  const system = `You write graded reading (多読) texts for an adult native English speaker learning Japanese at JLPT ${level} (intermediate). Return ONE JSON object matching the schema.
+  const system = `You write graded reading (多読) texts for an adult native English speaker learning Japanese at JLPT ${P.level} (${P.label}). Return ONE JSON object matching the schema.
 Rules:
 1. Genre: ${KIND_INFO[k].prompt}. Length: ${L.target}${k === 'message' || k === 'dialogue' ? ', as several short paragraphs (one turn / message each)' : `, in ${L.paragraphs[0]}–${L.paragraphs[1]} paragraphs`}.
 2. SOUND NATIVE: write exactly what a native Japanese person would really write in that genre and situation — natural word choice, natural register, nothing translated from English, no textbook stiffness. Casual texts use the contractions and endings people really use; notices use real notice style.
-3. Coverage: about 95% of the words must be words the learner already knows — the KNOWN list below plus everyday N5–N4 vocabulary. At most a handful of new words; mark each with isNew true and give its gloss. Kanji: use kanji the way a native would for N3-level words; write rarer words in kana or give their reading.
+3. Coverage: about 95% of the words must be words the learner already knows — the KNOWN list below plus ${P.knownWords}. At most ${P.newWordsMax} new words; mark each with isNew true and give its gloss. Grammar and sentence length: ${P.rank <= 2 ? `simple ${P.level} grammar, short sentences` : `natural for ${P.level}`}. Kanji: ${P.rank <= 2 ? `use kanji only for words a ${P.level} learner meets in kanji (basic ones like 日本, 学校, 行く); write other words in kana — the app shows furigana from your readings` : P.rank >= 4 ? `write as a native would (normal kanji use for ${P.level}); the app shows furigana from your readings` : `use kanji the way a native would for ${P.level}-level words; write rarer words in kana or give their reading`}.
 4. Use EVERY target word below at least once, naturally (any conjugated form), and set its wordId on that token. Use the grammar points below naturally if they fit (list the ones you used in usedGrammar). Never force something unnatural.
 5. Tokens: split each paragraph into words, in order, so that joining all token.text gives the paragraph text exactly (no spaces between Japanese words). Particles and punctuation are separate tokens. reading: hiragana for every token that contains kanji (whole token, including okurigana, e.g. 食べた → たべた), and ONLY for tokens with kanji. gloss: a short English meaning for content words (nouns, verbs, adjectives, adverbs, set phrases) — always for new words; base: dictionary form for conjugated verbs/adjectives; wordId: the list id when the token is a listed word.
 6. Topic: make it about something useful for the learner's goals/topics below. Never invent facts about the learner — write about other people or typical situations.
@@ -128,7 +130,7 @@ Rules:
     `Learner goals: ${g.join(', ') || 'everyday Japanese'}${t.length ? `; topics they like: ${t.join(', ')}` : ''}.`,
     tw.length ? `TARGET words (recently learned — use every one, set wordId):\n${tw.map(wordLine).join('\n')}` : 'TARGET words: none.',
     gp.length ? `Grammar points (recently learned — use naturally if they fit):\n${gp.map((x) => `${clip(x.id, 60)}: ${clip(x.title, 40)} = ${clip(x.meaning, 80)}`).join('\n')}` : '',
-    kw.length ? `KNOWN words (id: word = meaning; the learner also knows everyday N5–N4 words):\n${kw.map((w) => (w.id ? wordLine(w) : clip(w.word, 30))).join('\n')}` : '',
+    kw.length ? `KNOWN words (id: word = meaning; the learner also knows ${P.knownWords}):\n${kw.map((w) => (w.id ? wordLine(w) : clip(w.word, 30))).join('\n')}` : '',
   ].filter(Boolean).join('\n\n');
   return { system, user };
 }

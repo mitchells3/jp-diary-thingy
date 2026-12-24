@@ -9,6 +9,7 @@
 
 import { review as srsReview } from './srs.js';
 import { targetKey } from './targets.js';
+import { levelDistance, levelRank, normLevel } from './level.js';
 
 export const LESSON_DEFAULTS = {
   lessonMinutes: 10,
@@ -29,7 +30,7 @@ const DAY = 86400000;
 export const FALLBACK_GOALS = {
   travel: { ja: '旅行', en: 'Travel', desc: 'Hotels, restaurants, shopping, transport: plus the keigo staff use with you' },
   friends: { ja: '友だち', en: 'Friends & daily life', desc: 'Casual speech, plans, feelings, social media' },
-  jlpt: { ja: '学校', en: 'JLPT / exams', desc: 'N3 → N2 core vocab and grammar' },
+  jlpt: { ja: '学校', en: 'JLPT / exams', desc: 'Core vocab and grammar for your JLPT level' },
   work: { ja: '仕事', en: 'Part-time work', desc: 'Keigo you say: customers, phone, your manager' },
 };
 
@@ -261,7 +262,7 @@ const progMap = (progress) => new Map(arr(progress).map((p) => [p.id, p]));
  * mistake made after their last lesson.
  * -> [{ id, point, source:'weak'|'curriculum', reason, score }]
  */
-export function grammarQueue({ points = [], progress = [], mistakes = [], targets = [], sentences = [], avoided = [], comeback = null, now = Date.now() } = {}) {
+export function grammarQueue({ points = [], progress = [], mistakes = [], targets = [], sentences = [], avoided = [], comeback = null, now = Date.now(), level = '' } = {}) {
   const prog = progMap(progress);
   const sorted = arr(points).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const known = knownByUse(sorted, sentences, mistakes);
@@ -293,13 +294,27 @@ export function grammarQueue({ points = [], progress = [], mistakes = [], target
       out.push({ id: p.id, point: p, source: 'comeback', reason: s(cb.reason) || 'Comes back: you learned this but haven’t used it yet', status: cb.status || '', score: 0 });
     }
   }
+  // New curriculum points in Tae Kim order; with a level, points two or more levels BELOW it go last ("easier review").
+  const easy = (p) => !!level && !!levelRank(p.level) && levelRank(p.level) <= levelRank(normLevel(level)) - 2;
+  const later = [];
   for (const p of sorted) {
     if (used.has(p.id) || skip(p)) continue;
     const st = prog.get(p.id)?.status;
     if (st && st !== 'new') continue; // taught already
-    out.push({ id: p.id, point: p, source: 'curriculum', reason: 'Tae Kim order', score: 0 });
+    if (easy(p)) later.push({ id: p.id, point: p, source: 'curriculum', reason: `Easier review (${p.level}) — tap “I know this” to skip`, score: 0 });
+    else out.push({ id: p.id, point: p, source: 'curriculum', reason: 'Tae Kim order', score: 0 });
   }
-  return out;
+  return out.concat(later);
+}
+
+/**
+ * Honest note for the Lessons home when the content doesn't reach down to the learner's level
+ * (today: N5 — the grammar starts at late N4). '' when nothing to say.
+ */
+export function levelNote(level, points = []) {
+  const l = normLevel(level);
+  if (l !== 'N5' || arr(points).some((p) => p?.level === 'N5')) return '';
+  return 'Lessons start at late N4 — an N5 starter track is coming. Until then, take the first points slowly; your diary feedback is pitched at N5.';
 }
 
 /**
@@ -333,10 +348,11 @@ export function vocabGaps(items, { mistakes = [], sentences = [] } = {}) {
 
 /**
  * Vocab queue: own gaps first, then items for the learner's goals by importance (goals take turns,
- * starting goal rotates by day), then custom-topic picks. Skips words already taught/known.
+ * starting goal rotates by day), then custom-topic picks. Skips words already taught/known. With `level`, the jlpt
+ * goal prefers words tagged at the learner's level or one above, then untagged, then easier/harder ones.
  * -> [{ id, item, source:'weak'|'goal'|'custom', reason, goal }]
  */
-export function vocabQueue({ items = [], progress = [], goals = [], customIds = [], mistakes = [], sentences = [], date = '', goalInfo = FALLBACK_GOALS } = {}) {
+export function vocabQueue({ items = [], progress = [], goals = [], customIds = [], mistakes = [], sentences = [], date = '', goalInfo = FALLBACK_GOALS, level = '' } = {}) {
   const prog = progMap(progress);
   const fresh = (it) => { const st = prog.get(it.id)?.status; return !st || st === 'new'; };
   const pool = arr(items).filter(fresh);
@@ -352,13 +368,15 @@ export function vocabQueue({ items = [], progress = [], goals = [], customIds = 
   if (gs.length) {
     const start = date ? dayNumber(date) % gs.length : 0;
     const order = gs.slice(start).concat(gs.slice(0, start));
+    // tier = importance (1-3); for the jlpt goal with a known level, + 3 × how far the word's JLPT tag is from the level
+    const tier = (g, it) => (it.importance || 3) + (g === 'jlpt' && level ? 3 * Math.min(4, levelDistance(it.jlpt, level)) : 0);
     const byGoal = new Map(order.map((g) => [g, pool.filter((it) => arr(it.goals).includes(g))
-      .map((it, i) => ({ it, i })).sort((a, b) => (a.it.importance || 3) - (b.it.importance || 3) || a.i - b.i).map((x) => x.it)]));
+      .map((it, i) => ({ it, i })).sort((a, b) => tier(g, a.it) - tier(g, b.it) || a.i - b.i).map((x) => x.it)]));
     // goals take turns by topic block so a day's set stays on one topic (mockup: "6 words · 旅行 At the hotel")
-    for (let imp = 1; imp <= 3; imp++) {
+    for (let imp = 1; imp <= 15; imp++) {
       for (const g of order) {
         for (const it of byGoal.get(g)) {
-          if ((it.importance || 3) !== imp || used.has(it.id)) continue;
+          if (tier(g, it) !== imp || used.has(it.id)) continue;
           used.add(it.id);
           const gi = goalInfo?.[g];
           out.push({ id: it.id, item: it, source: 'goal', reason: `From your goal: ${gi?.en || g}`, goal: g });

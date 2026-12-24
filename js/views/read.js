@@ -13,6 +13,7 @@ import { inputModes } from './listen.js';
 import {
   READING_KINDS, READING_LENGTHS, KIND_INFO, LENGTH_INFO, sentencesOf, isWordToken, showFurigana, readingChars, rubyParts,
 } from '../reading-ai.js';
+import { levelProfile, levelRank } from '../level.js';
 
 const SPEAKER = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>';
 const CHECK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>';
@@ -42,9 +43,10 @@ export function dailyKind(date = localDateStr()) {
 
 /**
  * What to feed the generator: ≤6 target words (due lesson cards' words first, then recently learned words — skipping
- * ones used in the last 2 reads), ≤3 recently learned grammar points, and the known-word list.
+ * ones used in the last 2 reads), ≤3 recently learned grammar points, and the known-word list (the learner's own known
+ * words, then starter words from the bands below their level — closest band first; at N5 the N5 words themselves).
  */
-export function readingInputs({ vocab = [], grammar = [], progress = [], cards = [], readings = [], now = Date.now() } = {}) {
+export function readingInputs({ vocab = [], grammar = [], progress = [], cards = [], readings = [], level = 'N3', now = Date.now() } = {}) {
   const vById = new Map(vocab.map((v) => [v.id, v]));
   const gById = new Map(grammar.map((g) => [g.id, g]));
   const recentUsed = new Set(readings.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 2).flatMap((r) => r?.text?.used?.words || []));
@@ -66,13 +68,20 @@ export function readingInputs({ vocab = [], grammar = [], progress = [], cards =
     .sort((a, b) => (Number(b.lastSeenAt) || 0) - (Number(a.lastSeenAt) || 0)).slice(0, 3).map((p) => gById.get(p.id));
   const knownIds = progress.filter((p) => p?.kind === 'vocab' && ['learning', 'known', 'mastered'].includes(p.status) && !seen.has(p.id)).map((p) => p.id);
   const knownWords = knownIds.map((id) => vById.get(id)).filter(Boolean)
-    .concat(vocab.filter((v) => (v.jlpt === 'N5' || v.jlpt === 'N4') && !seen.has(v.id) && !knownIds.includes(v.id)))
+    .concat(starterWords(vocab, level).filter((v) => !seen.has(v.id) && !knownIds.includes(v.id)))
     .slice(0, 160).map((v) => ({ id: v.id, word: v.word, reading: v.reading, meaning: v.meaning }));
   return {
     targetWords: targets.map((v) => ({ id: v.id, word: v.word, reading: v.reading, meaning: v.meaning })),
     grammarPoints: grammarPoints.map((g) => ({ id: g.id, title: g.title, meaning: g.meaning, detect: g.detect })),
     knownWords,
   };
+}
+
+/** Starter "known" words for a level: vocab tagged with a band below the learner's level, closest band first. */
+export function starterWords(vocab = [], level = 'N3') {
+  const bands = levelProfile(level).knownBands;
+  return vocab.filter((v) => v && bands.includes(v.jlpt))
+    .map((v, i) => ({ v, i })).sort((a, b) => levelRank(b.v.jlpt) - levelRank(a.v.jlpt) || a.i - b.i).map((x) => x.v);
 }
 
 /** Review card for a tapped word (active recall: the front never shows the word). */
@@ -207,7 +216,7 @@ async function renderHome(root, app) {
       const lang = currentLang(app);
       const inputs = readingInputs({
         vocab: content?.vocabFor?.(lang) || [], grammar: content?.grammarFor?.(lang) || [],
-        progress: app.langProgress(), cards: app.langCards(), readings: app.langReadings(),
+        progress: app.langProgress(), cards: app.langCards(), readings: app.langReadings(), level: app.settings.level || 'N3',
       });
       const goals = (Array.isArray(app.settings.lessonGoals) ? app.settings.lessonGoals : []).map((g) => content?.GOALS?.[g]?.en || g);
       const text = await R.generateReading({
@@ -284,7 +293,7 @@ async function renderReader(root, app, id) {
   const sentences = T.paragraphs.map((p) => sentencesOf(p));
   const sentenceAt = (p, i) => sentences[p].find((x) => i >= x.start && i < x.end) || { text: T.paragraphs[p].map((t) => t.text).join('') };
   const st = {
-    furi: ['all', 'new', 'off'].includes(app.settings.readFurigana) ? app.settings.readFurigana : 'new',
+    furi: ['all', 'new', 'off'].includes(app.settings.readFurigana) ? app.settings.readFurigana : levelProfile(app.settings.level).furigana,
     sel: null /* {p, i} */, en: new Set(), aloud: false,
     phase: rec.finishedAt ? 'done' : 'read', answers: rec.finishedAt ? (rec.answers || []).slice() : [], added: new Set(),
     saving: false,

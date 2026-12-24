@@ -68,7 +68,7 @@ export async function render(root, app) {
     for (let k = 0; k < cards.length && alive && phase === 'running'; k += BATCH) {
       const batch = cards.slice(k, k + BATCH);
       try {
-        const res = await ai.naturalizeCards({ apiKey: app.settings.apiKey, model: app.settings.model || undefined, cards: batch, signal: ctl.signal });
+        const res = await ai.naturalizeCards({ apiKey: app.settings.apiKey, model: app.settings.model || undefined, level: app.settings.level, cards: batch, signal: ctl.signal });
         const byId = new Map(batch.map((c) => [c.id, c]));
         for (const r of res) proposals.push({ ...r, old: { front: byId.get(r.id).front, back: byId.get(r.id).back }, on: true });
         seen.push(...batch.map((c) => c.id));

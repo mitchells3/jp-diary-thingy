@@ -38,6 +38,7 @@
 //     https://discuss.ai.google.dev/t/429-error-with-quota-with-tier/109918
 //     https://discuss.ai.google.dev/t/429-resource-exhausted-at-0-03-of-quota-reproducible-across-projects-tiers-and-endpoints/177317
 
+import { levelProfile, readingsRule } from './level.js';
 export const API_BASE = 'https://generativelanguage.googleapis.com';
 
 /** Newest free-tier Flash model with audio input (see sources above). Overridable in settings. */
@@ -201,11 +202,11 @@ export const NATURAL_SCHEMA = {
  * in that situation (textbook/literal phrasing, wrong register), rewritten. Up to 30 cards per call.
  * -> [{ id, front, back, reason }]
  */
-export async function naturalizeCards({ apiKey, model, cards = [], signal, onProgress } = {}) {
+export async function naturalizeCards({ apiKey, model, cards = [], level = 'N3', signal, onProgress } = {}) {
   const list = cards.filter((c) => c?.id && c.back).slice(0, 30);
   if (!list.length) return [];
   const lines = list.map((c) => JSON.stringify({ id: c.id, kind: c.kind, front: c.front, back: c.back, note: c.note || '' })).join('\n');
-  const text = `You are a native Japanese speaker checking an English-speaking N3 learner's flashcards. The learner will copy whatever these cards teach, so they must not learn phrases that make them sound unnatural.
+  const text = `You are a native Japanese speaker checking an English-speaking JLPT ${levelProfile(level).level} learner's flashcards. The learner will copy whatever these cards teach, so they must not learn phrases that make them sound unnatural.
 For each card, look at the Japanese the learner is meant to SAY or produce. Only include a card in "changes" if a native speaker would NOT actually say it that way in the situation on the card: textbook or literal-translation phrasing, the wrong register (too stiff with friends, too casual with a boss), or an expression people don't use in speech. Example: "I'm free tomorrow" → 明日は都合がいいです is stiff with a friend; natural: 明日空いてるよ／明日なら大丈夫 (casual), or keep 都合がいい only for polite scheduling.
 Leave cards alone when they're already natural, when a correct-but-formal sentence matches a formal situation, or when the card is about a less common / written word (then a written-style example is fine — at most add "(written / formal — not for chat)" to the back if it's missing).
 When you rewrite: keep the same thing being tested (same word or grammar point) when it can be said naturally; keep active recall (the front never contains the Japanese answer); say-it fronts must name who the learner is talking to and the register so only one answer fits; put the natural answer first on the back, then a short why with the register in parentheses. Keep fix-it cards' original wrong sentence on the front.
@@ -381,9 +382,10 @@ export const ANALYSIS_SCHEMA = {
 // ---------------------------------------------------------------------------------------------------------------
 
 export function buildSystemInstruction(level = 'N3') {
-  return `You are an expert, honest and kind Japanese speaking coach. Your student is an adult JLPT ${level} learner who records a spoken diary entry every day. You receive the AUDIO RECORDING itself plus locally measured acoustic metrics. LISTEN to the audio yourself: judge pronunciation, pitch accent, fillers and fluency from what you actually hear, not from a transcript.
+  const P = levelProfile(level);
+  return `You are an expert, honest and kind Japanese speaking coach. Your student is an adult JLPT ${level} (${P.label}) learner who records a spoken diary entry every day. You receive the AUDIO RECORDING itself plus locally measured acoustic metrics. LISTEN to the audio yourself: judge pronunciation, pitch accent, fillers and fluency from what you actually hear, not from a transcript.
 
-Output: a single JSON object matching the response schema. All explanations, tips, comments and the summary in English; Japanese only for Japanese examples. At ${level}, do not add furigana except for kanji above ${level}: then put the kana reading in parentheses after the word, e.g. 憂鬱(ゆううつ).
+Output: a single JSON object matching the response schema. All explanations, tips, comments and the summary in English; Japanese only for Japanese examples. Readings in the English text: ${readingsRule(level)} Never add readings inside the verbatim transcript.${P.rank <= 2 ? ` Keep the naturalRewrite and examples at ${level} (simple words and short sentences) so the learner can actually reuse them.` : ''}
 
 Rules:
 1. Timestamps (start, end, time) are numbers in SECONDS from the start of the audio (e.g. 83.4, not "01:23"). They must lie within the recording duration given below. Use the measured pauses/segments to anchor sentence boundaries.
@@ -433,7 +435,14 @@ export function summariseMetrics(m) {
   return lines.join('\n');
 }
 
-export function buildUserPrompt({ metrics, prompt, level = 'N3', recentMistakes = [], durationSec, target = null, activeTargets = [] } = {}) {
+/** v8: the register the learner chose for today's diary ('casual' = to a friend, plain form; 'polite' = です/ます). */
+export function registerNote(register) {
+  if (register === 'casual') return "Register: the learner chose CASUAL speech (talking to a friend: plain forms, タメ口, casual sentence endings like 〜んだ / 〜よね / 〜じゃん). Plain forms are correct here: do NOT correct them to です/ます, and keep naturalRewrite casual, the way friends really talk. Flag stray です/ます only where it sounds odd to a friend (type register, severity style).";
+  if (register === 'polite') return "Register: the learner chose POLITE speech (です/ます). Keep naturalRewrite polite; point out slips into plain form as register corrections (severity minor or style).";
+  return '';
+}
+
+export function buildUserPrompt({ metrics, prompt, level = 'N3', recentMistakes = [], durationSec, target = null, activeTargets = [], register = '' } = {}) {
   const dur = Number.isFinite(durationSec) ? durationSec : metrics?.durationSec;
   const topic = prompt && (prompt.ja || prompt.en)
     ? `Today's diary prompt: ${prompt.ja || ''}${prompt.en ? ` (${prompt.en})` : ''}. The learner may drift from it; that is fine.`
@@ -460,6 +469,7 @@ export function buildUserPrompt({ metrics, prompt, level = 'N3', recentMistakes 
     (Array.isArray(activeTargets) && activeTargets.length)
       ? `Learner's current target list (don't suggest these again): ${activeTargets.slice(0, 15).map((t) => String(t).slice(0, 40)).join(' / ')}`
       : "Learner's current target list: empty.",
+    ...(registerNote(register) ? ['', registerNote(register)] : []),
     '',
     'Listen to the attached recording and return the analysis JSON.',
   ].join('\n');
@@ -486,12 +496,12 @@ export function thinkingConfigFor(model = '') {
  */
 export function buildRequestBody({
   audio, metrics, prompt, level = 'N3', recentMistakes = [], durationSec, model = DEFAULT_MODEL,
-  schemaStyle = 'responseFormat', thinking = true, target = null, activeTargets = [],
+  schemaStyle = 'responseFormat', thinking = true, target = null, activeTargets = [], register = '',
 } = {}) {
   const parts = [];
   if (audio?.fileUri) parts.push({ fileData: { mimeType: audio.mimeType || 'audio/wav', fileUri: audio.fileUri } });
   else if (audio?.data) parts.push({ inlineData: { mimeType: audio.mimeType || 'audio/wav', data: audio.data } });
-  parts.push({ text: buildUserPrompt({ metrics, prompt, level, recentMistakes, durationSec, target, activeTargets }) });
+  parts.push({ text: buildUserPrompt({ metrics, prompt, level, recentMistakes, durationSec, target, activeTargets, register }) });
   return {
     systemInstruction: { parts: [{ text: buildSystemInstruction(level) }] },
     contents: [{ role: 'user', parts }],
@@ -1182,7 +1192,7 @@ export async function generateJson({
  */
 export async function analyzeEntry({
   apiKey, model, wavBlob, metrics, prompt, level = 'N3', recentMistakes = [], signal, onProgress,
-  target = null, activeTargets = [],
+  target = null, activeTargets = [], register = '',
 } = {}) {
   if (!apiKey || !String(apiKey).trim()) throw new AIError('auth', 'No Gemini API key set');
   if (!wavBlob || typeof wavBlob.size !== 'number' || !wavBlob.size) throw new AIError('bad_response', 'No audio to analyse');
@@ -1190,7 +1200,7 @@ export async function analyzeEntry({
 
   const mimeType = wavBlob.type || 'audio/wav';
   const durationSec = Number.isFinite(metrics?.durationSec) ? metrics.durationSec : (mimeType.includes('wav') ? (wavBlob.size - 44) / 32000 : undefined);
-  const base = { metrics, prompt, level, recentMistakes, durationSec, target, activeTargets };
+  const base = { metrics, prompt, level, recentMistakes, durationSec, target, activeTargets, register };
 
   let uploaded = null;
   let audio;
@@ -1213,5 +1223,46 @@ export async function analyzeEntry({
     throw new AIError('bad_response', String(err?.message || err), { cause: err });
   } finally {
     if (uploaded) deleteFile(apiKey, uploaded.name);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// v8 quiet mode: a TYPED diary entry (no audio). Same Analysis shape; pronunciation / pitch / fillers stay empty and
+// their scores are null (not assessed), analysis.textOnly = true.
+// ---------------------------------------------------------------------------------------------------------------
+export const TEXT_MODE_NOTE = `TEXT MODE — this overrides the audio rules above: there is NO recording. The learner was somewhere they couldn't speak, so they TYPED what they would have said out loud (quiet mode). Treat it as speech written down, not as an essay: judge grammar, particles, vocabulary, word choice and register, and make naturalRewrite what a native speaker would SAY. transcript = the typed text split into sentences, verbatim (typos included), with start = end = 0. pronunciation, pitchAccent and fluency.fillers must be empty arrays, fillerCount 0; fluency.comment = one sentence on how smoothly it reads as speech (no audio metrics exist). scores.pronunciation and scores.pitchAccent = 0 (not assessed); score fluency on how natural it would sound spoken. Do not make pronunciation or pitch cards. All times are 0.`;
+
+export function buildTextUserPrompt({ text: typed = '', prompt, level = 'N3', recentMistakes = [], target = null, activeTargets = [], register = '' } = {}) {
+  const base = buildUserPrompt({ metrics: null, prompt, level, recentMistakes, durationSec: 0, target, activeTargets, register })
+    .split('\n').filter((l) => !/^Recording duration:|^LOCAL METRICS|^Local metrics: not available|^Listen to the attached recording/.test(l)).join('\n');
+  return `${base}\n\nTHE LEARNER'S TYPED ENTRY (what they would have said):\n"""\n${String(typed).slice(0, 6000)}\n"""\n\nReturn the analysis JSON.`;
+}
+
+export async function analyzeTextEntry({
+  apiKey, model, text: typed, prompt, level = 'N3', recentMistakes = [], signal, onProgress, target = null, activeTargets = [], register = '',
+} = {}) {
+  if (!apiKey || !String(apiKey).trim()) throw new AIError('auth', 'No Gemini API key set');
+  if (!String(typed || '').trim()) throw new AIError('bad_response', 'No text to analyse');
+  if (signal?.aborted) throw new AIError('aborted', 'Aborted');
+  try {
+    const { data, model: used } = await generateJson({
+      apiKey, model, signal, onProgress,
+      makeBody: (m, st) => ({
+        systemInstruction: { parts: [{ text: `${buildSystemInstruction(level)}\n\n${TEXT_MODE_NOTE}` }] },
+        contents: [{ role: 'user', parts: [{ text: buildTextUserPrompt({ text: typed, prompt, level, recentMistakes, target, activeTargets, register }) }] }],
+        generationConfig: generationConfig({ model: m, ...st }),
+      }),
+    });
+    const a = normaliseAnalysis(data, { model: used, durationSec: 0 });
+    a.pronunciation = []; a.pitchAccent = [];
+    if (a.fluency) { a.fluency.fillers = []; a.fluency.fillerCount = 0; }
+    a.cards = (a.cards || []).filter((c) => c.kind !== 'pronunciation' && c.kind !== 'pitch');
+    if (a.scores) { a.scores.pronunciation = null; a.scores.pitchAccent = null; }
+    a.textOnly = true;
+    return a;
+  } catch (err) {
+    if (err instanceof AIError) throw err;
+    if (isAbort(err, signal)) throw new AIError('aborted', 'Aborted', { cause: err });
+    throw new AIError('bad_response', String(err?.message || err), { cause: err });
   }
 }

@@ -133,6 +133,8 @@ export function diffChars(a, b) {
 
 /** Entry counts toward the streak only if it is long enough. */
 export function isQualifying(entry, minSeconds = 60) {
+  // v8 quiet mode: a typed entry counts by characters (its own minChars, saved when it was written)
+  if (entry && entry.typed) return Number(entry.chars) >= (Number(entry.minChars) || 60);
   return !!entry && Number(entry.durationSec) >= Number(minSeconds);
 }
 
@@ -368,4 +370,92 @@ export function clusterMistakes(items) {
     else by.set(k, { ...m, count: 1, firstDate: m.date, occurrences: [m] });
   }
   return [...by.values()];
+}
+
+// ---------- v8 accessibility helpers (pure, except announce() which no-ops without a DOM) ----------
+const JA_CHARS = '\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff\\uff66-\\uff9f々〆〇ヶ';
+const JA_CHAR_RE = new RegExp(`[${JA_CHARS}]`, 'u');
+/** A run of Japanese text: Japanese characters plus the punctuation / spaces / digits that sit between them. */
+export const JA_RUN_RE = new RegExp(`[「『（(【〔]*[${JA_CHARS}](?:[${JA_CHARS}\\u3000-\\u303f\\uff01-\\uff0f\\uff1a-\\uff20ー〜～・…\\s\\d]*[${JA_CHARS}])?[」』）)】〕。、！？!?ー〜…]*`, 'gu');
+export function hasJapanese(text) { return JA_CHAR_RE.test(String(text ?? '')); }
+/** Share of letters that are Japanese (0–1); ignores spaces, digits and punctuation. */
+export function japaneseRatio(text) {
+  const s = String(text ?? '');
+  let ja = 0, latin = 0;
+  for (const ch of s) { if (JA_CHAR_RE.test(ch)) ja++; else if (/[A-Za-z\u00c0-\u024f]/.test(ch)) latin++; }
+  return ja + latin ? ja / (ja + latin) : 0;
+}
+export function isMostlyJapanese(text) { return hasJapanese(text) && japaneseRatio(text) >= 0.6; }
+/** Japanese text in a span marked lang="ja" (escaped). Screen readers then use a Japanese voice for it. */
+export function jaSpan(text, cls = '') { return html`<span lang="ja"${cls ? raw(` class="${escapeHtml(cls)}"`) : ''}>${text}</span>`; }
+/** Split mixed text into [{ text, ja:boolean }] pieces at Japanese runs. */
+export function splitJapanese(text) {
+  const s = String(text ?? '');
+  const out = [];
+  let i = 0;
+  for (const m of s.matchAll(JA_RUN_RE)) {
+    if (m.index > i) out.push({ text: s.slice(i, m.index), ja: false });
+    out.push({ text: m[0], ja: true });
+    i = m.index + m[0].length;
+  }
+  if (i < s.length) out.push({ text: s.slice(i), ja: false });
+  return out;
+}
+
+const PITCH_TYPES = { heiban: '平板', atamadaka: '頭高', nakadaka: '中高', odaka: '尾高' };
+/**
+ * Pitch pattern 'LHHH (heiban)' → { pattern:'LHHH', words:'low-high-high-high', kanji:'低高高高', type:'heiban'|…|'',
+ *   label:'low-high-high-high (heiban)' } — what a screen reader should say, and what the eye can read. null if no H/L.
+ * The type comes from the text when given; otherwise it's inferred only where the pattern alone decides it.
+ */
+export function describePitch(s) {
+  const str = String(s ?? '');
+  const m = str.match(/[HL]{1,12}/);
+  if (!m) return null;
+  const p = m[0];
+  let type = (str.toLowerCase().match(/heiban|atamadaka|nakadaka|odaka/) || [''])[0];
+  if (!type) {
+    if (p.length > 1 && p[0] === 'H' && !p.slice(1).includes('H')) type = 'atamadaka';
+    else if (p[0] === 'L' && /^LH+L+$/.test(p)) type = 'nakadaka';
+  }
+  const words = [...p].map((c) => (c === 'H' ? 'high' : 'low')).join('-');
+  const kanji = [...p].map((c) => (c === 'H' ? '高' : '低')).join('');
+  return { pattern: p, words, kanji, type, typeJa: PITCH_TYPES[type] || '', label: `${words}${type ? ` (${type})` : ''}` };
+}
+
+/** Three choices for the untimed Catch-the-word round: the word at `index` + 2 others from the song, shuffled. */
+export function untimedChoices(words, index, rand = Math.random) {
+  const list = Array.isArray(words) ? words : [];
+  const target = list[index];
+  if (!target) return [];
+  const others = [...new Set(list.filter((w, i) => i !== index && w && w.word !== target.word).map((w) => w.word))];
+  for (let i = others.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [others[i], others[j]] = [others[j], others[i]]; }
+  const out = [target.word, ...others.slice(0, 2)];
+  for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
+  return out;
+}
+
+/** "<Screen> · 話し日記" for document.title. */
+export function screenTitle(name) { const n = String(name ?? '').replace(/\s+/g, ' ').trim(); return n ? `${n} · 話し日記` : '話し日記 Hanashi Nikki'; }
+
+/**
+ * Say `text` through the app's visually-hidden polite live region (#a11y-live, created on demand).
+ * Repeated messages are re-announced (the region is cleared first). No-op outside a browser.
+ */
+let announceTimer = 0;
+export function announce(text, { assertive = false } = {}) {
+  if (typeof document === 'undefined' || !document.body) return;
+  const id = assertive ? 'a11y-alert' : 'a11y-live';
+  let el = document.getElementById(id);
+  if (!el) {
+    el = document.createElement('div');
+    el.id = id; el.className = 'sr-only';
+    el.setAttribute('aria-live', assertive ? 'assertive' : 'polite');
+    el.setAttribute('aria-atomic', 'true');
+    document.body.appendChild(el);
+  }
+  const msg = String(text ?? '').trim();
+  el.textContent = '';
+  clearTimeout(announceTimer);
+  if (msg) announceTimer = setTimeout(() => { el.textContent = msg; }, 60);
 }

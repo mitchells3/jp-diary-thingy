@@ -1,7 +1,8 @@
 // entry.js — entry detail: player, contour chart, scores, transcript + corrections, notes.
 // Everything from Gemini is untrusted: rendered only through html`` (auto-escaped) or textContent.
 import { MASTER_AFTER as T_MASTER } from '../targets.js';
-import { html, raw, formatDateJa, formatTime, formatDuration, round, averageScore, isQualifying } from '../util.js';
+import { html, raw, formatDateJa, formatTime, formatDuration, round, averageScore, isQualifying, describePitch } from '../util.js';
+import { captureFocus, playPitchMelody } from '../a11y.js';
 import { contourChart } from '../charts.js';
 import { icons } from './icons.js';
 import { statusPill } from './common.js';
@@ -66,7 +67,9 @@ function moraPattern(s) {
   const m = String(s || '').match(/[HL]{1,12}/);
   const rest = String(s || '').replace(/[HL]{1,12}/, '').replace(/^[\s(（,:-]+|[\s)）]+$/g, '').trim();
   if (!m) return html`<span class="pattern-text">${s}</span>`;
-  return html`<span class="mora" aria-label="${m[0]}">${[...m[0]].map((c) => html`<i class="${c === 'H' ? 'hi' : 'lo'}"></i>`)}</span>${rest ? html`<span class="pattern-text">${rest}</span>` : ''}`;
+  // v8: screen readers hear "low-high-high-high (heiban)"; the eye gets bars + 低高高高; ♪ plays the melody
+  const d = describePitch(s);
+  return html`<span class="mora" role="img" aria-label="${d.label}">${[...m[0]].map((c) => html`<i class="${c === 'H' ? 'hi' : 'lo'}"></i>`)}</span><span class="mora-kanji" lang="ja" aria-hidden="true">${d.kanji}</span>${rest ? html`<span class="pattern-text">${rest}</span>` : ''}<button type="button" class="mora-play" data-melody="${d.pattern}" aria-label="Play the melody: ${d.words}">♪</button>`;
 }
 
 function scoreBars(scores) {
@@ -286,15 +289,16 @@ export async function render(root, app, id) {
     <header class="page-head">
       <a class="back-btn" href="#/calendar" data-back aria-label="Back">${raw(icons.back)}</a>
       <div class="grow">
-        <p class="eyebrow">${formatTime(entry.createdAt)} · ${formatDuration(entry.durationSec)} ${isQualifying(entry, minSec) ? '· counts ✓' : `· under ${formatDuration(minSec)}`}</p>
+        <p class="eyebrow">${formatTime(entry.createdAt)} · ${entry.typed ? `${entry.chars || 0} characters` : formatDuration(entry.durationSec)} ${isQualifying(entry, minSec) ? '· counts ✓' : entry.typed ? `· under ${entry.minChars || 60} characters` : `· under ${formatDuration(minSec)}`}</p>
         <h1 lang="ja">${formatDateJa(entry.date)}</h1>
       </div>
       ${statusPill(entry)}
     </header>
     ${entry.prompt ? html`<p class="entry-prompt"><span lang="ja">${entry.prompt.ja}</span><br><span class="muted">${entry.prompt.en}</span></p>` : ''}
     ${status}
-    <section class="card player-card">
-      <audio controls preload="metadata" data-audio aria-label="Your recording"></audio>
+    ${entry.typed ? html`<section class="card typed-card"><p class="label">Typed in quiet mode · ${entry.chars || 0} characters</p><p lang="ja" class="typed-text">${entry.text || ''}</p></section>` : ''}
+    <section class="card player-card" ${entry.typed ? raw('hidden') : ''}>
+      ${entry.typed ? '' : html`<audio controls preload="metadata" data-audio aria-label="Your recording"></audio>`}
       ${m && (m.pitch?.hz?.length || m.volume?.db?.length) ? html`
         <div class="chart-wrap contour-wrap"><canvas data-contour role="img" aria-label="Pitch and volume over time. Tap to play from that point."></canvas></div>
         <div class="legend"><span><i class="lg-pitch"></i>Pitch (semitones vs your average)</span><span><i class="lg-vol"></i>Volume</span><span><i class="lg-pause"></i>Pauses</span></div>` : ''}
@@ -336,7 +340,9 @@ export async function render(root, app, id) {
     const playing = root.querySelector('[data-audio]');
     const keepTime = playing && !playing.paused ? null : playing?.currentTime;
     chart?.destroy(); chart = null;
+    const restoreFocus = captureFocus(root); // v8: a repaint must not drop keyboard / screen-reader focus
     root.innerHTML = String(body());
+    restoreFocus();
     const audioEl = root.querySelector('[data-audio]');
     if (audioEl) {
       loadAudioSrc(audioEl).then(() => { if (keepTime) audioEl.currentTime = keepTime; });
@@ -397,6 +403,7 @@ export async function render(root, app, id) {
       else app.navigate('#/calendar');
       return;
     }
+    if (t.dataset.melody != null) { playPitchMelody(t.dataset.melody); return; }
     if (t.dataset.seek != null) { seek(Number(t.dataset.seek), false); return; }
     if (t.dataset.snip != null) { seek(Number(t.dataset.snip), true); return; }
     if (t.matches('[data-cancel]')) { app.cancelAnalysis(entry.id); return; }

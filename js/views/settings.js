@@ -9,6 +9,7 @@ import { LANGS, currentLang } from '../lang.js';
 import * as backup from '../backup.js';
 import * as anki from '../anki.js';
 import * as sfx from '../sfx.js';
+import { isInAnki, ankiReviewOn, shouldAskAnkiReview } from '../daily.js';
 
 const LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
 const MIN_OPTIONS = [30, 45, 60, 90, 120, 180, 300];
@@ -76,6 +77,8 @@ export async function render(root, app) {
     const m = ankiMsg;
     return html`<h2 class="card-title">${raw(icons.review)} Anki</h2>
       <p class="muted small">Send the flashcards Gemini makes from your entries and practice into Anki. ${total} card${total === 1 ? '' : 's'} · ${newForAnki} not in Anki yet.</p>
+      <label class="check small rv-anki-toggle"><input type="checkbox" data-reviewinanki ${ankiReviewOn(s) ? 'checked' : ''}>
+        <span><b>Review in Anki</b> — cards already in Anki leave the in-app Review and its counts (${anki.langCards(app).filter(isInAnki).length} now). New cards are still reviewed here until you send them. <span class="muted">They stay in Browse, tagged “in Anki”.</span></span></label>
       <label class="field"><span>Deck</span>
         <input class="input" type="text" value="${s.ankiDeck || anki.DEFAULT_DECK}" placeholder="${anki.DEFAULT_DECK}" data-ankideck autocomplete="off" spellcheck="false"></label>
       ${mobile ? '' : html`
@@ -190,9 +193,11 @@ export async function render(root, app) {
         <h2 class="card-title">${raw(icons.bell)} Reminders & daily goal</h2>
         <label class="field"><span>Minimum length for streak</span>
           <select class="input" data-min>${MIN_OPTIONS.map((m) => html`<option value="${m}" ${Number(s.minSeconds) === m ? 'selected' : ''}>${m < 60 ? `${m} seconds` : `${m / 60} minute${m > 60 ? 's' : ''}`}</option>`)}</select></label>
-        <label class="field"><span>Reminder time</span><input class="input" type="time" value="${s.reminderTime || '20:00'}" data-time></label>
-        <button class="btn btn-secondary btn-wide" data-ics>Add daily reminder to my calendar</button>
-        <p class="muted small">Downloads a repeating calendar event (.ics) with an alert — the most reliable reminder on iPhone. Open the file and tap “Add All”.</p>
+        <label class="check small"><input type="checkbox" data-morningon ${s.reminderMorning ? 'checked' : ''}> <span>Morning reminder too <span class="muted">(e.g. on the way to school — quiet mode lets you type it)</span></span></label>
+        <label class="field" data-morningfield ${s.reminderMorning ? '' : raw('hidden')}><span>Morning</span><input class="input" type="time" value="${s.reminderMorning || '07:30'}" data-morning></label>
+        <label class="field"><span>${s.reminderMorning ? 'Evening' : 'Reminder time'}</span><input class="input" type="time" value="${s.reminderTime || '20:00'}" data-time></label>
+        <button class="btn btn-secondary btn-wide" data-ics>${s.reminderMorning ? 'Add both reminders to my calendar' : 'Add daily reminder to my calendar'}</button>
+        <p class="muted small">Downloads ${s.reminderMorning ? 'two repeating calendar events' : 'a repeating calendar event'} (.ics) with an alert — the most reliable reminder on iPhone. Open the file and tap “Add All”.</p>
         <button class="btn btn-ghost btn-wide" data-notif ${n === 'granted' || n === 'unsupported' || n === 'denied' ? 'disabled' : ''}>
           ${n === 'granted' ? 'Notifications enabled ✓' : n === 'denied' ? 'Notifications blocked in system settings' : n === 'unsupported' ? 'Notifications not available here' : 'Enable notifications'}</button>
         ${n === 'unsupported' && isIOS && !isStandalone ? html`<p class="muted small">On iPhone, notifications work only after “Add to Home Screen” (Share → Add to Home Screen).</p>` : ''}
@@ -208,6 +213,20 @@ export async function render(root, app) {
       </section>
       <p class="muted small center">話し日記 Hanashi Nikki · everything stays on your device.</p>`);
     refreshStorage();
+  }
+
+  /** v8: once, after the first cards reach Anki — "You review these in Anki — hide them from in-app Review?" */
+  async function askAnkiReview(n) {
+    if (!shouldAskAnkiReview(app.settings, n)) return;
+    await app.setSetting('reviewInAnkiAsked', Date.now());
+    const ok = await app.confirm({ title: 'You review these in Anki — hide them from in-app Review?',
+      body: 'Cards that are in Anki won’t be due here too, so you don’t review everything twice. New cards are still reviewed in the app until you send them. You can change this any time in Settings → Anki.',
+      ok: 'Review in Anki', cancel: 'Keep both' });
+    if (!ok) return;
+    await app.setSetting('reviewInAnki', true); s = app.settings;
+    app.emit('cards');
+    repaintAnki();
+    app.toast('OK — cards in Anki are left to Anki.');
   }
 
   const repaint = (sel, fn) => { const c = root.querySelector(sel); if (c) c.innerHTML = String(fn()); };
@@ -314,8 +333,8 @@ export async function render(root, app) {
       await app.setSetting('apiKey', '');
       models = null; paint();
     } else if (b.matches('[data-ics]')) {
-      downloadICS({ time: s.reminderTime || '20:00', startDate: localDateStr(), url: location.href.split('#')[0] });
-      app.toast('Calendar file downloaded — open it to add the daily reminder.');
+      downloadICS({ time: s.reminderTime || '20:00', morning: s.reminderMorning || '', startDate: localDateStr(), url: location.href.split('#')[0] });
+      app.toast(s.reminderMorning ? 'Calendar file downloaded — open it to add the morning and evening reminders.' : 'Calendar file downloaded — open it to add the daily reminder.');
     } else if (b.matches('[data-notif]')) {
       const r = await requestNotificationPermission();
       app.toast(r === 'granted' ? 'Notifications enabled.' : r === 'denied' ? 'Notifications were blocked.' : 'Notifications aren’t available here.');
@@ -355,6 +374,7 @@ export async function render(root, app) {
       try {
         const r = await anki.exportAnkiFile(app, { onlyNew: !all });
         if (r.cancelled) return;
+        if (r.count) setTimeout(() => askAnkiReview(r.count), 400);
         ankiMsg = r.count ? { kind: 'good', text: `✓ Exported ${r.count} card${r.count === 1 ? '' : 's'}. In Anki: File → Import… and choose ${r.name}.` }
           : { kind: 'warn', text: 'No new cards to export. Tick “Include cards I already exported or sent” to export everything again.' };
       } catch (e) { ankiMsg = { kind: 'bad', text: `Export failed: ${e.message}` }; }
@@ -373,6 +393,7 @@ export async function render(root, app) {
         if (r.skipped) parts.push(`${r.skipped} already in the deck`);
         if (r.failed) parts.push(`${r.failed} failed`);
         const audioNote = withAudio ? (r.audioStopped === 'rate_limit' ? ` Audio stopped after ${r.audio} card${r.audio === 1 ? '' : 's'} (Gemini voice limit reached) — the rest were sent without it.` : r.audioStopped === 'auth' ? ' Audio skipped (the Gemini key was rejected).' : r.audio ? ` ${r.audio} with audio.` : '') : '';
+        if (r.added) setTimeout(() => askAnkiReview(r.added), 400);
         ankiMsg = r.total === 0 ? { kind: 'good', text: `✓ Nothing new to send — all ${anki.selectCards(anki.langCards(app), { onlyNew: false, lang: currentLang(app) }).length} cards are already in Anki.` }
           : { kind: r.failed ? 'warn' : 'good', text: `✓ ${parts.join(' · ')} → deck “${anki.deckName(app)}”.${audioNote}`, fix: r.failed && r.errors?.[0] ? `Anki said: ${r.errors[0]}` : '' };
       } catch (e) {
@@ -442,6 +463,17 @@ export async function render(root, app) {
     }
     else if (t.matches('[data-min]')) { await app.setSetting('minSeconds', Number(t.value)); }
     else if (t.matches('[data-time]')) { await app.setSetting('reminderTime', t.value || '20:00'); app.toast('Reminder time saved. Re-add the calendar reminder if you used one.'); }
+    else if (t.matches('[data-morning]')) { if (t.value) { await app.setSetting('reminderMorning', t.value); app.toast('Morning reminder saved. Re-add the calendar reminders if you used them.'); } }
+    else if (t.matches('[data-morningon]')) {
+      const v = root.querySelector('[data-morning]')?.value || '07:30';
+      await app.setSetting('reminderMorning', t.checked ? v : ''); s = app.settings; paint();
+    }
+    else if (t.matches('[data-reviewinanki]')) {
+      await app.setSetting('reviewInAnki', t.checked); s = app.settings;
+      if (!app.settings.reviewInAnkiAsked) await app.setSetting('reviewInAnkiAsked', Date.now());
+      app.emit('cards');
+      app.toast(t.checked ? 'Cards in Anki are now left to Anki.' : 'All cards are reviewed in the app again.');
+    }
     else if (t.matches('[data-import]') && t.files?.[0]) {
       const f = t.files[0];
       try {

@@ -5,6 +5,7 @@ import { speak, stopSpeaking, unlockTTS } from '../tts.js';
 import { icons } from './icons.js';
 import { emptyState } from './common.js';
 import { reviewBatch, REVIEW_BATCH } from '../guide.js';
+import { reviewableCards, isInAnki, ankiReviewOn, cardSpeech, quietOn } from '../daily.js';
 
 // Sound effects (lazy; silent if js/sfx.js can't load).
 let SFX = null;
@@ -41,13 +42,18 @@ function sourceLink(card, app) {
 export async function render(root, app, param) {
   if (String(param || '') === 'natural') return (await import('./card-natural.js')).render(root, app);
   let mode = 'home';
+  // v8 "Review in Anki": cards already in Anki are left to Anki (they still show in Browse, tagged "in Anki")
+  const revCards = () => (app.reviewCards ? app.reviewCards() : reviewableCards(app.langCards(), app.settings));
+  const hint = () => (quietOn(app.settings) ? 'Think it, then tap' : 'Say it out loud, then tap to check');
+  const sayBtn = (side, label) => html`<button type="button" class="icon-btn fc-say" data-say="${side}" aria-label="${label}">${raw(PLAY_SVG)}</button>`;
   let queue = [], current = null, flipped = false, done = 0, filter = '';
   const offs = [];
 
   function home() {
-    const cards = app.langCards();
+    const cards = revCards();
     const due = dueCards(cards);
-    const total = cards.length;
+    const total = app.langCards().length;
+    const inAnki = ankiReviewOn(app.settings) ? app.langCards().filter(isInAnki).length : 0;
     const next = cards.filter((c) => c.due > Date.now()).sort((a, b) => a.due - b.due)[0];
     return html`
       <header class="page-head"><div><p class="eyebrow">Review</p><h1 lang="ja">復習</h1></div></header>
@@ -59,6 +65,7 @@ export async function render(root, app, param) {
             <button class="btn btn-ghost btn-small" data-startall>Review all ${due.length}</button>`
           : due.length ? html`<button class="btn btn-primary btn-wide" data-start>Start review</button>`
           : html`<p class="muted">${total ? `All caught up! Next card ${next ? formatDateShort(localDateStr(new Date(next.due))) : 'later'}.` : 'Cards are created automatically from your corrections and feedback.'}</p>`}
+        ${inAnki ? html`<p class="small muted rv-anki" data-rvanki>${inAnki} card${inAnki === 1 ? ' is' : 's are'} reviewed in Anki, so ${inAnki === 1 ? 'it’s' : 'they’re'} not counted here. <a href="#/settings" data-ankiset>Change</a></p>` : ''}
       </section>
       <section>
         <div class="section-row"><h2 class="section-title">All cards (${total})</h2>${total ? html`<button class="btn btn-ghost btn-small" data-browse>Browse</button>` : ''}</div>
@@ -71,7 +78,7 @@ export async function render(root, app, param) {
 
   function session() {
     if (!current) {
-      const left = dueCards(app.langCards()).length;
+      const left = dueCards(revCards()).length;
       return html`<header class="page-head"><div><p class="eyebrow">Review</p><h1 lang="ja">おつかれさま！</h1></div></header>
         <section class="card review-home"><p class="due-num">${done}</p><p class="due-label">reviewed</p>
         ${left ? html`<p class="muted rv-left" data-left>${left} more ${left === 1 ? 'card is' : 'cards are'} due. Stopping here is fine — they’ll wait.</p>
@@ -80,15 +87,16 @@ export async function render(root, app, param) {
     }
     const iv = previewIntervals(current);
     if (current.kind === 'listen') return listenCard(iv);
+    const sp = cardSpeech(current);
     return html`
       <header class="page-head"><button class="back-btn" data-home aria-label="End review">${raw(icons.back)}</button>
         <div class="grow"><p class="eyebrow">${queue.length + 1} left</p><h1 lang="ja">復習</h1></div></header>
       <section class="flashcard ${flipped ? 'flipped' : ''}" data-flip tabindex="0" role="button" aria-label="${flipped ? 'Card answer' : 'Tap to show answer'}">
         <span class="tag tag-${current.kind}">${KIND_LABEL[current.kind] || current.kind}</span>
-        <p class="fc-front" lang="ja">${current.front}</p>
-        ${flipped ? html`<hr><p class="fc-back" lang="ja">${current.back}</p>${current.note ? html`<p class="fc-note">${current.note}</p>` : ''}
+        <div class="fc-side"><p class="fc-front" lang="ja">${current.front}</p>${sp.front ? sayBtn('front', 'Play the front') : ''}</div>
+        ${flipped ? html`<hr><div class="fc-side"><p class="fc-back" lang="ja">${current.back}</p>${sp.back ? sayBtn('back', 'Play the answer') : ''}</div>${current.note ? html`<p class="fc-note">${current.note}</p>` : ''}
           ${sourceLink(current, app)}`
-          : html`<p class="muted fc-hint">Say it out loud, then tap to check</p>`}
+          : html`<p class="muted fc-hint">${hint()}</p>`}
       </section>
       ${flipped ? html`<div class="grades">${GRADES.map((g) => html`<button class="grade grade-${g}" data-grade="${g}"><b>${GRADE_LABEL[g]}</b><small>${iv[g]}</small></button>`)}</div>`
         : html`<button class="btn btn-primary btn-wide" data-show>Show answer</button>`}`;
@@ -106,7 +114,7 @@ export async function render(root, app, param) {
         <button type="button" class="fc-play" data-listen aria-label="Play the sentence">${raw(PLAY_SVG)}</button>
         <p class="fc-front">Listen — what does it mean?</p>
         ${sub ? html`<p class="small muted">${sub}</p>` : ''}
-        ${flipped ? html`<hr><p class="fc-back" lang="ja">${ja}</p>${en.length ? html`<p class="fc-en">${en.join(' ')}</p>` : ''}
+        ${flipped ? html`<hr><div class="fc-side"><p class="fc-back" lang="ja">${ja}</p>${sayBtn('back', 'Play the sentence again')}</div>${en.length ? html`<p class="fc-en">${en.join(' ')}</p>` : ''}
           ${current.note ? html`<p class="fc-note">${current.note}</p>` : ''}${sourceLink(current, app)}`
           : html`<p class="muted fc-hint">Play it (again if you need), think of the meaning, then check</p>`}
       </section>
@@ -114,13 +122,21 @@ export async function render(root, app, param) {
         : html`<button class="btn btn-primary btn-wide" data-show>Show answer</button>`}`;
   }
   let autoPlayed = null; // card id that has auto-played once
+  function playSide(side) {
+    if (!current) return;
+    const sp = cardSpeech(current);
+    const t = side === 'front' ? sp.front : sp.back;
+    if (!t) return;
+    try { unlockTTS(); } catch { /* */ }
+    speak(t, { rate: Number(app.settings.ttsRate) || 0.95 }); // Gemini voice when cached / online, else the device voice
+  }
   function playListen() {
     if (current?.kind !== 'listen') return;
     try { unlockTTS(); } catch { /* */ }
     speak(listenText(current), { rate: Number(app.settings.ttsRate) || 0.95 });
   }
   function maybeAutoPlay() {
-    if (mode === 'session' && current?.kind === 'listen' && !flipped && autoPlayed !== current.id) { autoPlayed = current.id; playListen(); }
+    if (app.settings.listenAutoplay !== false && mode === 'session' && current?.kind === 'listen' && !flipped && autoPlayed !== current.id) { autoPlayed = current.id; playListen(); }
   }
 
   function browse() {
@@ -133,7 +149,7 @@ export async function render(root, app, param) {
       <input class="input" type="search" placeholder="Search cards" aria-label="Search cards" data-filter value="${filter}">
       <ul class="card-list">${list.map((c) => html`<li class="card-row">
         <div class="grow"><p lang="ja" class="cr-front">${c.front}</p><p lang="ja" class="muted cr-back">${c.back}</p>
-          <p class="small muted"><span class="tag tag-${c.kind}">${KIND_LABEL[c.kind] || c.kind}</span> due ${formatDateShort(localDateStr(new Date(c.due)))} · ${c.reps} reviews</p></div>
+          <p class="small muted"><span class="tag tag-${c.kind}">${KIND_LABEL[c.kind] || c.kind}</span>${isInAnki(c) ? html` <span class="tag tag-anki" data-inanki>in Anki</span>` : ''} ${ankiReviewOn(app.settings) && isInAnki(c) ? 'reviewed in Anki' : html`due ${formatDateShort(localDateStr(new Date(c.due)))}`} · ${c.reps} reviews</p></div>
         <button class="icon-btn danger" data-del="${c.id}" aria-label="Delete card">${raw(icons.trash)}</button></li>`)}</ul>
       ${list.length ? '' : emptyState('No matching cards', '')}`;
   }
@@ -172,9 +188,10 @@ export async function render(root, app, param) {
   root.addEventListener('click', async (ev) => {
     const b = ev.target.closest('button, [data-flip]');
     if (!b) return;
+    if (b.dataset.say) { playSide(b.dataset.say); return; } // the play button sits inside the card: never flips it
     if (b.matches('[data-start], [data-startall]')) {
       try { unlockTTS(); } catch { /* */ }
-      queue = reviewBatch(dueCards(app.langCards()), b.matches('[data-startall]') ? 0 : REVIEW_BATCH);
+      queue = reviewBatch(dueCards(revCards()), b.matches('[data-startall]') ? 0 : REVIEW_BATCH);
       current = queue.shift() || null; done = 0; flipped = false; mode = 'session'; paint();
     }
     else if (b.matches('[data-home]')) { stopSpeaking(); mode = 'home'; paint(); }
@@ -202,6 +219,7 @@ export async function render(root, app, param) {
   document.addEventListener('keydown', onKey);
   offs.push(() => document.removeEventListener('keydown', onKey));
   offs.push(app.on('cards', () => { if (mode === 'home') paint(); }));
+  offs.push(app.on('settings', ({ key } = {}) => { if ((key === 'reviewInAnki' || key === 'quietMode') && mode !== 'session') paint(); }));
   paint();
   return () => { offs.forEach((f) => f()); stopSpeaking(); };
 }

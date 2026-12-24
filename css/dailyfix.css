@@ -1,0 +1,44 @@
+/* dailyfix.css — v8 daily fixes: offline banner, quiet mode, prompt style chips, card play buttons, Anki tag, Continue clip. */
+
+/* offline banner (Today, Practice, a session, the tutor sheet) */
+.ofl-banner { background: var(--warn-soft); border: 1px solid var(--line); }
+.ofl-banner .ofl-text { margin: 0; font-size: 0.9rem; }
+.ofl-banner .ofl-text b { color: var(--warn); }
+.tutor-sheet .ofl-banner { margin: 8px 16px 0; padding: 10px 12px; }
+
+/* prompt style chips: です・ます / 友達に · 学校 */
+.pf-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; margin: 6px 0 2px; }
+.pf-chip { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 999px;
+  padding: 4px 11px; font: inherit; font-size: 0.82rem; cursor: pointer; min-height: 32px; }
+.pf-chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.pf-chip .pf-en { font-size: 0.75rem; opacity: 0.85; }
+.pf-sep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
+
+/* quiet mode */
+.quiet-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center; margin: 4px 0 2px; }
+.quiet-toggle { border: 1px dashed var(--line); background: transparent; color: var(--ink); border-radius: 999px;
+  padding: 6px 14px; font: inherit; font-size: 0.88rem; cursor: pointer; min-height: 36px; }
+.quiet-toggle[aria-pressed="true"] { border-style: solid; border-color: var(--accent); color: var(--accent); }
+.quiet-card .quiet-how { margin-top: 0; }
+.quiet-input { width: 100%; min-height: 7.5em; resize: vertical; font-size: 1.05rem; line-height: 1.6; box-sizing: border-box; }
+.quiet-card .minbar { width: 100%; margin: 10px 0 6px; }
+.quiet-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* typed entry on the entry page */
+.typed-text { font-size: 1.05rem; line-height: 1.7; white-space: pre-wrap; margin: 6px 0 0; }
+
+/* review card play buttons */
+.flashcard .fc-side { display: flex; align-items: flex-start; justify-content: center; gap: 8px; }
+.flashcard .fc-side > p { flex: 0 1 auto; }
+.fc-say { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: var(--card-2);
+  color: var(--accent); display: inline-grid; place-items: center; cursor: pointer; }
+.fc-say svg { width: 18px; height: 18px; }
+.tag.tag-anki { background: var(--card-2); color: var(--muted); border: 1px solid var(--line); }
+.rv-anki { margin-top: 10px; }
+
+/* practice: a turn waiting for the connection */
+.turn-queued { background: var(--warn-soft); }
+
+/* Listen: continue an unfinished clip */
+.lsn-continue { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; border-left: 4px solid var(--accent); }
+.lsn-continue svg { flex: none; color: var(--accent); }

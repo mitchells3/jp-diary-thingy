@@ -76,11 +76,11 @@ export async function lessonData(app, { rebuild = false } = {}) {
     comeback = R.comebackFor({ rows: retention, progress, date: today });
   } catch (e) { console.warn('retention skipped', e); }
   const gq = E.grammarQueue({ points: content.points, progress, mistakes, targets: app.langTargets(), sentences,
-    avoided: E.avoidedPatterns(app.langSessions()), comeback });
+    avoided: E.avoidedPatterns(app.langSessions()), comeback, level: app.settings.level || 'N3' });
   const customIds = E.matchTopics(content.items, ls.topics);
-  const vq = E.vocabQueue({ items: content.items, progress, goals: ls.goals, customIds, mistakes, sentences, date: today, goalInfo: content.goals });
+  const vq = E.vocabQueue({ items: content.items, progress, goals: ls.goals, customIds, mistakes, sentences, date: today, goalInfo: content.goals, level: app.settings.level || 'N3' });
 
-  const sig = JSON.stringify([ls.minutes, ls.goals, ls.topics, app.lang()]);
+  const sig = JSON.stringify([ls.minutes, ls.goals, ls.topics, app.lang(), app.settings.level || 'N3']);
   const snap = app.settings.lessonPlan;
   let plan;
   // Keep the day's plan stable once the learner has engaged with it (something started or finished today);
@@ -246,7 +246,7 @@ export async function render(root, app, param) {
           <span class="ls-sub">“${x.point.meaning}”</span>
           ${x.source === 'weak' ? html`<span class="ls-why ls-why-weak">Your weak point · ${x.reason}</span>`
             : x.source === 'comeback' ? html`<span class="ls-why ls-why-back" data-comeback>Comes back · ${x.reason}</span>`
-            : html`<span class="ls-why">Next in Tae Kim order${x.point.level ? ` · ${x.point.level}` : ''}</span>`}
+            : html`<span class="ls-why">${/^Easier/.test(x.reason || '') ? x.reason : html`Next in Tae Kim order${x.point.level ? ` · ${x.point.level}` : ''}`}</span>`}
           ${r ? html`<span class="ls-resume small">Paused at step ${r.step} of 7</span>` : ''}
         </div></div>`;
     });
@@ -279,7 +279,8 @@ export async function render(root, app, param) {
     const coming = E.comingUp(d.gq, plan, 3);
     const goalNames = ls.goals.map((g) => d.content.goals[g]?.en || g).map((x) => x.replace(/ &.*$/, ''));
     const noKey = !app.settings.apiKey;
-    root.innerHTML = String(html`${head}
+    const levelNote = E.levelNote?.(app.settings.level, d.content.points) || ''; // v8 Levels: honest note when content starts above the level
+    root.innerHTML = String(html`${head}${levelNote ? html`<p class="small muted ls-level-note" role="note" data-level-note>${levelNote}</p>` : ''}
       <section class="card ls-plan" aria-labelledby="ls-plan-h">
         <div class="ls-plan-head"><span id="ls-plan-h" class="ls-card-title">Today’s plan</span><span class="small muted">about ${plan.estMinutes} min</span></div>
         ${plan.grammar.length || plan.words.length ? html`${gRows.map((r, i) => html`${i ? raw('<div class="ls-sep"></div>') : ''}${r}`)}

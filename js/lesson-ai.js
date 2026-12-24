@@ -14,6 +14,7 @@
 import {
   AIError, generateJson, blobToBase64, estimateInlineBytes, INLINE_LIMIT_BYTES, toNumber, asText, asArray, isObj,
 } from './ai.js';
+import { levelProfile, learnerLine, readingsRule, normLevel } from './level.js';
 
 export { AIError };
 
@@ -42,16 +43,22 @@ const bool = (v) => v === true || v === 'true';
 const isBoolish = (v) => typeof v === 'boolean' || v === 'true' || v === 'false';
 const bad = (msg) => new AIError('bad_response', msg);
 
-const LEARNER = (level = 'N3') => `The learner is an adult native English speaker at JLPT ${level} (intermediate) level.`;
+const LEARNER = (level = 'N3') => learnerLine(level);
 
 /**
- * Pure. Instruction for the language of explanations/feedback by jaRatio (0 = English, ~0.5 mixed, 1 = easy Japanese).
+ * Pure. Instruction for the language of explanations/feedback by jaRatio (0 = English, ~0.5 mixed, 1 = Japanese),
+ * pitched at the learner's level: easy Japanese at N5–N3 (readings for kanji above the level), natural Japanese at N2/N1.
  */
-export function langRule(jaRatio = 0) {
+export function langRule(jaRatio = 0, level = 'N3') {
   const r = clamp01(jaRatio);
+  const P = levelProfile(level);
   if (r < 0.25) return 'Write every explanation, note and piece of feedback in plain, friendly English; Japanese only for Japanese words and examples.';
-  if (r < 0.75) return 'Write explanations, notes and feedback as a MIX: one short sentence in easy Japanese (N4–N3 words) followed by the same idea or the key detail in English. Japanese examples stay Japanese.';
-  return 'Write explanations, notes and feedback in EASY Japanese (N4–N3 vocabulary and grammar, short sentences; put the kana reading in parentheses after any kanji above N3). Add an English gloss in parentheses only for one key term if it really helps.';
+  if (P.explainJa === 'natural') {
+    if (r < 0.75) return `Write explanations, notes and feedback as a MIX: one sentence in natural Japanese (${P.jaWords}) followed by the key detail in English. Japanese examples stay Japanese.`;
+    return `Write explanations, notes and feedback in natural Japanese, the way a Japanese teacher would explain to this learner (${P.label}; ${P.jaWords}; no simplification needed). ${readingsRule(P.level)} Add an English gloss in parentheses only for one key term if it really helps.`;
+  }
+  if (r < 0.75) return `Write explanations, notes and feedback as a MIX: one short sentence in easy Japanese (${P.jaWords}) followed by the same idea or the key detail in English. ${readingsRule(P.level)} Japanese examples stay Japanese.`;
+  return `Write explanations, notes and feedback in EASY Japanese (${P.jaWords}, short sentences; ${P.readings}). Add an English gloss in parentheses only for one key term if it really helps.`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -212,13 +219,13 @@ const listText = (v, n = 8, len = 60) => asArray(v).map((x) => clip(isObj(x) ? (
 export function buildLessonPrompt({ point, level = 'N3', goals = [], topics = [], recentContext = '', jaRatio = 0 } = {}) {
   const system = `You write one short, personalised Japanese grammar mini-lesson. ${LEARNER(level)} Return ONE JSON object matching the schema.
 Rules:
-1. story.ja: 4-6 sentences of natural, everyday Japanese (what a native speaker would really say or write; no textbook stiffness), at about ${level} level, plain or です/ます form used consistently. It MUST use the target pattern naturally at least twice (ideally three times), correctly conjugated, and should also show the contrast with one confusable pattern if it fits naturally.
+1. story.ja: 4-6 sentences of natural, everyday Japanese (what a native speaker would really say or write; no textbook stiffness), at about ${level} level, plain or です/ます form used consistently.${levelProfile(level).rank <= 2 ? ` Keep vocabulary simple and write words whose kanji are above ${normLevel(level)} in kana.` : ''} It MUST use the target pattern naturally at least twice (ideally three times), correctly conjugated, and should also show the contrast with one confusable pattern if it fits naturally.
 2. Personalise the situation to the learner's goals, topics and recent context given below. NEVER invent facts about the learner beyond what is given (no names, jobs, family, places or past events they didn't mention): either keep the learner's details vague, or tell the story about a friend or a typical person in that situation.
 3. story.highlights: each EXACT substring of story.ja where the pattern is used (copy it character for character). story.en: a natural English translation.
 4. comprehension: one multiple-choice question (3-4 options, all different, exactly one correct) about what happens in the story, answerable from the story; why = where the story says it.
 5. extraChecks: 2-3 NEW practice items for this pattern, different from the existing ones listed below; interleave at least one confusable pattern so the learner has to choose. Types: "mcq" (prompt + 3-4 unique options + answer index), "fill" (a Japanese sentence containing ＿＿ exactly where the answer goes + accept = every correct filler), "transform" (a Japanese sentence + instruction + accept = every correct full sentence). Every Japanese answer must be natural and correct; list both plain and polite forms in accept only when both fit the sentence.
 6. sayPrompt: an open question (ja + en) about the learner's own life or goals whose natural answer uses the pattern.
-7. Language of prompts/explanations ("why", "instruction", comprehension prompt and options may be Japanese if the story is simple): ${langRule(jaRatio)}`;
+7. Language of prompts/explanations ("why", "instruction", comprehension prompt and options may be Japanese if the story is simple): ${langRule(jaRatio, level)}`;
   const existing = asArray(point?.checks).filter(isObj).map((c) => `- ${clip(c.prompt, 120)}`).slice(0, 8);
   const user = [
     pointSummary(point),
@@ -342,7 +349,7 @@ const PRETEST_RIGHT_NOTE = (r) => (r >= 0.75 ? 'ばっちり！そのとおり�
 const PRETEST_EMPTY_NOTE = (r) => (r >= 0.75 ? 'だいじょうぶ！これから いっしょに 勉強しましょう。' : r >= 0.25 ? 'だいじょうぶ！ No problem — let’s learn it now.' : 'No problem — let’s learn it now.');
 
 export function buildPretestPrompt({ point, cue, answer, level = 'N3', jaRatio = 0 } = {}) {
-  const system = `You gently assess a "try it first" answer before a grammar lesson. ${LEARNER(level)} They have NOT been taught the pattern yet, so be encouraging. Return one JSON object matching the schema. Judge only what they wrote; never invent. ${langRule(jaRatio)}`;
+  const system = `You gently assess a "try it first" answer before a grammar lesson. ${LEARNER(level)} They have NOT been taught the pattern yet, so be encouraging. Return one JSON object matching the schema. Judge only what they wrote; never invent. ${langRule(jaRatio, level)}`;
   const accept = asArray(point?.pretest?.accept).map((a) => clip(a, 120)).slice(0, 6);
   const user = [
     `Target pattern: ${clip(point?.title, 60)} — ${clip(point?.meaning, 160)}`,
@@ -438,7 +445,7 @@ export function buildSaidPrompt({ point, prompt, mode = 'audio', typed = '', lev
 2. usedPattern: did they attempt the target pattern? correct: form AND meaning right and the answer fits the question. Judge natural, everyday Japanese; do not "fix" casual-but-correct speech or natural variants.
 3. fixes: only real errors (max 3, most important first), minimal corrections.
 4. score 0-100 for this answer at ${level}: 85+ natural and correct with the pattern, 60-84 correct with small slips or without the pattern, below 60 hard to understand or wrong.
-5. feedback: ${langRule(jaRatio)} Be honest and kind; never invent errors or facts.`;
+5. feedback: ${langRule(jaRatio, level)} Be honest and kind; never invent errors or facts.`;
   const p = isObj(prompt) ? prompt : { ja: asText(prompt), en: '' };
   const user = [
     `Target pattern: ${clip(point?.title, 60)} — ${clip(point?.meaning, 160)}`,
@@ -611,7 +618,7 @@ export async function checkUseWords({ apiKey, model, words = [], scenario, wavBl
 2. usedIds: the ids of target words they actually used (any conjugation; reading or kanji both fine) in a way that makes sense. Don't count a word they didn't say.
 3. natural: true if a native speaker would find the answer natural for the scenario (small slips allowed).
 4. fixes: only real errors (max 3), minimal corrections. Do not "fix" casual-but-correct speech.
-5. feedback: ${langRule(jaRatio)} Honest, kind, never invent errors or facts.`;
+5. feedback: ${langRule(jaRatio, level)} Honest, kind, never invent errors or facts.`;
   const user = [
     `Scenario: ${clip(sc.ja, 300)}${sc.en ? ` (${clip(sc.en, 300)})` : ''}`,
     'Target words:',

@@ -10,7 +10,7 @@ import { JA_VOCAB_3 } from './ja-vocab-3.js';
 export const GOALS = {
   travel: { ja: '旅行', en: 'Travel', desc: 'Hotels, restaurants, shopping, transport, sightseeing and problems — plus the keigo staff use with you' },
   friends: { ja: '友だち', en: 'Friends & daily life', desc: 'Casual talk, plans, feelings, home and social media' },
-  jlpt: { ja: '学校', en: 'JLPT / exams', desc: 'Core N3 words that come up in reading, listening and real life' },
+  jlpt: { ja: '学校', en: 'JLPT / exams', desc: 'Core words for your JLPT level that come up in reading, listening and real life' },
   work: { ja: '仕事', en: 'Part-time work', desc: 'Keigo you say to customers, on the phone and to your manager' },
 };
 

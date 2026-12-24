@@ -120,3 +120,124 @@ export function randomPromptIndex(exceptIndex = -1, rnd = Math.random) {
   do { i = Math.floor(rnd() * PROMPTS.length); } while (i === exceptIndex);
   return i;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// v8: register ("to a friend" = casual) + a school-life prompt pack. Everything here is how people really ask.
+// settings.diaryRegister: 'polite' (default) | 'casual' · settings.promptPack: 'everyday' (default) | 'school'
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Everyday prompts in casual Japanese — a friend asking you. */
+export const CASUAL_PROMPTS = [
+  { ja: '今日いちばん楽しかったことって何？', en: 'What was the most fun thing today?' },
+  { ja: '最近食べたもので、一番おいしかったのは？', en: 'What’s the tastiest thing you’ve eaten lately?' },
+  { ja: '週末、何してた？', en: 'What did you get up to at the weekend?' },
+  { ja: '最近ハマってることある？', en: 'Are you into anything at the moment?' },
+  { ja: '今日、なんかイラッとしたことあった？', en: 'Did anything annoy you today?' },
+  { ja: '最近見た映画とかドラマで、おすすめある？', en: 'Seen any films or shows lately you’d recommend?' },
+  { ja: '昨日の夜、何してた？', en: 'What were you doing last night?' },
+  { ja: '今日の朝ごはん、何食べた？', en: 'What did you have for breakfast today?' },
+  { ja: '最近買ってよかったものある？', en: 'Bought anything lately that was worth it?' },
+  { ja: '今週いちばん忙しかった日っていつ？何があったの？', en: 'Which day this week was the busiest? What happened?' },
+  { ja: '最近ちょっと笑ったこと、教えて。', en: 'Tell me something that made you laugh recently.' },
+  { ja: '今、一番ほしいものって何？', en: 'What do you want most right now?' },
+  { ja: '休みの日って、だいたい何してる？', en: 'What do you usually do on your days off?' },
+  { ja: 'もし一週間ひまだったら、何したい？', en: 'If you had a whole week free, what would you do?' },
+  { ja: '最近、新しく知ったことある？', en: 'Learned anything new lately?' },
+  { ja: 'ストレスたまったとき、どうしてる？', en: 'What do you do when you’re stressed?' },
+  { ja: '最近どんな音楽聴いてる？', en: 'What music have you been listening to?' },
+  { ja: '今日、誰と話した？どんな話した？', en: 'Who did you talk to today? What about?' },
+  { ja: '日本で行ってみたいところってある？なんで？', en: 'Anywhere in Japan you want to go? Why?' },
+  { ja: '子どものころ、どんな子だった？', en: 'What were you like as a kid?' },
+  { ja: '最近びっくりしたことある？', en: 'Has anything surprised you lately?' },
+  { ja: '最近がんばってることって何？', en: 'What have you been working hard on lately?' },
+  { ja: '明日やりたいこと、三つ教えて。', en: 'Tell me three things you want to do tomorrow.' },
+  { ja: '寝る前って、いつも何してる？', en: 'What do you always do before bed?' },
+  { ja: '最近よく使ってるアプリって何？', en: 'Which app have you been using a lot lately?' },
+  { ja: '今日の天気どうだった？それで気分変わった？', en: 'How was the weather today? Did it change your mood?' },
+  { ja: '好きな季節ってある？なんで？', en: 'Do you have a favourite season? Why?' },
+  { ja: '最近、誰かに優しくしてもらったことある？', en: 'Has anyone been kind to you lately?' },
+  { ja: '最近、ちょっと失敗しちゃったことある？', en: 'Messed anything up a bit recently?' },
+  { ja: '朝型？夜型？なんで？', en: 'Morning person or night owl? Why?' },
+  { ja: '料理する？最近何作った？', en: 'Do you cook? What did you make recently?' },
+  { ja: '今日の晩ごはん、何だった？', en: 'What did you have for dinner today?' },
+  { ja: '最近、運動してる？', en: 'Have you been getting any exercise?' },
+  { ja: '雨の日って、何してるのが好き？', en: 'What do you like doing on rainy days?' },
+  { ja: '今日の自分に点数つけるなら何点？なんで？', en: 'If you scored your day out of 100, what would it get? Why?' },
+  { ja: '最近気になってるニュースある？', en: 'Any news you’ve been following?' },
+  { ja: '一人でいるのと友だちといるの、どっちが好き？', en: 'Do you prefer being alone or with friends?' },
+  { ja: '好きな食べ物と苦手な食べ物、教えて。', en: 'Tell me a food you love and one you can’t stand.' },
+  { ja: '最近ちょっと悩んでることある？', en: 'Anything been bothering you lately?' },
+  { ja: '最近行ったお店で、よかったところある？', en: 'Been to any good shops or cafés lately?' },
+];
+
+/** School life (学校・宿題・テスト・部活・友達…): each with the polite and the casual way to ask. */
+export const SCHOOL_PROMPTS = [
+  { ja: '今日の授業で、一番おもしろかったのは何ですか。', casual: '今日の授業で、一番おもしろかったのって何？', en: 'Which class was the most interesting today?' },
+  { ja: '今、どんな宿題がありますか。いつまでに出さなければいけませんか。', casual: '今どんな宿題ある？いつまでに出さなきゃいけないの？', en: 'What homework do you have right now? When is it due?' },
+  { ja: '次のテストはいつですか。どうやって勉強するつもりですか。', casual: '次のテストっていつ？どうやって勉強するつもり？', en: 'When is your next test? How are you going to study?' },
+  { ja: '部活やクラブ活動について話してください。', casual: '部活とか、何かやってる？どんな感じ？', en: 'Talk about your club or after-school activities.' },
+  { ja: '学校で仲のいい友達について話してください。', casual: '学校で仲いい友達って、どんな人？', en: 'Tell me about a good friend at school.' },
+  { ja: '好きな科目と苦手な科目は何ですか。どうしてですか。', casual: '好きな科目と苦手な科目って何？なんで？', en: 'Which subjects do you like and find hard? Why?' },
+  { ja: '今日のお昼ご飯は何を食べましたか。誰と食べましたか。', casual: '今日のお昼、何食べた？誰と食べたの？', en: 'What did you have for lunch today, and who with?' },
+  { ja: '学校までどうやって行っていますか。どのくらいかかりますか。', casual: '学校までどうやって行ってる？どのくらいかかる？', en: 'How do you get to school? How long does it take?' },
+  { ja: '最近のテストの結果はどうでしたか。', casual: 'この前のテスト、どうだった？', en: 'How did your last test go?' },
+  { ja: '好きな先生について話してください。どんなところが好きですか。', casual: '好きな先生っている？どんなところが好き？', en: 'Tell me about a teacher you like. What do you like about them?' },
+  { ja: '放課後は、たいてい何をしていますか。', casual: '放課後って、いつも何してる？', en: 'What do you usually do after school?' },
+  { ja: '今、一番大変な課題は何ですか。', casual: '今いちばん大変な課題って何？', en: 'What’s the toughest assignment you have right now?' },
+  { ja: '勉強するとき、どこで、どうやって集中していますか。', casual: '勉強するとき、どこでやってる？どうやって集中してる？', en: 'Where do you study, and how do you stay focused?' },
+  { ja: '今日、学校で何かおもしろいことがありましたか。', casual: '今日、学校でなんかおもしろいことあった？', en: 'Did anything funny or interesting happen at school today?' },
+  { ja: 'テストの前の日は、どうやって過ごしますか。', casual: 'テストの前の日って、どう過ごしてる？', en: 'How do you spend the day before a test?' },
+  { ja: '卒業したら、何をしたいですか。', casual: '卒業したら何したい？', en: 'What do you want to do after you graduate?' },
+  { ja: '授業中に眠くなったら、どうしますか。', casual: '授業中に眠くなったら、どうしてる？', en: 'What do you do when you get sleepy in class?' },
+  { ja: '学校の行事で、楽しみにしていることはありますか。', casual: '学校の行事で、楽しみにしてるのある？', en: 'Is there a school event you’re looking forward to?' },
+  { ja: '宿題が多すぎるとき、どうしますか。', casual: '宿題が多すぎるとき、どうしてる？', en: 'What do you do when there’s too much homework?' },
+  { ja: '学校のいいところと、変えたいところを話してください。', casual: '学校のいいところと、変えたいところって何？', en: 'What’s good about your school, and what would you change?' },
+  { ja: '友達と勉強するのと一人で勉強するのと、どちらが好きですか。', casual: '友達と勉強するのと一人でやるの、どっちが好き？', en: 'Do you prefer studying with friends or on your own?' },
+  { ja: '最近授業で習ったことを、簡単に説明してください。', casual: '最近授業で習ったこと、ちょっと説明してみて。', en: 'Briefly explain something you learned in class recently.' },
+  { ja: '今週、締め切りがあるものはありますか。間に合いそうですか。', casual: '今週、締め切りのやつある？間に合いそう？', en: 'Anything due this week? Will you make it in time?' },
+  { ja: '次の長い休みに、何をする予定ですか。', casual: '次の長い休み、何する予定？', en: 'What are your plans for the next long break?' },
+];
+
+export const PROMPT_PACKS = { everyday: { ja: '日常', en: 'Everyday' }, school: { ja: '学校', en: 'School' } };
+export const REGISTERS = { polite: { ja: 'です・ます', en: 'Polite' }, casual: { ja: '友達に', en: 'To a friend' } };
+export const normRegister = (r) => (r === 'casual' ? 'casual' : 'polite');
+export const normPack = (p) => (p === 'school' ? 'school' : 'everyday');
+
+/** The prompt list for a pack + register → [{ ja, en }]. */
+export function promptList({ pack = 'everyday', register = 'polite' } = {}) {
+  const casual = normRegister(register) === 'casual';
+  if (normPack(pack) === 'school') return SCHOOL_PROMPTS.map((p) => ({ ja: casual ? p.casual : p.ja, en: p.en }));
+  return casual ? CASUAL_PROMPTS : PROMPTS;
+}
+
+/** Deterministic index into a list of n prompts for a date (same stepping as promptIndexForDate). */
+export function indexForDate(dateStr, n) {
+  if (!(n > 0)) return 0;
+  let step = STEP;
+  while (gcd(step, n) !== 1) step++;
+  const d = daysBetween(EPOCH, dateStr);
+  return (((d * step) % n) + n) % n;
+}
+
+/**
+ * Today's prompt for the chosen pack + register: { prompt:{ja,en}, index, pack, register }.
+ * todayPrompt = settings.todayPrompt ({ date, index, pack?, register? } from a shuffle) — kept only for the same day/pack.
+ * Switching register keeps the same topic in school (each prompt has both forms); everyday lists differ, so it re-picks.
+ */
+export function promptForDay(dateStr, { pack = 'everyday', register = 'polite', todayPrompt = null } = {}) {
+  pack = normPack(pack); register = normRegister(register);
+  const list = promptList({ pack, register });
+  const tp = todayPrompt;
+  const samePack = tp && tp.date === dateStr && normPack(tp.pack) === pack;
+  const sameList = samePack && (pack === 'school' || normRegister(tp.register) === register);
+  const index = sameList && list[tp.index] ? tp.index : indexForDate(dateStr, list.length);
+  return { prompt: list[index], index, pack, register };
+}
+
+/** A random index in [0, n) different from `except`. */
+export function randomIndex(n, except = -1, rnd = Math.random) {
+  if (n < 2) return 0;
+  let i;
+  do { i = Math.floor(rnd() * n); } while (i === except);
+  return i;
+}

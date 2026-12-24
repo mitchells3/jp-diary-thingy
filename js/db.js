@@ -47,6 +47,10 @@ export const DEFAULT_SETTINGS = {
   level: 'N3',
   minSeconds: 60,
   reminderTime: '20:00',
+  reminderMorning: '',  // v8: optional morning reminder 'HH:MM' ('' = evening only)
+  reviewInAnki: false,  // v8: cards already in Anki leave the in-app Review
+  diaryRegister: 'polite', // v8: diary prompts 'polite' | 'casual' (to a friend)
+  promptPack: 'everyday',  // v8: 'everyday' | 'school'
   lastExportAt: null,
   targetsEnabled: true,
   cardsRecallFixed: false,
@@ -82,13 +86,20 @@ export const DEFAULT_SETTINGS = {
   readFurigana: 'new',          // 'all' | 'new' (only new / recently learned words) | 'off'
   readKind: 'story',            // last genre picked
   readLength: 'short',          // 'short' | 'medium'
+  // v8: accessibility (js/a11y.js — Settings → Accessibility)
+  textSize: 100,                // 100 | 115 | 130 | 150 (root class ts-*)
+  reduceMotion: false,          // app-level, on top of the OS setting
+  listenAutoplay: true,         // Review: auto-play listening cards
+  dyslexiaFont: false,          // wider letter/word/line spacing
+  readSpaces: false,            // 分かち書き gaps between words in Read
+  soundAsked: false,            // first-run "Sound effects on?" answered
 };
 
 /**
  * Settings keys written by later features without a default (so they aren't in DEFAULT_SETTINGS) that a backup
  * must still restore: sound-drill progress, saved song playlists, learned clip lengths, today's prompt/checklist.
  */
-export const IMPORT_EXTRA_KEYS = ['todayPrompt', 'pronStats', 'songPlaylists', 'listenDurations', 'picScene', 'dailySkip', 'dailyCelebrated', 'onboardedAt', 'welcomeBackDismissed'];
+export const IMPORT_EXTRA_KEYS = ['todayPrompt', 'pronStats', 'songPlaylists', 'listenDurations', 'picScene', 'dailySkip', 'dailyCelebrated', 'onboardedAt', 'welcomeBackDismissed', 'reviewInAnkiAsked', 'quietMode'];
 
 export class StorageError extends Error {
   constructor(message, code = 'storage', cause) { super(message); this.code = code; this.cause = cause; }

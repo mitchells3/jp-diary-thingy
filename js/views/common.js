@@ -21,7 +21,7 @@ export function entryItem(entry, minSeconds, { showDate = false } = {}) {
     <div class="entry-item-main">
       <div class="entry-item-top">
         <span class="entry-time">${showDate ? formatDateJa(entry.date) + ' ' : ''}${formatTime(entry.createdAt)}</span>
-        <span class="entry-dur ${counts ? 'ok' : 'short'}" title="${counts ? 'Counts toward streak' : 'Shorter than the minimum'}">${formatDuration(entry.durationSec)}</span>
+        <span class="entry-dur ${counts ? 'ok' : 'short'}" title="${counts ? 'Counts toward streak' : 'Shorter than the minimum'}">${entry.typed ? `${entry.chars ?? (entry.text || '').length} chars` : formatDuration(entry.durationSec)}</span>
         ${statusPill(entry)}
       </div>
       <div class="entry-item-text" lang="ja">${first}</div>

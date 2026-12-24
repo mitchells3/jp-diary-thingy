@@ -11,7 +11,7 @@ const tap = (app) => { try { SFX?.play('tap', { app }); } catch { /* */ } };
 const FALLBACK_GOALS = {
   travel: { ja: '旅行', en: 'Travel', desc: 'Hotels, restaurants, transport — plus the keigo staff use with you' },
   friends: { ja: '友だち', en: 'Friends & daily life', desc: 'Casual talk, plans, feelings' },
-  jlpt: { ja: '学校', en: 'JLPT / exams', desc: 'Core N3 words' },
+  jlpt: { ja: '学校', en: 'JLPT / exams', desc: 'Core words for your JLPT level' },
   work: { ja: '仕事', en: 'Part-time work', desc: 'Polite phrases at work' },
 };
 
@@ -23,8 +23,9 @@ export async function renderWelcome(root, app) {
   const s = app.settings;
   const draft = {
     level: s.level || 'N3', goals: Array.isArray(s.lessonGoals) && s.lessonGoals.length ? s.lessonGoals.slice() : ['travel', 'friends'],
-    minutes: Number(s.lessonMinutes) || 10, minSeconds: Number(s.minSeconds) || 60, placement: 'start', key: '',
+    minutes: Number(s.lessonMinutes) || 10, minSeconds: Number(s.minSeconds) || 60, placement: G.placementFor(s.level || 'N3'), key: '',
   };
+  let placed = false; // the learner picked a placement themselves → a level change no longer moves it
   let step = 0, keyState = s.apiKey ? 'saved' : '', keyMsg = '', saving = false;
 
   const dots = () => html`<div class="gd-dots" aria-label="Step ${step + 1} of 3">${[0, 1, 2].map((i) => html`<i class="${i === step ? 'on' : i < step ? 'done' : ''}"></i>`)}</div>`;
@@ -140,8 +141,8 @@ export async function renderWelcome(root, app) {
     if (t.closest('[data-next]')) { step = Math.min(2, step + 1); tap(app); paint(); window.scrollTo(0, 0); return; }
     if (t.closest('[data-prev]')) { step = Math.max(0, step - 1); paint(); window.scrollTo(0, 0); return; }
     if (t.closest('[data-finish]')) { if (!saving) finish(); return; }
-    if (pick('[data-level]', (b) => { draft.level = b.dataset.level; })) return;
-    if (pick('[data-place]', (b) => { draft.placement = b.dataset.place; })) return;
+    if (pick('[data-level]', (b) => { if (!placed) draft.placement = G.placementFor(b.dataset.level); draft.level = b.dataset.level; })) return;
+    if (pick('[data-place]', (b) => { draft.placement = b.dataset.place; placed = true; })) return;
     if (pick('[data-min]', (b) => { draft.minutes = Number(b.dataset.min); })) return;
     if (pick('[data-sec]', (b) => { draft.minSeconds = Number(b.dataset.sec); })) return;
     pick('[data-goal]', (b) => {

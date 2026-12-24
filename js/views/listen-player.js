@@ -10,6 +10,7 @@ import { createPlayer, RATES, isNotEmbeddable } from '../yt.js';
 import { createRepeatHost, stopAllRepeats } from '../repeat.js';
 import { icons } from './icons.js';
 import * as L from './listen-core.js';
+import { clipSnapshot, putClipResume, getClipResume, applyClipResume, unfinishedClipList } from '../daily.js';
 
 const PLAY = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>';
 const LOOP = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>';
@@ -22,6 +23,15 @@ const STEPS = [null,
   { en: 'Transcript', ja: 'スクリプト' }, { en: 'Shadow', ja: 'シャドーイング' }];
 const coded = (message, code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
 const hasJa = (s) => /[\u3040-\u30ff\u3400-\u9fff]/.test(String(s || ''));
+
+// ---------- v8: resume a clip mid-way (per device; localStorage, not exported) ----------
+const RESUME_KEY = 'hn-listen-resume';
+function readResume() { try { return JSON.parse(localStorage.getItem(RESUME_KEY) || '{}') || {}; } catch { return {}; } }
+function writeResume(map) { try { localStorage.setItem(RESUME_KEY, JSON.stringify(map)); } catch { /* private mode / full */ } }
+/** Unfinished clips, newest first: [{ key, videoId, windowStart, title, step, at }] (Listen home shows "Continue"). */
+export function unfinishedClips() { return unfinishedClipList(readResume()); }
+/** Forget a clip's saved progress. */
+export function forgetClipProgress(key) { writeResume(putClipResume(readResume(), key, null)); }
 
 // ---------- shared loaders (also used by listen.js) ----------
 let aiP = null, libP = null, sfxP = null;
@@ -356,8 +366,19 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
     if (s === 3) return !!st.dict.result;
     return true;
   }
+  let resumeTimer = 0;
+  const resumeKey = () => app.db.clipKey(videoId, windowStart);
+  function saveProgress() { // debounced: paint() runs on every answer
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(() => {
+      const snap = st.clip ? clipSnapshot(st, { videoId, windowStart, title: libVideo?.title || st.clip?.title || st.clip?.meta?.title || '' }) : null;
+      if (snap && (snap.step > 1 || snap.gist != null || snap.heard)) writeResume(putClipResume(readResume(), resumeKey(), snap));
+    }, 250);
+  }
+  offs.push(() => clearTimeout(resumeTimer));
   function paint() {
     if (!alive) return;
+    if (st.clip && st.step >= 1 && st.step <= 5) saveProgress();
     paintTop();
     const s = st.step;
     let body;
@@ -460,6 +481,11 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       if (!alive) return;
       st.clip = clip; st.step = 1;
       analysing = false;
+      const saved = getClipResume(readResume(), resumeKey());
+      if (saved && saved.step >= 1) {
+        applyClipResume(st, saved);
+        if (st.step > 1 || st.gist != null) setTimeout(() => { if (alive) app.toast(`Picked up where you left off — step ${st.step} of 5.`, { action: 'Start over', onAction: () => { forgetClipProgress(resumeKey()); applyClipResume(st, { step: 1 }); st.heard = false; st.added = new Set(); st.dict = { typed: '', result: null, busy: false, error: null, firstScore: null, gaveUp: false, looping: false }; st.shadow = { typing: false, typed: '', result: null }; paint(); } }); }, 300);
+      }
       paint();
       if (player && !st.ytError) player.ready.then(() => { if (alive && !st.heard) player.seek(clip.start); }).catch(() => {});
     } catch (e) {
@@ -499,7 +525,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       } catch { /* fall through to Gemini */ }
       if (!r) {
         const ai = await app.loadAI().catch(() => null);
-        r = await m.gradeDictation({ apiKey: app.settings.apiKey, model: app.settings.model || ai?.DEFAULT_MODEL || undefined, line, typed });
+        r = await m.gradeDictation({ apiKey: app.settings.apiKey, model: app.settings.model || ai?.DEFAULT_MODEL || undefined, level: app.settings.level, line, typed });
       }
       const score = Math.max(0, Math.min(100, Math.round(Number(r?.score) || 0)));
       const missed = (Array.isArray(r?.missed) ? r.missed : []).filter((x) => x && (x.expected || x.got)).map((x) => ({ expected: String(x.expected || ''), got: String(x.got || ''), kind: L.MISSED_KINDS.includes(x.kind) ? x.kind : 'other', note: String(x.note || '') }));
@@ -530,6 +556,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       dictationScore: d.firstScore ?? 0, missedKinds, cards: st.cards,
     };
     st.finished = rec;
+    clearTimeout(resumeTimer); forgetClipProgress(resumeKey());
     try { await app.saveListenLog(rec); } catch (e) {
       console.warn('listen log save failed', e);
       app.toast(`Couldn’t save this clip to your history: ${e?.message || e}`, { kind: 'error' });

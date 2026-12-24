@@ -4,7 +4,8 @@
 //   buildListenRound / buildSayRound        -> item lists for round 1 (listen & pick) and round 2 (say it)
 //   updateStats / statsSummary              -> per-contrast accuracy, saved in settings key PRON_STATS_KEY
 //   moraSplit / pitchLevels                 -> mora counting + H/L line for a word with a Tokyo accent number
-//   lookupNativeAudio / findPairAudio       -> Wikimedia Commons (Lingua Libre) recordings, licence-checked
+//   prebuiltRecording / prebuiltPairAudio   -> recordings verified at build time (ja-pairs.js `audio`), no network
+//   lookupNativeAudio / findPairAudio       -> Wikimedia Commons (Lingua Libre) recordings, licence-checked (pre-verified first)
 //   checkPairSaid({ apiKey, model, wavBlob, target, other, contrast }) -> { heard:'target'|'other'|'unclear', note }
 //
 // No DOM. ai.js is imported lazily (only checkPairSaid needs it) so Trends/entry can import this cheaply.
@@ -277,13 +278,53 @@ export function choosePairRecordings(aRecs, bRecs) {
   return { a: aRecs[0], b: bRecs[0], sameSpeaker: false };
 }
 
-/** Recordings for every pair of a contrast: { [pairId]: { a, b, sameSpeaker } } (pairs with none are absent). */
+const LICENCE_URLS = [
+  [/^CC BY-SA (\d\.\d)$/i, (v) => `https://creativecommons.org/licenses/by-sa/${v}/`],
+  [/^CC BY (\d\.\d)$/i, (v) => `https://creativecommons.org/licenses/by/${v}/`],
+  [/^CC0$/i, () => 'https://creativecommons.org/publicdomain/zero/1.0/'],
+];
+
+/**
+ * Pure. The build-time verified recording of a word (ja-pairs.js `audio`), in the same shape as a run-time lookup
+ * result, or null. Re-checks the URL host and licence so a bad data edit can't slip through.
+ */
+export function prebuiltRecording(word) {
+  const a = word?.audio;
+  if (!a || !/^https:\/\/upload\.wikimedia\.org\//.test(a.url || '') || !/^https:\/\/commons\.wikimedia\.org\/wiki\/File:/.test(a.page || '')) return null;
+  if (!isFreeLicence(a.licence) || !a.author) return null;
+  let title = '';
+  try { title = decodeURIComponent(a.page.replace(/^https:\/\/commons\.wikimedia\.org\/wiki\//, '')).replace(/_/g, ' '); } catch { title = 'File'; }
+  let licenceUrl = '';
+  for (const [re, fn] of LICENCE_URLS) { const m = re.exec(a.licence); if (m) { licenceUrl = fn(m[1]); break; } }
+  return { url: a.url, page: a.page, title, speaker: a.speaker || a.author, author: a.author, licence: a.licence, licenceUrl, prebuilt: true };
+}
+
+/** Pure. Pairs of a contrast with verified native audio for BOTH words (no network needed): { [pairId]: { a, b, sameSpeaker } }. */
+export function prebuiltPairAudio(contrastId) {
+  const out = {};
+  for (const p of PAIRS[contrastId] || []) {
+    const a = prebuiltRecording(p.a), b = prebuiltRecording(p.b);
+    if (a && b) out[p.id] = { a, b, sameSpeaker: a.speaker === b.speaker };
+  }
+  return out;
+}
+
+/**
+ * Recordings for every pair of a contrast: { [pairId]: { a, b, sameSpeaker } } (pairs with none are absent).
+ * Words with a pre-verified `audio` entry use it; only the others are looked up on Commons at run time.
+ */
 export async function findPairAudio(contrastId, { fetch: f, signal, concurrency = 3, onProgress } = {}) {
   const pairs = PAIRS[contrastId] || [];
   const words = [];
-  for (const p of pairs) for (const s of ['a', 'b']) words.push({ p, s, w: p[s] });
   const found = new Map(); // `${pairId}:${side}` -> recs
-  let done = 0, i = 0;
+  for (const p of pairs) for (const s of ['a', 'b']) {
+    const pre = prebuiltRecording(p[s]);
+    if (pre) found.set(`${p.id}:${s}`, [pre]);
+    else words.push({ p, s, w: p[s] });
+  }
+  const total = pairs.length * 2;
+  let done = total - words.length, i = 0;
+  if (done) { try { onProgress?.(done, total); } catch { /* */ } }
   async function worker() {
     while (i < words.length) {
       const { p, s, w } = words[i++];
@@ -294,7 +335,7 @@ export async function findPairAudio(contrastId, { fetch: f, signal, concurrency 
         if (recs.length) break;
       }
       found.set(`${p.id}:${s}`, recs);
-      done++; try { onProgress?.(done, words.length); } catch { /* */ }
+      done++; try { onProgress?.(done, total); } catch { /* */ }
     }
   }
   await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));

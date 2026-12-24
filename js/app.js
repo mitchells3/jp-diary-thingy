@@ -9,7 +9,9 @@ import * as T from './targets.js';
 import { lessonPseudoEntries, syncMastery, normaliseProgress, targetFromPoint } from './lessons-engine.js';
 import { configureTTS } from './tts.js';
 import { checkReminder } from './reminders.js';
+import { reviewableCards, inAppDueCount, createResendQueue, resendCandidates, countChars, quietMinChars } from './daily.js';
 import { icons } from './views/icons.js';
+import * as a11y from './a11y.js'; // v8: focus/title/live region/lang tagging
 import * as todayView from './views/today.js';
 import * as practiceView from './views/practice.js';
 import * as sessionView from './views/session.js';
@@ -107,6 +109,7 @@ export const app = {
   emit(type, detail) { bus.dispatchEvent(new CustomEvent(type, { detail })); },
   navigate(hash) { if (location.hash === hash) route(); else location.hash = hash; },
   toast,
+  announce: a11y.announce, // v8: polite screen-reader announcement (visually hidden live region)
   confirm: confirmDialog,
   today: () => localDateStr(),
   streaks() {
@@ -125,6 +128,8 @@ export const app = {
   langEntries: () => byLang(app.entries, currentLang(app)),
   langSessions: () => byLang(app.sessions, currentLang(app)),
   langCards: () => byLang(app.cards, currentLang(app)),
+  // v8: the cards the in-app Review schedules ("Review in Anki" on → cards already in Anki are left to Anki)
+  reviewCards: () => reviewableCards(byLang(app.cards, currentLang(app)), app.settings),
   langTargets: () => byLang(app.targets(), currentLang(app)),
   langProgress: () => byLang(app.lessonProgress, currentLang(app)),
   langListenLog: () => byLang(app.listenLog, currentLang(app)),
@@ -304,6 +309,7 @@ export const app = {
     refreshReminder();
   },
   saveRecording,
+  saveTypedEntry,
   analyzeEntryById,
   runQueue,
   friendlyAIError,
@@ -336,7 +342,7 @@ export const app = {
  * Save a finished recording immediately (status 'saved'), then measure + analyze.
  * onStep(step, state, info) where step ∈ save|decode|measure|ai and state ∈ active|done|skip|error.
  */
-async function saveRecording({ blob, mimeType, durationSec }, prompt, onStep = () => {}, target = null) {
+async function saveRecording({ blob, mimeType, durationSec }, prompt, onStep = () => {}, target = null, extra = {}) {
   const createdAt = Date.now();
   const date = localDateStr(new Date(createdAt));
   const id = `${date}-${createdAt}`;
@@ -345,6 +351,7 @@ async function saveRecording({ blob, mimeType, durationSec }, prompt, onStep = (
     prompt: prompt ? { ja: prompt.ja, en: prompt.en } : null, audioId: id,
     target: target ? { id: target.id, ja: target.ja, meaning: target.meaning || '' } : null,
     metrics: null, analysis: null, status: 'saved', error: null, lang: currentLang(app),
+    ...(extra?.register ? { register: extra.register } : {}),
   };
   onStep('save', 'active');
   await db.saveEntryWithAudio(entry, { id, blob, mimeType: mimeType || blob.type });
@@ -353,6 +360,39 @@ async function saveRecording({ blob, mimeType, durationSec }, prompt, onStep = (
   onStep('save', 'done');
   refreshReminder();
   if (app.entries.length <= 3) db.requestPersist(); // ask early so iOS doesn't evict the diary
+  try {
+    await analyzeEntryById(id, { onStep });
+  } catch (e) {
+    console.warn('analysis failed', e);
+    if (e?.code === 'rate_limit') scheduleQueue(e.retryAfterSec);
+  }
+  return id;
+}
+
+/**
+ * v8 quiet mode: save a TYPED diary entry (what the learner would have said), then analyse the text.
+ * Counts for the streak when chars >= minChars (snapshotted here, from the level + seconds goal).
+ */
+async function saveTypedEntry(text, prompt, onStep = () => {}, target = null, extra = {}) {
+  const body = String(text || '').trim();
+  if (!body) throw Object.assign(new Error('Type something first.'), { code: 'empty' });
+  const createdAt = Date.now();
+  const date = localDateStr(new Date(createdAt));
+  const id = `${date}-${createdAt}`;
+  const entry = {
+    id, date, createdAt, durationSec: 0, typed: true, text: body, chars: countChars(body),
+    minChars: quietMinChars(app.settings.level || 'N3', app.settings.minSeconds),
+    prompt: prompt ? { ja: prompt.ja, en: prompt.en } : null, audioId: null,
+    target: target ? { id: target.id, ja: target.ja, meaning: target.meaning || '' } : null,
+    metrics: null, analysis: null, status: 'saved', error: null, lang: currentLang(app),
+    ...(extra?.register ? { register: extra.register } : {}),
+  };
+  onStep('save', 'active');
+  await db.putEntry(entry);
+  app.entries.push(entry);
+  app.emit('entries');
+  onStep('save', 'done');
+  refreshReminder();
   try {
     await analyzeEntryById(id, { onStep });
   } catch (e) {
@@ -376,6 +416,7 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
   try {
     let entry = app.getEntry(id) || await db.getEntry(id);
     if (!entry) throw new Error('Entry not found');
+    if (entry.typed) return await analyzeTypedEntry(entry, { onStep, signal });
     const audioRec = await db.getAudio(entry.audioId);
     if (!audioRec?.blob) throw Object.assign(new Error('The audio for this entry is missing.'), { code: 'no_audio' });
     const audio = await loadAudio();
@@ -465,6 +506,7 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
         recentMistakes: collectRecentMistakes(others, 15),
         target: entry.target || null,
         activeTargets: app.langTargets().filter((t) => t.status === 'active').map((t) => t.ja),
+        register: entry.register || '',
         signal,
         onProgress: (info) => {
           const prev = app.progress.get(id);
@@ -488,11 +530,13 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
         app.emit('cards');
       }
       onStep('ai', 'done', newCards.length ? `${newCards.length} new flashcard${newCards.length > 1 ? 's' : ''}` : '');
+      a11y.announce(`Feedback is ready for your diary entry.${newCards.length ? ` ${newCards.length} new flashcard${newCards.length > 1 ? 's' : ''}.` : ''}`);
       return { analysis, newCards: newCards.length };
     } catch (e) {
       const msg = friendlyAIError(e);
       await app.patchEntry(id, { status: 'error', error: msg });
       onStep('ai', 'error', msg);
+      if (e?.code !== 'aborted') a11y.announce(`Analysis failed. ${msg}`);
       throw e;
     }
   } finally {
@@ -500,6 +544,46 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
     app.aborts.delete(id);
     app.progress.delete(id);
     app.emit('progress', id);
+  }
+}
+
+/** Typed entry -> Gemini (text path, ai.analyzeTextEntry). Mirrors the audio path's targets / cards / status handling. */
+async function analyzeTypedEntry(entry, { onStep = () => {}, signal } = {}) {
+  const id = entry.id;
+  onStep('decode', 'skip', 'Typed entry'); onStep('measure', 'skip', 'Typed entry');
+  const { apiKey, model, level } = app.settings;
+  if (!apiKey) { onStep('ai', 'skip', 'No Gemini key yet'); return { needsKey: true }; }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    onStep('ai', 'skip', 'Offline — will analyze when you are back online');
+    await app.patchEntry(id, { status: 'saved', error: null });
+    return { offline: true };
+  }
+  onStep('ai', 'active');
+  entry = await app.patchEntry(id, { status: 'analyzing', error: null });
+  try {
+    const ai = await loadAI();
+    if (typeof ai.analyzeTextEntry !== 'function') throw Object.assign(new Error('This version can’t analyse typed entries yet.'), { code: 'model' });
+    const analysis = await ai.analyzeTextEntry({
+      apiKey, model: model || ai.DEFAULT_MODEL, text: entry.text, prompt: entry.prompt || { ja: '', en: '' }, level: level || 'N3',
+      recentMistakes: collectRecentMistakes(app.entries.filter((e) => e.id !== id), 15), target: entry.target || null,
+      activeTargets: app.langTargets().filter((t) => t.status === 'active').map((t) => t.ja), register: entry.register || '', signal,
+    });
+    try {
+      let list = app.targets();
+      if (entry.target?.id && analysis.targetCheck) list = T.applyCheck(list, entry.target.id, analysis.targetCheck, { entryId: id, date: entry.date });
+      list = T.mergeSuggestions(list, analysis.nextTargets, { entryId: id });
+      await app.saveTargets(list);
+    } catch (err) { console.warn('targets update failed', err); }
+    await app.patchEntry(id, { analysis, status: 'done', error: null });
+    const newCards = tagLang(cardsFromAnalysis(analysis?.cards, id, app.cards), entry.lang || currentLang(app));
+    if (newCards.length) { await db.putCards(newCards); app.cards.push(...newCards); app.emit('cards'); }
+    onStep('ai', 'done', newCards.length ? `${newCards.length} new flashcard${newCards.length > 1 ? 's' : ''}` : '');
+    return { analysis, newCards: newCards.length };
+  } catch (e) {
+    const msg = friendlyAIError(e);
+    await app.patchEntry(id, { status: 'error', error: msg });
+    onStep('ai', 'error', msg);
+    throw e;
   }
 }
 
@@ -654,7 +738,9 @@ async function sendTurn(sessionId, input = {}) {
       const cur = app.getSession(sessionId);
       if (cur?.turns[idx]) {
         const turns = cur.turns.slice();
-        turns[idx] = { ...turns[idx], pending: false, error: friendlyTurnError(e), errorCode: e?.code || 'error' };
+        const offline = e?.code === 'network' || (typeof navigator !== 'undefined' && navigator.onLine === false);
+        turns[idx] = { ...turns[idx], pending: false, error: friendlyTurnError(e), errorCode: e?.code || 'error',
+          queued: offline && e?.code !== 'aborted', autoResends: (Number(turns[idx].autoResends) || 0) + (input.auto ? 1 : 0) };
         try { await saveSession({ ...cur, turns }); } catch (err) { console.warn('could not save failed turn', err); }
       }
     }
@@ -783,6 +869,19 @@ export function friendlyAIError(e) {
   }
 }
 
+// ---------- v8: practice turns that failed offline are re-sent once the connection is back ----------
+const turnResend = createResendQueue({
+  send: (id) => sendTurn(id, { retry: true, auto: true }),
+  isOnline: () => typeof navigator === 'undefined' || navigator.onLine !== false,
+  onDone: (r) => { if (r.sent) toast(`Back online — sent ${r.sent} practice repl${r.sent === 1 ? 'y' : 'ies'} that were waiting.`); },
+});
+app.turnResend = turnResend;
+function resendTurns() {
+  if (!app.settings.apiKey || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+  const ids = resendCandidates(app.sessions, { busy: app.turnBusy });
+  if (ids.length) turnResend.run(ids).catch(() => {});
+}
+
 // ---------- pending queue ----------
 let queueRunning = false, queueTimer = 0;
 const sessionFailures = new Map(); // id -> count this session
@@ -833,7 +932,7 @@ async function runQueue() {
 // ---------- reminders ----------
 function refreshReminder() {
   const { todayDone } = app.streaks();
-  checkReminder({ reminderTime: app.settings.reminderTime, todayDone }).catch(() => {});
+  checkReminder({ reminderTime: app.settings.reminderTime, reminderMorning: app.settings.reminderMorning || '', todayDone }).catch(() => {});
 }
 
 // ---------- toasts & dialogs ----------
@@ -956,7 +1055,7 @@ function renderShell() {
         </span>
         <div class="hub-switch" role="group" aria-label="Choose a hub">
           ${Object.entries(HUBS).map(([id, h]) => `<button type="button" class="hub-btn" data-hub="${id}" aria-pressed="false">
-            <span class="hub-ja" lang="ja">${h.label}</span><span class="hub-en">${h.en}</span>${id === 'learn' ? '<span class="hub-dot" data-hubdot hidden></span>' : ''}</button>`).join('')}
+            <span class="hub-ja" lang="ja">${h.label}</span><span class="hub-en">${h.en}</span>${id === 'learn' ? '<span class="hub-dot" data-hubdot hidden></span><span class="sr-only" data-hubdue></span>' : ''}</button>`).join('')}
         </div>
         <span class="appbar-side end">
           <a class="appbar-gear" href="#/settings" data-gear aria-label="Settings">${icons.gear}</a>
@@ -998,7 +1097,7 @@ function renderTabs(hub) {
   if (!nav) return;
   nav.dataset.tabsHub = hub;
   nav.setAttribute('aria-label', `${HUBS[hub].en} tabs`);
-  nav.innerHTML = HUB_TABS[hub].map((id) => { const t = TAB_INFO[id]; return `<a href="#/${id}" class="tab" data-tab="${id}" aria-label="${t.en}">
+  nav.innerHTML = HUB_TABS[hub].map((id) => { const t = TAB_INFO[id]; return `<a href="#/${id}" class="tab" data-tab="${id}">
       ${t.icon}<span class="tab-ja" aria-hidden="true">${t.label}</span><span class="tab-en">${t.en}</span>
       ${id === 'review' ? '<span class="tab-badge" hidden></span>' : ''}</a>`; }).join('');
   updateReviewBadge();
@@ -1037,7 +1136,7 @@ function updateChrome(view) {
 
 function updateReviewBadge() {
   const now = Date.now();
-  const n = app.langCards().filter((c) => c.due <= now).length;
+  const n = inAppDueCount(app.langCards(), app.settings, now);
   const label = n > 99 ? '99+' : String(n);
   const b = document.querySelector('.tab-badge');
   if (b) { b.hidden = n === 0; b.textContent = label; }
@@ -1046,12 +1145,15 @@ function updateReviewBadge() {
   if (d) {
     d.hidden = n === 0 || shownHub === 'learn';
     d.textContent = label;
-    d.closest('[data-hub]')?.setAttribute('aria-label', n ? `Learn, ${n} card${n === 1 ? '' : 's'} due` : 'Learn');
+    // v8: name = visible text + a hidden "cards due" (an aria-label that drops 学習 fails label-in-name)
+    const due = d.parentElement?.querySelector('[data-hubdue]');
+    if (due) due.textContent = n && !d.hidden ? ` card${n === 1 ? '' : 's'} due` : '';
   }
 }
 
 let cleanup = null;
 let routeSeq = 0;
+let prevView = null; // v8: for a11y.afterRoute (first-run sound question after the welcome)
 async function route() {
   const hash = location.hash || '#/today';
   const [, name = 'today', param] = hash.match(/^#\/([a-z]+)(?:\/(.+))?/) || [];
@@ -1080,6 +1182,9 @@ async function route() {
     main.innerHTML = `<div class="card error-card"><h2>Something went wrong</h2><p>${escapeHtml(e?.message || e)}</p></div>`;
   }
   window.scrollTo(0, 0);
+  // v8: document.title "<Screen> · 話し日記" + focus moves to the new screen's heading (not on first load)
+  try { a11y.afterRoute(app, view, main, { param, prevView, first: app.routeCount === 1 }); } catch (e) { console.warn('a11y route hook failed', e); }
+  prevView = view;
 }
 
 // ---------- keyboard (Mac/PC): / search, ? help, Esc closes them ----------
@@ -1194,6 +1299,7 @@ function scheduleCueFix(ms = 6000) { clearTimeout(cueFixTimer); cueFixTimer = se
 
 async function boot() {
   renderShell();
+  try { a11y.initA11y(app); } catch (e) { console.warn('a11y init failed', e); } // v8: skip link, live region, prefs, lang tags
   let ttsFallbackToldAt = 0;
   configureTTS({
     getApiKey: () => app.settings.apiKey || '',
@@ -1248,7 +1354,7 @@ async function boot() {
       .catch((e) => console.warn('auto-backup skipped', e?.message || e));
   }, 4000);
 
-  window.addEventListener('online', () => { app.online = true; app.emit('online', true); runQueue(); scheduleCueFix(); });
+  window.addEventListener('online', () => { app.online = true; app.emit('online', true); runQueue(); scheduleCueFix(); setTimeout(resendTurns, 600); });
   window.addEventListener('offline', () => { app.online = false; app.emit('online', false); });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
@@ -1257,7 +1363,8 @@ async function boot() {
     runQueue();
     app.emit('visible');
   });
-  app.on('settings', ({ key }) => { if (key === 'apiKey') runQueue(); if (key === 'reminderTime') refreshReminder(); });
+  app.on('settings', ({ key }) => { if (key === 'apiKey') { runQueue(); resendTurns(); } if (key === 'reminderTime' || key === 'reminderMorning') refreshReminder(); if (key === 'reviewInAnki') updateReviewBadge(); });
+  setTimeout(resendTurns, 2500); // turns that failed offline in an earlier visit
 }
 
 window.addEventListener('unhandledrejection', (ev) => {

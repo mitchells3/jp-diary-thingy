@@ -8,6 +8,7 @@ import { html, raw } from '../util.js';
 import { icons } from './icons.js';
 import { chunkDiff, inferSeverity, SEVERITY_LABEL, threadKey } from '../feedback.js';
 import { speak, stopSpeaking, isTTSAvailable } from '../tts.js';
+import { offlineHtml } from './offline.js'; // v8 (Daily-fixes): offline note in the sheet
 
 export const MAX_TURNS = 6; // mirrors tutor-ai.js TUTOR_MAX_TURNS (that module loads lazily)
 const CHIPS = [
@@ -192,6 +193,7 @@ function paint() {
       <div class="grow"><p class="eyebrow">Ask the tutor</p><h2 id="tutor-title">Why this correction?</h2></div>
       <button type="button" class="icon-btn" data-tclose aria-label="Close">${raw(icons.close)}</button>
     </header>
+    ${typeof navigator !== 'undefined' && navigator.onLine === false ? html`<div class="card ofl-banner" data-offline role="status">${offlineHtml('tutor')}</div>` : ''}
     <div class="tutor-body" data-tthread>
       <section class="tutor-ctx">
         ${diffRows(ctx.original, ctx.corrected)}

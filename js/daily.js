@@ -36,11 +36,14 @@ function doneToday(progressById, id, date) {
  * @param {object} o
  *  date, minSeconds, entries (current language), plan ({ grammar:[{id,title}], words:[{id}], estMinutes }|null),
  *  progress (lesson progress records), cards, now, listenLog, readings, pronStats (settings.pronStats),
- *  mixedAvailable (learned patterns > 0), skip (string[] of row ids skipped today), hasKey, online, nextGrammarId
+ *  mixedAvailable (learned patterns > 0), skip (string[] of row ids skipped today), hasKey, online, nextGrammarId,
+ *  quiet (quiet mode today: the diary may be typed), quietChars (its minimum). `cards` should already be the in-app review set
+ *  (reviewableCards — "Review in Anki" hides cards already in Anki).
  */
 export function dailyItems({
   date = localDateStr(), minSeconds = 60, entries = [], plan = null, progress = [], cards = [], now = Date.now(),
   listenLog = [], readings = [], pronStats = null, mixedAvailable = false, skip = [], hasKey = true, online = true,
+  quiet = false, quietChars = 0,
 } = {}) {
   const min = Number(minSeconds) || 60;
   const skipped = new Set(arr(skip));
@@ -49,14 +52,19 @@ export function dailyItems({
 
   // 1 · diary
   const todays = arr(entries).filter((e) => e && e.date === date && !e.pseudo);
-  const best = todays.reduce((m, e) => Math.max(m, Number(e.durationSec) || 0), 0);
-  const diaryDone = best >= min;
+  const spoken = todays.filter((e) => !e.typed), typed = todays.filter((e) => e.typed);
+  const best = spoken.reduce((m, e) => Math.max(m, Number(e.durationSec) || 0), 0);
+  const bestChars = typed.reduce((m, e) => Math.max(m, Number(e.chars) || 0), 0);
+  const diaryDone = todays.some((e) => entryCounts(e, min));
+  const qMin = Number(quietChars) || 0;
   items.push({
     id: 'diary', label: 'Diary entry', ja: '日記', optional: false, canSkip: false, href: '#/today',
     state: diaryDone ? 'done' : todays.length ? 'partial' : 'todo',
-    minutes: Math.max(2, Math.ceil(min / 60) + 1),
-    detail: diaryDone ? (todays.length > 1 ? `${todays.length} entries` : 'Recorded')
-      : todays.length ? `${Math.ceil((min - best))} s more for the streak` : `Speak ${min >= 60 ? `${Math.round(min / 60)} min` : `${min} s`} about today’s prompt`,
+    minutes: quiet ? 3 : Math.max(2, Math.ceil(min / 60) + 1),
+    detail: diaryDone ? (todays.length > 1 ? `${todays.length} entries` : typed.length && !spoken.some((e) => entryCounts(e, min)) ? 'Written (quiet mode)' : 'Recorded')
+      : quiet && typed.length ? `${Math.max(1, (Number(typed[0].minChars) || qMin) - bestChars)} more characters for the streak`
+      : spoken.length ? `${Math.ceil((min - best))} s more for the streak`
+      : quiet ? `Type ${qMin || 60}+ characters about today’s prompt` : `Speak ${min >= 60 ? `${Math.round(min / 60)} min` : `${min} s`} about today’s prompt`,
   });
 
   // 2 · today's lesson
@@ -221,4 +229,170 @@ export async function runPrefetch({ texts = [], fetchOne, budget, max = PREFETCH
     if (errorsInRow >= 2) { b = { ...b, stopped: true }; res.stopped = true; onBudget(b); break; } // something's wrong: try again tomorrow
   }
   return { ...res, budget: { ...b, left: b.stopped ? 0 : Math.max(0, max - b.n) } };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// v8 daily fixes (pure): "Review in Anki", quiet mode, practice-turn resend queue, review-card speech
+// ---------------------------------------------------------------------------------------------------------------
+
+/** A card that already lives in Anki (sent through AnkiConnect, or exported to an Anki import file). */
+export const isInAnki = (c) => !!(c && (c.ankiNoteId || c.ankiExportedAt));
+/** settings.reviewInAnki → are Anki cards hidden from in-app Review? (default off) */
+export const ankiReviewOn = (settings) => settings?.reviewInAnki === true;
+/** Cards the in-app Review should schedule: with "Review in Anki" on, cards already in Anki drop out. */
+export function reviewableCards(cards, settings) {
+  const list = arr(cards).filter(Boolean);
+  return ankiReviewOn(settings) ? list.filter((c) => !isInAnki(c)) : list;
+}
+/** Due count for the in-app Review (badges, Today row). */
+export function inAppDueCount(cards, settings, now = Date.now()) {
+  return reviewableCards(cards, settings).filter((c) => (Number(c?.due) || 0) <= now).length;
+}
+/** Show the one-time "review these in Anki?" prompt after a send/export that put cards into Anki? */
+export function shouldAskAnkiReview(settings, sentCount) {
+  return Number(sentCount) > 0 && !ankiReviewOn(settings) && !settings?.reviewInAnkiAsked;
+}
+
+// ---------- quiet mode: a typed (or "mouthed") diary entry ----------
+/** Minimum characters per JLPT level for a 60-second goal (≈ what a learner writes in that time, roughly). */
+export const QUIET_CHARS_BY_LEVEL = { N5: 30, N4: 45, N3: 60, N2: 80, N1: 100 };
+/** Characters a typed entry needs to count, scaled by the seconds goal (0.5×–2×), from the level (default N3). */
+export function quietMinChars(level = 'N3', minSeconds = 60) {
+  const base = QUIET_CHARS_BY_LEVEL[String(level || '').toUpperCase()] || QUIET_CHARS_BY_LEVEL.N3;
+  const k = Math.max(0.5, Math.min(2, (Number(minSeconds) || 60) / 60));
+  return Math.max(10, Math.round((base * k) / 5) * 5);
+}
+/** Countable characters: no spaces, punctuation or symbols (。、！？「」… don't pad the count). */
+export function countChars(text) {
+  return [...String(text || '').replace(/[\s\p{P}\p{S}]/gu, '')].length;
+}
+/** Quiet mode is per day: settings.quietMode = { date, on }. */
+export function quietOn(settings, date = localDateStr()) {
+  const q = settings?.quietMode;
+  return !!(q && q.on && q.date === date);
+}
+export function setQuiet(on, date = localDateStr()) { return { date, on: !!on }; }
+/** Does an entry count for its day? Spoken: durationSec ≥ minSeconds. Typed: chars ≥ the minChars saved with it. */
+export function entryCounts(e, minSeconds = 60) {
+  if (!e) return false;
+  if (e.typed) return Number(e.chars) >= (Number(e.minChars) || quietMinChars('N3', minSeconds));
+  return Number(e.durationSec) >= (Number(minSeconds) || 60);
+}
+
+// ---------- practice turns: auto-resend when back online ----------
+export const RESEND_CODES = ['network', 'offline'];
+export const RESEND_MAX = 2; // automatic tries per turn; after that the learner taps Retry
+/** Sessions whose last user turn failed for lack of a connection (and wasn't already auto-retried too often). */
+export function resendCandidates(sessions, { busy = new Set(), max = RESEND_MAX } = {}) {
+  const out = [];
+  for (const s of arr(sessions)) {
+    if (!s || s.status !== 'active' || busy.has?.(s.id)) continue;
+    const t = arr(s.turns)[arr(s.turns).length - 1];
+    if (!t || t.role !== 'user' || t.pending || !t.error) continue;
+    if (!(t.queued || RESEND_CODES.includes(t.errorCode))) continue;
+    if ((Number(t.autoResends) || 0) >= max) continue;
+    out.push(s.id);
+  }
+  return out;
+}
+/**
+ * One queue for the whole app: run(ids) resends each id once, sequentially; overlapping run() calls and ids that are
+ * already in flight are ignored (never double-sends). send(id) → resolves/rejects; isOnline() is checked before each.
+ */
+export function createResendQueue({ send, isOnline = () => true, onDone = () => {}, gapMs = 800, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  const inFlight = new Set();
+  let running = false;
+  return {
+    get running() { return running; },
+    has: (id) => inFlight.has(id),
+    async run(ids) {
+      if (running) return { sent: 0, failed: 0, skipped: arr(ids).length };
+      running = true;
+      const res = { sent: 0, failed: 0, skipped: 0 };
+      try {
+        for (const id of arr(ids)) {
+          if (inFlight.has(id)) { res.skipped++; continue; }
+          if (!isOnline()) break;
+          inFlight.add(id);
+          try { await send(id); res.sent++; } catch (e) { res.failed++; if (e?.code === 'rate_limit' || e?.code === 'auth') break; } finally { inFlight.delete(id); }
+          if (gapMs) await sleep(gapMs);
+        }
+      } finally { running = false; }
+      try { onDone(res); } catch { /* */ }
+      return res;
+    },
+  };
+}
+
+// ---------- review cards: what the play button says ----------
+const JA_RE = /[\u3040-\u30ff\u3400-\u9fff]/;
+const firstJa = (s) => {
+  for (const line of String(s || '').split('\n')) {
+    const t = line.split(/\s[—–]\s/)[0].trim();
+    if (JA_RE.test(t)) return t;
+  }
+  return '';
+};
+/**
+ * { front, back, sayIt } — the Japanese to play on each side ('' = no button).
+ * say-it cards (English cue → say the Japanese) and cloze fronts (＿＿) never play the front before the reveal:
+ * `front` is then '' (the answer's button on the back is the one to tap after the reveal).
+ */
+export function cardSpeech(card) {
+  const front = String(card?.front || ''), back = String(card?.back || '');
+  const backJa = card?.kind === 'listen' ? (String(card?.audioText || '').trim() || firstJa(back)) : firstJa(back);
+  const cloze = /[＿_]{2,}/.test(front);
+  const fJa = cloze ? '' : firstJa(front);
+  const sayIt = !fJa || /日本語\s*[?？]/.test(front);
+  return { front: sayIt || cloze ? '' : fJa, back: backJa, sayIt: sayIt || cloze };
+}
+
+// ---------- listening clips: resume mid-way (state kept per clip in localStorage by listen-player.js) ----------
+export const CLIP_RESUME_MAX = 12;
+export const CLIP_RESUME_DAYS = 21;
+/** Snapshot of a clip player's progress worth restoring (steps 1–5 only; plain JSON). */
+export function clipSnapshot(st, meta = {}, now = Date.now()) {
+  const step = Number(st?.step) || 0;
+  if (step < 1 || step > 5 || st?.finished) return null;
+  const d = st.dict || {}, sh = st.shadow || {};
+  return {
+    step, heard: !!st.heard, gistOpen: !!st.gistOpen, gist: st.gist ?? null, detail: arr(st.detail).slice(0, 10),
+    dict: { typed: String(d.typed || '').slice(0, 2000), result: d.result ?? null, firstScore: d.firstScore ?? null,
+      firstMissed: d.firstMissed ?? null, gaveUp: !!d.gaveUp },
+    shadow: { typed: String(sh.typed || '').slice(0, 2000), result: sh.result ?? null },
+    added: [...(st.added instanceof Set ? st.added : arr(st.added))].slice(0, 50), cards: Number(st.cards) || 0,
+    videoId: String(meta.videoId || ''), windowStart: Number(meta.windowStart) || 0, title: String(meta.title || '').slice(0, 120), at: now,
+  };
+}
+/** map (object key → snapshot) with `key` set (or removed when snap is null), pruned to the newest CLIP_RESUME_MAX. */
+export function putClipResume(map, key, snap, now = Date.now()) {
+  const out = {};
+  const cutoff = now - CLIP_RESUME_DAYS * 86400000;
+  for (const [k, v] of Object.entries(map && typeof map === 'object' ? map : {})) if (v && Number(v.at) >= cutoff && k !== key) out[k] = v;
+  if (snap) out[key] = snap;
+  const keys = Object.keys(out).sort((a, b) => out[b].at - out[a].at);
+  for (const k of keys.slice(CLIP_RESUME_MAX)) delete out[k];
+  return out;
+}
+/** The saved snapshot for `key`, if recent. */
+export function getClipResume(map, key, now = Date.now()) {
+  const v = map && typeof map === 'object' ? map[key] : null;
+  return v && Number(v.at) >= now - CLIP_RESUME_DAYS * 86400000 && v.step >= 1 ? v : null;
+}
+/** Unfinished clips, newest first (for Listen's "Continue"). */
+export function unfinishedClipList(map, now = Date.now()) {
+  return Object.entries(map && typeof map === 'object' ? map : {})
+    .map(([key, v]) => ({ key, ...v }))
+    .filter((v) => v.videoId && Number(v.at) >= now - CLIP_RESUME_DAYS * 86400000 && v.step >= 1 && v.step <= 5)
+    .sort((a, b) => b.at - a.at);
+}
+/** Write a snapshot's fields back onto the player state (Sets restored). */
+export function applyClipResume(st, snap) {
+  if (!st || !snap) return st;
+  st.step = Math.max(1, Math.min(5, Number(snap.step) || 1));
+  st.heard = !!snap.heard; st.gistOpen = !!snap.gistOpen; st.gist = snap.gist ?? null; st.detail = arr(snap.detail);
+  st.dict = { ...(st.dict || {}), ...(snap.dict || {}), busy: false, error: null, looping: false };
+  st.shadow = { ...(st.shadow || {}), ...(snap.shadow || {}), typing: !!(snap.shadow && snap.shadow.typed) };
+  st.added = new Set(arr(snap.added)); st.cards = Number(snap.cards) || 0;
+  return st;
 }

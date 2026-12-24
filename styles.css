@@ -14,9 +14,9 @@
   --on-accent: #ffffff;
   --rec: #c9473a;
   --rec-soft: rgba(201, 71, 58, 0.18);
-  --good: #3c7a4b;
+  --good: #2f6b3e; /* v8: was #3c7a4b — 4.5:1 on the soft tints too */
   --good-soft: rgba(60, 122, 75, 0.13);
-  --warn: #9a6512;
+  --warn: #84540d; /* v8: was #9a6512 */
   --warn-soft: rgba(183, 121, 31, 0.14);
   --bad: #b23b32;
   --bad-soft: rgba(178, 59, 50, 0.10);
@@ -964,3 +964,54 @@ body {
   .decor-petals { display: none; }
   .decor-stamp { animation: none; }
 }
+
+/* ---------- v8 accessibility (Access agent) ---------- */
+body { font-size: 1rem; } /* = 16px by default, but follows the root size (Settings → Text size, browser text zoom) */
+html.ts-115 { font-size: 115%; }
+html.ts-130 { font-size: 130%; }
+html.ts-150 { font-size: 150%; }
+.skip-link {
+  position: absolute; left: 8px; top: -200px; z-index: 100; padding: 10px 14px; border-radius: 10px;
+  background: var(--accent); color: var(--on-accent); font-weight: 700; text-decoration: none;
+}
+.skip-link:focus { top: calc(env(safe-area-inset-top) + 8px); }
+html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after {
+  animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+}
+html.a11y-dyslexia body { letter-spacing: 0.03em; word-spacing: 0.14em; line-height: 1.8; }
+html.a11y-dyslexia [lang="ja"] { letter-spacing: 0.07em; line-height: 1.95; }
+html.read-spaces .rd-p .rd-w { margin-inline: 0.22em; }
+/* large text: nothing may push the page wider than the screen */
+h1[tabindex="-1"]:focus { outline: none; } /* focus moved here by the router (screen-reader position), not a control */
+.hub-switch { flex: 0 1 auto; min-width: 0; }
+.hub-btn { flex: 0 1 auto; min-width: min(104px, 27vw); flex-wrap: wrap; row-gap: 0; }
+.hub-en { opacity: 1; } /* contrast: the inactive label was muted × 0.85 */
+.tab-en { opacity: 1; }
+.page-head { flex-wrap: wrap; }
+.page-head > .grow, .page-head > div:first-child { flex: 1 1 0; min-width: min(9rem, 100%); }
+.daily-next { flex-wrap: wrap; }
+.toasts { max-height: 45vh; }
+.toast { max-height: 28vh; overflow-y: auto; overscroll-behavior: contain; }
+.a11y-soundask { flex-wrap: wrap; }
+/* pitch patterns: bars + 低高 text + play */
+.mora-kanji { font-size: 0.8rem; color: var(--muted); letter-spacing: 0.08em; margin-left: 4px; }
+.mora-play { border: 1px solid var(--line); background: var(--card-2); color: var(--ink); border-radius: 999px; min-width: 32px; min-height: 32px; padding: 0 8px; margin-left: 4px; font: inherit; font-size: 0.8rem; }
+/* Settings → Accessibility */
+.a11y-seg { margin: 4px 0 10px; flex-wrap: wrap; }
+.a11y-seg .seg-btn { min-width: 4.2em; }
+.a11y-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); }
+.a11y-row input { width: 22px; height: 22px; margin-top: 2px; flex: none; accent-color: var(--accent); }
+.a11y-row > span { display: flex; flex-direction: column; gap: 2px; }
+/* Catch the word — untimed */
+.md-choices { display: grid; gap: 8px; margin: 8px 0; }
+.md-choice { min-height: 48px; font-size: 1.2rem; }
+.pat { flex-wrap: wrap; max-width: 100%; }
+.cal-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: clamp(2px, 1.2vw, 5px); }
+.cal-cell { min-width: 0; overflow: hidden; }
+.gd-keys div { flex-wrap: wrap; }
+.gd-keys dt { flex: 0 1 8em; }
+.skip-link { max-width: calc(100vw - 16px); }
+.tools-toc { max-width: 100%; }
+p > a:not(.btn), li > a:not(.btn) { overflow-wrap: anywhere; } /* long URLs as link text */
+.cal-cell.future { opacity: 1; color: var(--muted); background: transparent; border: 1px dashed var(--line); } /* v8 contrast (was opacity .55) */

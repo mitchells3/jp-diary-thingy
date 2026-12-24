@@ -9,7 +9,7 @@
 import { html, raw, formatDateShort } from '../util.js';
 import { parseYouTubeUrl } from '../yt.js';
 import * as L from './listen-core.js';
-import { renderClip, loadLibrary } from './listen-player.js';
+import { renderClip, loadLibrary, unfinishedClips } from './listen-player.js';
 
 const thumb = (id) => `https://i.ytimg.com/vi/${encodeURIComponent(id)}/mqdefault.jpg`;
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -79,6 +79,7 @@ export async function render(root, app, param) {
     const log = app.langListenLog().slice().sort((a, b) => b.at - a.at);
     const noKey = !app.settings.apiKey;
     const offline = isOffline();
+    const cont = (() => { try { return unfinishedClips()[0] || null; } catch { return null; } })(); // v8: resume mid-clip
     const pick = L.suggestClip({ videos: lib.videos, channels: lib.channels, log, level: app.settings.level || 'N3',
       goals: Array.isArray(app.settings.lessonGoals) ? app.settings.lessonGoals : [], skip: app.settings.listenSkip || [], durations: app.settings.listenDurations });
     const stats = L.listenStats(log);
@@ -94,6 +95,9 @@ export async function render(root, app, param) {
       ${offline ? html`<section class="card nudge lsn-empty" data-offline><p><b>You’re offline.</b> Listening plays YouTube videos, so it needs internet. Your history is below.</p></section>`
         : noKey ? html`<section class="card nudge lsn-empty" data-nokey><p><b>Listening needs a free Gemini key.</b> Gemini watches each clip once and writes the transcript, questions and dictation line — the audio is always a real native speaker.</p>
           <a class="btn btn-secondary" href="#/settings">Add your key in Settings</a></section>` : ''}
+      ${cont ? html`<a class="card lsn-continue" data-continue href="${clipHref(cont.videoId, cont.windowStart)}">
+          <span class="grow"><span class="ls-card-title">Continue</span> <span class="small muted">step ${cont.step} of 5</span><br>
+            <span class="lsn-feature-title">${cont.title || 'Your unfinished clip'}</span></span>${raw(PLAY)}</a>` : ''}
       ${pick ? html`<section class="card lsn-today" aria-labelledby="lsn-today-h">
           <span id="lsn-today-h" class="ls-card-title">Today’s clip</span>
           <a class="lsn-feature" href="${clipHref(pick.video.id, pick.video.start)}" data-today>

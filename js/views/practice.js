@@ -4,6 +4,7 @@ import { html, raw, formatDateJa, formatTime, averageScore, completedUserTurns, 
 import { unlockTTS } from '../tts.js';
 import { icons } from './icons.js';
 import { emptyState } from './common.js';
+import { offlineHtml } from './offline.js';
 
 // Sound effects (lazy; silent if js/sfx.js can't load).
 let SFX = null;
@@ -68,6 +69,7 @@ export async function render(root, app) {
     root.innerHTML = String(html`
       <header class="page-head"><div><p class="eyebrow">Practice · speak or type</p><h1 lang="ja">練習</h1></div>
         <a href="#/calendar" class="streak-chip" data-streak aria-label="Streak"></a></header>
+      ${typeof navigator !== 'undefined' && navigator.onLine === false ? html`<section class="card ofl-banner" data-offline role="status">${offlineHtml('practice')}</section>` : ''}
       ${loadErr ? html`<div class="card error-card" role="alert"><p><b>Practice couldn’t load.</b> Check your connection and reload the app.</p><p class="small muted">${String(loadErr?.message || loadErr)}</p>
         <button class="btn btn-primary" data-reload>Reload</button></div>` : ''}
       ${active ? html`<a class="card resume-banner" href="#/practice/${encodeURIComponent(active.id)}">
@@ -162,6 +164,9 @@ export async function render(root, app) {
     if (sc) openSheet(sc);
   });
   offs.push(app.on('sessions', paint), app.on('session', paint), app.on('settings', ({ key }) => { if (key === 'apiKey') paint(); }));
+  const onNet = () => paint(); // v8 offline banner
+  window.addEventListener('online', onNet); window.addEventListener('offline', onNet);
+  offs.push(() => { window.removeEventListener('online', onNet); window.removeEventListener('offline', onNet); });
   paint();
   // "Practise again" from a summary: open that scenario's start sheet.
   if (app.openScenario) {

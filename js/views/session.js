@@ -6,6 +6,7 @@ import { icons } from './icons.js';
 import { createRepeatHost, stopAllRepeats, isRepeatRecording } from '../repeat.js';
 import { createTutorHost, diffRows, inlineDiff, severityTag } from './tutor.js';
 import { groupTurnMistakes, inferSeverity } from '../feedback.js';
+import { mountOffline } from './offline.js';
 
 const REC_ERRORS = {
   permission: 'Microphone access is blocked. On iPhone: Settings → Apps → Safari (or this app) → Microphone, or tap “aA” → Website Settings → Microphone → Allow. You can still type.',
@@ -165,6 +166,10 @@ export async function render(root, app, id) {
     let status = '';
     if (busy) {
       status = html`<span class="turn-state">${t.mode === 'voice' ? 'Sending your voice…' : 'Sending…'}</span>`;
+    } else if ((t.error || t.pending) && t.queued && typeof navigator !== 'undefined' && navigator.onLine === false && !readOnly) {
+      // v8: sent while offline — kept, and re-sent automatically when the connection comes back
+      status = html`<div class="turn-error turn-queued" role="status"><p>Waiting for a connection — this sends by itself when you’re back online.</p>
+        <div class="btn-row"><button class="btn btn-ghost btn-small" data-discard>Discard</button></div></div>`;
     } else if (t.error || t.pending) {
       status = html`<div class="turn-error" role="alert"><p>${t.error || 'Not sent — the app was closed while waiting for Gemini.'}</p>
         ${readOnly ? '' : html`<div class="btn-row"><button class="btn btn-primary btn-small" data-retry>Retry</button><button class="btn btn-ghost btn-small" data-discard>Discard</button></div>`}</div>`;
@@ -201,10 +206,13 @@ export async function render(root, app, id) {
   }
 
   // ---------- live view ----------
+  let offlineOff = null; // v8 offline banner (re-mounted with the live view)
+  offs.push(() => offlineOff?.());
   function paintLive() {
     mode = 'live';
     root.classList.add('view-session');
     root.innerHTML = String(html`${headerHtml(true)}
+      <div class="card" data-offline hidden></div>
       <div data-prep>${prepHtml()}</div>
       <ol class="chat" data-chat aria-live="polite"></ol>
       <div class="composer" data-composer>
@@ -223,6 +231,7 @@ export async function render(root, app, id) {
           <button class="send-btn" data-send aria-label="Send">${raw(icons.send)}</button>
         </div>
       </div>`);
+    offlineOff?.(); offlineOff = mountOffline(root.querySelector('[data-offline]'), app, 'session', { onChange: () => { if (mode === 'live' && typeof paintChat === 'function') { try { paintChat(); } catch { /* */ } } } });
     const input = $('[data-input]');
     input.addEventListener('input', () => { autoGrow(); syncComposer(); });
     let composing = false;

@@ -11,6 +11,7 @@
 // GenerationConfig.mediaResolution enum MEDIA_RESOLUTION_LOW; only public videos; free tier ≤ 8 h of YouTube video/day.
 
 import { AIError, generateJson, generationConfig, toNumber, asText, asArray, isObj } from './ai.js';
+import { levelProfile } from './level.js';
 
 export { AIError };
 
@@ -137,13 +138,15 @@ export const CLIP_SCHEMA = {
 
 /** Pure. System instruction for analyzeClip. */
 export function buildClipSystem(level = 'N3') {
-  return `You prepare listening practice from real Japanese videos for an adult native English speaker at JLPT ${level} (intermediate) who struggles to follow native speech without subtitles. Return ONE JSON object matching the schema. Never invent speech you cannot hear.`;
+  const P = levelProfile(level);
+  return `You prepare listening practice from real Japanese videos for an adult native English speaker at JLPT ${P.level} (${P.label}) who ${P.rank <= 2 ? 'is just starting to follow spoken Japanese' : P.rank >= 4 ? 'wants to catch fast, natural native speech in full without subtitles' : 'struggles to follow native speech without subtitles'}. Return ONE JSON object matching the schema. Never invent speech you cannot hear.`;
 }
 
 /** Pure. User prompt for analyzeClip (placed AFTER the video part, as the docs advise). */
 export function buildClipPrompt({ windowStart, windowEnd, level = 'N3', goals = [] } = {}) {
   const ws = Math.round(windowStart), we = Math.round(windowEnd);
   const g = asArray(goals).map((x) => clip(x, 40)).filter(Boolean).slice(0, 6);
+  const P = levelProfile(level);
   return [
     `The attached video is clipped to ${ws}s–${we}s of the whole video. ALL timestamps you return must be ABSOLUTE seconds from the start of the whole video (so between ${ws} and ${we}), not relative to the clip.`,
     '1. Listen to the audio. If there is no clear Japanese speech (mostly music, silence, noise) set speech "unclear"; if the speech is not Japanese set speech "not_japanese"; if the Japanese is SUNG (a song, music video, singing) set speech "song" and never transcribe sung lyrics; in all three cases return empty lines and placeholder values for the rest.',
@@ -151,9 +154,9 @@ export function buildClipPrompt({ windowStart, windowEnd, level = 'N3', goals = 
     '3. Transcribe EXACTLY what is said in that stretch, line by line (one sentence or turn per line). Keep fillers (えっと, あの, まあ), hesitations, contractions (〜ちゃう, 〜てる, 〜じゃん, 〜んだ) and casual forms exactly as spoken — do NOT clean up, complete or correct anything. Do not use on-screen captions if they differ from the audio.',
     '   For each line: t and end in absolute seconds (as precise as you can), reading = the whole line in hiragana, en = natural English, speaker letter.',
     '4. gist: one multiple-choice question about the main point of the stretch, answerable after one listen. detail: 1–2 questions about specific details (who/what/when/why/numbers) that can ONLY be answered by listening — never by guessing from the picture or general knowledge. 3–4 English options each, exactly one correct, all distinct and plausible.',
-    `5. dictation: the index of ONE line of 4–15 words worth dictating — it should contain something a ${level} learner tends to mishear (a contraction, a long vowel, small っ, a particle swallowed in fast speech, a casual ending). Say what in "why".`,
+    `5. dictation: the index of ONE line of ${P.rank <= 2 ? '4–8 words, clearly spoken,' : '4–15 words'} worth dictating — it should contain something a ${P.level} learner tends to mishear (a contraction, a long vowel, small っ, a particle swallowed in fast speech, a casual ending). Say what in "why".`,
     '6. shadow: the index of one natural, useful line (ideally different from the dictation line) to repeat aloud.',
-    `7. words: 3–6 useful words or expressions that actually occur in the stretch${g.length ? ` (prefer ones useful for: ${g.join(', ')})` : ''}.`,
+    `7. words: 3–6 useful words or expressions that actually occur in the stretch, ${P.rank >= 4 ? `skipping basic words a ${P.level} learner surely knows` : `at about ${P.level} or a little above`}${g.length ? ` (prefer ones useful for: ${g.join(', ')})` : ''}.`,
     'register: polite, casual or mixed.',
   ].join('\n');
 }
@@ -428,7 +431,7 @@ export function normaliseGrade(raw) {
  * Local shortcut first (no request); otherwise one cheap text-only call.
  * @returns {Promise<{correct:boolean, score:number, missed:object[], feedback:string}>}
  */
-export async function gradeDictation({ apiKey, model, line, typed, signal, onProgress } = {}) {
+export async function gradeDictation({ apiKey, model, line, typed, level = 'N3', signal, onProgress } = {}) {
   if (signal?.aborted) throw new AIError('aborted', 'Aborted');
   const ja = clip(line?.ja, 300);
   if (!ja) throw bad('No line to grade against');
@@ -438,7 +441,7 @@ export async function gradeDictation({ apiKey, model, line, typed, signal, onPro
     return { correct: false, score: 0, missed: [{ expected: ja, got: '', kind: 'other', note: 'Nothing typed yet.' }], feedback: 'Type what you hear — even a few words or kana help.' };
   }
   const reading = kanaOnly(asText(line?.reading)) ? clip(line.reading, 400) : '';
-  const system = `You grade a Japanese dictation exercise: a learner (JLPT N3) listened to one line of native speech and typed what they heard. Compare by SOUND and words, not spelling. Return one JSON object matching the schema.
+  const system = `You grade a Japanese dictation exercise: a learner (JLPT ${levelProfile(level).level}) listened to one line of native speech and typed what they heard. Compare by SOUND and words, not spelling. Return one JSON object matching the schema.
 - Kanji vs kana spelling, katakana vs hiragana, spaces and punctuation are NEVER mistakes. A kana-only answer that matches the reading is fully correct.
 - Fillers (えっと, あの) the learner left out: list them only as kind "word" with a note, and do not lower the score much.
 - missed: each place they misheard or left out, with the correct part from the transcript, what they wrote, and kind: long_vowel (おう/ー/ええ lengths), small_tsu (っ), particle (は/が/を/に/で… missing or wrong), contraction (〜ちゃう, 〜てる, 〜じゃ, 〜んだ…), ending (verb/adjective/sentence ending, e.g. ます/ました, よね), word (a different or missing word), other.

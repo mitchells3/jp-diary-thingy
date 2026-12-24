@@ -1,6 +1,8 @@
 // today.js — prompt, record button, pipeline progress, today's entries.
 import { html, raw, formatDateJa, formatDuration, localDateStr } from '../util.js';
-import { getPromptForDate, promptIndexForDate, randomPromptIndex, PROMPTS } from '../prompts.js';
+import { promptForDay, promptList, randomIndex, REGISTERS, normRegister, normPack } from '../prompts.js';
+import { quietOn, setQuiet, quietMinChars, countChars, inAppDueCount } from '../daily.js';
+import { mountOffline } from './offline.js';
 import { icons } from './icons.js';
 import { entryItem } from './common.js';
 import { MASTER_AFTER as T_MASTER } from '../targets.js';
@@ -40,16 +42,18 @@ const STEPS = [
   ['ai', 'Getting feedback from Gemini', '添削'],
 ];
 
+// v8: the prompt follows the chosen register (です・ます / to a friend) and pack (everyday / school)
+const promptOpts = (app) => ({ pack: normPack(app.settings.promptPack), register: normRegister(app.settings.diaryRegister) });
 function currentPrompt(app, today) {
-  const tp = app.settings.todayPrompt;
-  if (tp && tp.date === today && PROMPTS[tp.index]) return { prompt: PROMPTS[tp.index], index: tp.index };
-  return { prompt: getPromptForDate(today), index: promptIndexForDate(today) };
+  return promptForDay(today, { ...promptOpts(app), todayPrompt: app.settings.todayPrompt });
 }
 
 export async function render(root, app) {
   const today = localDateStr();
   let { prompt, index } = currentPrompt(app, today);
   const minSec = Number(app.settings.minSeconds) || 60;
+  let quiet = quietOn(app.settings, today);
+  const minChars = () => quietMinChars(app.settings.level || 'N3', minSec);
   const offs = [];
   let ctrl = null, timerId = 0, wakeLock = null, busy = false, lastLevel = 0;
 
@@ -68,6 +72,8 @@ export async function render(root, app) {
 
     <section class="card backup-banner" data-backup hidden aria-live="polite"></section>
 
+    <section class="card" data-offline hidden></section>
+
     <section class="card prompt-card" aria-labelledby="prompt-label">
       <div class="prompt-head">
         <span id="prompt-label" class="label">今日のお題 · Today’s prompt</span>
@@ -79,7 +85,15 @@ export async function render(root, app) {
 
     <section class="card target-card" data-target hidden aria-labelledby="target-label"></section>
 
-    <section class="recorder" aria-label="Recorder">
+    <section class="card quiet-card" data-quietcard hidden aria-label="Quiet mode: type your entry">
+      <p class="small muted quiet-how">Type what you’d <b>say</b> out loud — or mouth it as you type. It counts for today once it reaches the goal.</p>
+      <textarea class="input quiet-input" data-qtext lang="ja" rows="5" placeholder="今日は…" aria-label="Your entry"></textarea>
+      <div class="minbar" role="progressbar" aria-label="Characters for today" aria-valuemin="0" data-qbar><div class="minbar-fill" data-qfill></div></div>
+      <div class="quiet-foot"><span class="small muted" data-qcount></span>
+        <button type="button" class="btn btn-primary" data-qsave disabled>Save entry</button></div>
+    </section>
+
+    <section class="recorder" aria-label="Recorder" data-recorder>
       <div class="rec-wrap">
         <div class="rec-halo" data-halo></div>
         <svg class="rec-ring" viewBox="0 0 160 160" aria-hidden="true">
@@ -97,6 +111,10 @@ export async function render(root, app) {
       <button class="btn btn-ghost btn-small" data-cancel hidden>Discard recording</button>
       <div class="rec-error" data-recerr role="alert" hidden></div>
     </section>
+
+    <div class="pf-chips" role="group" aria-label="Prompt style: polite or to a friend, everyday or school" data-pchips></div>
+    <div class="quiet-row"><button type="button" class="quiet-toggle" data-quiet aria-pressed="false"></button>
+      <button type="button" class="btn btn-ghost btn-small quiet-suggest" data-quietsuggest hidden>Can’t talk right now? Type it instead</button></div>
 
     <a class="card lesson-nudge" data-lnudge href="#/lessons" hidden></a>
 
@@ -129,7 +147,35 @@ export async function render(root, app) {
   function paintPrompt() {
     $('[data-pja]').textContent = prompt.ja;
     $('[data-pen]').textContent = prompt.en;
+    const o = promptOpts(app);
+    $('[data-pchips]').innerHTML = String(html`${Object.entries(REGISTERS).map(([k, r]) => html`<button type="button" class="pf-chip" data-reg="${k}" aria-pressed="${o.register === k ? 'true' : 'false'}"><span lang="ja">${r.ja}</span>${k === 'casual' ? html` <span class="pf-en">${r.en.toLowerCase()}</span>` : ''}</button>`)}
+      <span class="pf-sep" aria-hidden="true"></span>
+      <button type="button" class="pf-chip" data-pack="school" aria-pressed="${o.pack === 'school' ? 'true' : 'false'}"><span lang="ja">学校</span> <span class="pf-en">school</span></button>`);
   }
+  // ---------- v8 quiet mode: type (or mouth) the entry; counts by characters ----------
+  function paintQuiet() {
+    quiet = quietOn(app.settings, today);
+    const tg = $('[data-quiet]');
+    tg.setAttribute('aria-pressed', quiet ? 'true' : 'false');
+    tg.innerHTML = quiet ? '<span aria-hidden="true">🎙</span> Back to speaking' : '<span aria-hidden="true">🤫</span> Quiet mode · type it';
+    tg.title = quiet ? 'Record your entry out loud' : 'On a train or somewhere you can’t talk? Type what you’d say.';
+    $('[data-quietcard]').hidden = !quiet;
+    $('[data-recorder]').hidden = quiet;
+    $('[data-quietsuggest]').hidden = quiet || !(typeof navigator !== 'undefined' && navigator.onLine === false);
+    paintChars();
+  }
+  function paintChars() {
+    const ta = $('[data-qtext]');
+    const n = countChars(ta.value), need = minChars();
+    const p = Math.min(1, n / need);
+    $('[data-qfill]').style.width = `${p * 100}%`;
+    const bar = $('[data-qbar]');
+    bar.setAttribute('aria-valuemax', String(need)); bar.setAttribute('aria-valuenow', String(Math.min(n, need)));
+    bar.classList.toggle('reached', n >= need);
+    $('[data-qcount]').textContent = n >= need ? `${n} characters ✓ counts for today` : `${n} / ${need} characters`;
+    $('[data-qsave]').disabled = !ta.value.trim() || qBusy;
+  }
+  let qBusy = false;
   function paintStreak() {
     const s = app.streaks();
     const el = $('[data-streak]');
@@ -229,7 +275,7 @@ export async function render(root, app) {
       return;
     }
     const s = app.streaks();
-    const dueN = app.langCards().filter((c) => (Number(c.due) || 0) <= Date.now()).length;
+    const dueN = inAppDueCount(app.langCards(), app.settings);
     const wb = G.welcomeBack({ today, lastActive: G.lastActiveDate(data, today), todayActive: s.todayDone || G.lastActiveDate(data, '9999-12-31') === today,
       best: s.best, due: dueN, dismissed: app.settings.welcomeBackDismissed || '' });
     if (!wb) { el.hidden = true; el.innerHTML = ''; return; }
@@ -282,9 +328,10 @@ export async function render(root, app) {
     const plan = d?.plan ? { grammar: d.plan.grammar.map((x) => ({ id: x.id, title: x.point?.title || '' })),
       words: d.plan.words.map((x) => ({ id: x.id })), estMinutes: d.plan.estMinutes } : null;
     const items = dailyMod.dailyItems({
-      date: today, minSeconds: minSec, entries: app.langEntries(), plan, progress: app.langProgress(), cards: app.langCards(),
+      date: today, minSeconds: minSec, entries: app.langEntries(), plan, progress: app.langProgress(), cards: app.reviewCards ? app.reviewCards() : app.langCards(),
       now: Date.now(), listenLog: app.langListenLog(), readings: app.langReadings(), pronStats: app.settings.pronStats,
       mixedAvailable, skip: dailyMod.skippedToday(app.settings.dailySkip, today), hasKey: !!app.settings.apiKey, online: navigator.onLine !== false,
+      quiet: quietOn(app.settings, today), quietChars: minChars(),
     });
     return { d, items };
   }
@@ -352,7 +399,7 @@ export async function render(root, app) {
       return; // the 'settings' event repaints
     }
     const go = t.closest('[data-dnext="diary"], [data-dgo="diary"]');
-    if (go) { ev.preventDefault(); goRecorder(); return; }
+    if (go) { ev.preventDefault(); if (quiet) { $('[data-qtext]')?.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); $('[data-qtext]')?.focus({ preventScroll: true }); } else goRecorder(); return; }
     if (t.closest('[data-dnext], [data-dgo]')) { try { SFX?.play('tap', { app }); } catch { /* */ } }
   });
 
@@ -396,9 +443,71 @@ export async function render(root, app) {
   offs.push(() => clearTimeout(prefetchTimer));
   const repaintDaily = () => { if (!ctrl && alive) paintDaily(); };
   offs.push(app.on('lessons', repaintDaily), app.on('cards', repaintDaily), app.on('listen', repaintDaily), app.on('readings', repaintDaily),
-    app.on('online', repaintDaily), app.on('settings', ({ key } = {}) => { if (['dailySkip', 'pronStats', 'apiKey', 'dailyChecklist', 'minSeconds'].includes(key)) repaintDaily(); }));
+    app.on('online', repaintDaily), app.on('settings', ({ key } = {}) => { if (['dailySkip', 'pronStats', 'apiKey', 'dailyChecklist', 'minSeconds', 'reviewInAnki', 'quietMode', 'level'].includes(key)) repaintDaily(); }));
 
-  paintPrompt(); paintStreak(); paintList(); paintBackup(); paintLessonNudge();
+  paintPrompt(); paintStreak(); paintList(); paintBackup(); paintLessonNudge(); paintQuiet();
+  offs.push(mountOffline($('[data-offline]'), app, 'today', { onChange: () => { if (alive !== false) paintQuiet(); } }));
+  try { const draft = sessionStorage.getItem(`hn-quiet-draft-${today}`); if (draft) { $('[data-qtext]').value = draft; paintChars(); } } catch { /* */ }
+  $('[data-qtext]').addEventListener('input', (ev) => { paintChars(); try { sessionStorage.setItem(`hn-quiet-draft-${today}`, ev.target.value); } catch { /* */ } });
+  $('[data-quiet]').addEventListener('click', async () => {
+    if (ctrl || busy || qBusy) return;
+    await app.setSetting('quietMode', setQuiet(!quiet, today));
+    paintQuiet(); repaintDaily();
+    if (quiet) $('[data-qtext]').focus();
+  });
+  $('[data-quietsuggest]').addEventListener('click', async () => {
+    if (ctrl || busy) return;
+    await app.setSetting('quietMode', setQuiet(true, today));
+    paintQuiet(); repaintDaily(); $('[data-qtext]').focus();
+  });
+  $('[data-qsave]').addEventListener('click', async () => {
+    const ta = $('[data-qtext]');
+    const text = ta.value.trim();
+    if (!text || qBusy || ctrl) return;
+    qBusy = true; paintChars();
+    const pipe = $('[data-pipeline]');
+    pipe.hidden = false;
+    pipe.querySelectorAll('.step').forEach((li) => { li.className = 'step'; li.querySelector('[data-info]').textContent = ''; });
+    let needsKey = false;
+    const onStep = (step, state, info) => {
+      if (step === 'save' && state === 'done') SFX?.play('step', { app });
+      const li = pipe.querySelector(`[data-step="${step}"]`);
+      if (li) { li.className = `step step-${state}`; li.querySelector('[data-info]').textContent = info || (state === 'skip' ? 'skipped' : ''); }
+      if (step === 'ai' && state === 'skip') needsKey = !app.settings.apiKey;
+    };
+    const streakBefore = app.streaks().current;
+    let entryId;
+    try {
+      entryId = await app.saveTypedEntry(text, prompt, onStep, target, { register: promptOpts(app).register });
+    } catch (e) {
+      qBusy = false; paintChars();
+      showRecError(`Could not save the entry: ${e?.message || e}`);
+      return;
+    }
+    qBusy = false;
+    ta.value = ''; try { sessionStorage.removeItem(`hn-quiet-draft-${today}`); } catch { /* */ }
+    paintChars();
+    justSavedAt = Date.now();
+    paintList(); paintStreak();
+    SFX?.play('complete', { app });
+    import('../decor.js').then((d) => d.stamp(null, 'done', { app, delay: 420 })).catch(() => {});
+    const streakNow = app.streaks().current;
+    if (streakNow > streakBefore && SFX?.isMilestone?.(streakNow)) setTimeout(() => app.toast(`🔥 ${streakNow}-day streak!`), 1100);
+    if (needsKey) { $('[data-nudge]').hidden = false; app.toast('Saved! Add a Gemini key in Settings to get feedback.'); return; }
+    setTimeout(() => { if (location.hash.startsWith('#/today') || !location.hash) app.navigate(`#/entry/${encodeURIComponent(entryId)}`); }, 700);
+  });
+  $('[data-pchips]').addEventListener('click', async (ev) => {
+    if (ctrl) return;
+    const r = ev.target.closest('[data-reg]'), pk = ev.target.closest('[data-pack]');
+    if (r) { if (normRegister(app.settings.diaryRegister) === r.dataset.reg) return; await app.setSetting('diaryRegister', r.dataset.reg); }
+    else if (pk) await app.setSetting('promptPack', normPack(app.settings.promptPack) === 'school' ? 'everyday' : 'school');
+    else return;
+    const cur = app.settings.todayPrompt;
+    ({ prompt, index } = currentPrompt(app, today));
+    // keep the same topic across a register switch (school pack) by remembering the shown index with the new style
+    if (cur?.date === today) await app.setSetting('todayPrompt', { date: today, index, ...promptOpts(app) });
+    paintPrompt();
+  });
   paintGuide().finally(() => paintTarget());
   offs.push(app.on('entries', () => { if (!ctrl) paintGuide(); }), app.on('cards', () => { if (!ctrl) paintGuide(); }));
   offs.push(app.on('lessons', () => { if (!ctrl) paintLessonNudge(); }));
@@ -420,10 +529,11 @@ export async function render(root, app) {
 
   $('[data-shuffle]').addEventListener('click', async () => {
     if (ctrl) return;
-    index = randomPromptIndex(index);
-    prompt = PROMPTS[index];
+    const list = promptList(promptOpts(app));
+    index = randomIndex(list.length, index);
+    prompt = list[index];
     paintPrompt();
-    await app.setSetting('todayPrompt', { date: today, index });
+    await app.setSetting('todayPrompt', { date: today, index, ...promptOpts(app) });
   });
 
   function setProgress(sec) {
@@ -553,7 +663,7 @@ export async function render(root, app) {
       if (step === 'ai' && state === 'skip') outcome.needsKey = !app.settings.apiKey;
     };
     try {
-      entryId = await app.saveRecording(result, prompt, onStep, target);
+      entryId = await app.saveRecording(result, prompt, onStep, target, { register: promptOpts(app).register });
     } catch (e) {
       console.error(e);
       showRecError(e?.code === 'quota' ? e.message : `Could not save the entry: ${e?.message || e}`);
@@ -582,7 +692,7 @@ export async function render(root, app) {
   const onKey = (ev) => {
     if ((ev.key !== 'r' && ev.key !== 'R') || ev.metaKey || ev.ctrlKey || ev.altKey || ev.isComposing || ev.repeat) return;
     if (ev.target?.closest?.('input, textarea, select, [contenteditable="true"]') || document.getElementById('modal')?.open) return;
-    if (recBtn.disabled) return;
+    if (recBtn.disabled || quiet) return;
     ev.preventDefault();
     if (!ctrl) goRecorder();
     recBtn.click();

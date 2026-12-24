@@ -1,5 +1,5 @@
 // sw.js — versioned cache-first app shell. Gemini requests are never cached.
-const VERSION = 'v24';
+const VERSION = 'v25';
 const CACHE = `hanashi-nikki-${VERSION}`;
 const SHELL = [
   './',
@@ -14,6 +14,7 @@ const SHELL = [
   './js/targets.js',
   './js/db.js',
   './js/util.js',
+  './js/a11y.js',
   './js/srs.js',
   './js/prompts.js',
   './js/reminders.js',
@@ -53,6 +54,8 @@ const SHELL = [
   './css/report.css',
   './css/sounds.css',
   './css/guide.css',
+  './css/dailyfix.css',
+  './js/views/offline.js',
   './js/guide.js',
   './js/views/guide.js',
   './js/content/ja-pairs.js',
@@ -85,6 +88,7 @@ const SHELL = [
   './css/listen.css',
   './js/lessons-engine.js',
   './js/lesson-ai.js',
+  './js/level.js',
   './js/views/lesson-player.js',
   './js/views/lesson-settings.js',
   './js/views/lesson-known.js',
