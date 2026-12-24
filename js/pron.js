@@ -80,9 +80,11 @@ export function pickDrills({ entries = [], stats = {}, maxEntries = 30 } = {}) {
     counts.set(id, (counts.get(id) || 0) + 1);
     if (word) { const s = words.get(id) || new Set(); s.add(String(word)); words.set(id, s); }
   };
+  const nk = (kind, p) => `${kind}:${String(p?.word ?? '').trim()}@${Math.round((Number(p?.time) || 0) * 10) / 10}`; // = feedback.js noteKey
   for (const e of recent) {
-    for (const p of e.analysis.pronunciation || []) add(contrastForNote(p), p.word);
-    for (const p of e.analysis.pitchAccent || []) add('pitch', p.word);
+    const flags = e.noteFlags || {};
+    for (const p of e.analysis.pronunciation || []) if (!flags[nk('pron', p)]) add(contrastForNote(p), p.word);
+    for (const p of e.analysis.pitchAccent || []) if (!flags[nk('pitch', p)]) add('pitch', p.word);
   }
   const sum = statsSummary(stats);
   const list = CONTRASTS.map((c) => {

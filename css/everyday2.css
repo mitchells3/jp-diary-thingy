@@ -1,0 +1,48 @@
+/* everyday2.css — v8 Everyday-2: time-boxed Today, hands-free review, clip replay in Review, offline pack, sync. */
+
+/* "How long today?" — today's time under the count in the compact bar; the chip row lives in the open list */
+.daily-stack { display: inline-grid; justify-items: start; line-height: 1.1; }
+.daily-budtag { font-size: 0.68rem; color: var(--muted); white-space: nowrap; }
+.daily-budget { padding-top: 8px; }
+.daily-budm { font-size: 0.75em; margin-left: 1px; }
+.daily-budget { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+.daily-budget-q { color: var(--muted); margin-right: 2px; }
+.daily-bchip { min-height: 32px; padding: 4px 12px; }
+.daily-est { margin-left: auto; }
+.daily-row.is-later { opacity: 0.72; }
+.daily-row.is-later .daily-label { font-weight: 500; }
+.daily-later { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; border: 1px dashed var(--line); color: var(--muted); font-size: 11px; line-height: 1; }
+.daily-off { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 6px; }
+.daily-offbtn svg { width: 14px; height: 14px; vertical-align: -2px; }
+.daily-offstat p { margin: 4px 0; }
+.off-lines { list-style: none; padding: 0; margin: 4px 0 0; display: grid; gap: 2px; }
+.off-lines li { font-size: 0.85rem; }
+.off-lines li.ok span { color: var(--good); font-weight: 700; }
+.off-lines li.no { color: var(--muted); }
+
+/* Review: hands-free */
+.rv-hf-row { margin-top: 10px; }
+.rv-hf-btn { display: flex; gap: 6px; align-items: center; justify-content: center; flex-wrap: wrap; }
+.hf-card { text-align: center; min-height: 150px; display: grid; align-content: center; gap: 8px; }
+.hf-phase { margin: 0; font-size: 0.85rem; letter-spacing: 0.02em; color: var(--accent); font-weight: 600; }
+.hf-prompt { margin: 0; font-size: 1.5rem; line-height: 1.4; }
+.hf-answer { margin: 0; font-size: 1.25rem; color: var(--good); min-height: 1.6em; }
+.hf-answer.is-hidden { color: var(--muted); }
+.hf-again { display: grid; place-items: center; gap: 4px; width: 100%; min-height: 34vh; margin: 12px 0 10px; border-radius: var(--radius);
+  border: 2px solid var(--bad); background: var(--bad-soft); color: var(--bad); font: inherit; cursor: pointer; touch-action: manipulation; }
+.hf-again b { font-size: 1.8rem; }
+.hf-again:active { transform: scale(0.99); }
+.hf-again:disabled { opacity: 0.45; }
+.hf-row { display: flex; gap: 10px; }
+.hf-row .btn { flex: 1; min-height: 48px; }
+.hf-gap { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; margin: 12px 0 6px; }
+.hf-help { text-align: center; }
+
+/* Review: original clip (YouTube never smaller than 200×200, never hidden while playing) */
+.rv-clip-wrap { margin: 8px 0 0; display: grid; justify-items: center; gap: 8px; }
+.rv-clip-btn svg { width: 16px; height: 16px; vertical-align: -3px; }
+.rv-clip { width: 100%; max-width: 380px; min-width: 200px; min-height: 214px; aspect-ratio: 16 / 9; border-radius: 10px; overflow: hidden; background: #111; }
+.rv-clip iframe, .rv-clip .yt-slot, .rv-clip .fake-yt { width: 100%; height: 100%; min-height: 214px; border: 0; display: block; }
+
+/* Settings: sync */
+.sync-msg { margin-top: 8px; }

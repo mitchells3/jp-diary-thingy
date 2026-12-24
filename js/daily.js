@@ -23,7 +23,8 @@ const SEC_PER_CARD = 8;
 const arr = (x) => (Array.isArray(x) ? x : []);
 const dateOf = (ms) => (Number(ms) ? localDateStr(new Date(Number(ms))) : '');
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const FINISHED = new Set(['done', 'skipped', 'na']);
+// 'later' = not part of today's time box (a 5- or 15-minute day): finished for the count, offered as a bonus
+const FINISHED = new Set(['done', 'skipped', 'na', 'later']);
 export const isFinished = (it) => FINISHED.has(it?.state);
 
 /** Is `id` done today by its progress record's doneDates? */
@@ -43,9 +44,10 @@ function doneToday(progressById, id, date) {
 export function dailyItems({
   date = localDateStr(), minSeconds = 60, entries = [], plan = null, progress = [], cards = [], now = Date.now(),
   listenLog = [], readings = [], pronStats = null, mixedAvailable = false, skip = [], hasKey = true, online = true,
-  quiet = false, quietChars = 0,
+  quiet = false, quietChars = 0, budget = null, sessions = [], watchLeft = 0,
 } = {}) {
   const min = Number(minSeconds) || 60;
+  const bp = budgetPlan(budget); // v8 time box (null = the classic full day)
   const skipped = new Set(arr(skip));
   const progressById = new Map(arr(progress).filter((p) => p && p.id).map((p) => [p.id, p]));
   const items = [];
@@ -68,8 +70,21 @@ export function dailyItems({
   });
 
   // 2 · today's lesson
-  const g = arr(plan?.grammar), w = arr(plan?.words);
-  if (!plan || (!g.length && !w.length)) {
+  let g = arr(plan?.grammar), w = arr(plan?.words);
+  const shortLesson = bp.lesson === 'short' && g.length + (w.length ? 1 : 0) > 1;
+  if (shortLesson) { // a 15-minute day: just one part — the first grammar point (or the word set if there's no grammar)
+    const gOpen = g.filter((x) => !doneToday(progressById, x.id, date));
+    const wOpen = w.filter((x) => !doneToday(progressById, x.id, date));
+    const partDone = (g.length && g.length > gOpen.length) || (w.length && !wOpen.length);
+    if (partDone) { g = g.filter((x) => doneToday(progressById, x.id, date)); w = wOpen.length ? [] : w; }
+    else if (g.length) { g = [g[0]]; w = []; }
+  }
+  if (bp.lesson === 'off' && plan && (g.length || w.length)) {
+    const allDoneL = g.every((x) => doneToday(progressById, x.id, date)) && w.every((x) => doneToday(progressById, x.id, date));
+    items.push({ id: 'lesson', label: 'Today’s lesson', ja: '授業', optional: false, canSkip: false, href: g[0] ? `#/lessons/grammar/${encodeURIComponent(g[0].id)}` : '#/lessons',
+      state: allDoneL ? 'done' : 'later', minutes: allDoneL ? 0 : Math.max(3, Number(plan.estMinutes) || 10),
+      detail: allDoneL ? 'Finished' : `Not on a ${bp.minutes}-minute day — any time you have more`, grammarTitle: g[0]?.title || '' });
+  } else if (!plan || (!g.length && !w.length)) {
     items.push({ id: 'lesson', label: 'Today’s lesson', ja: '授業', optional: false, canSkip: true, href: '#/lessons',
       state: skipped.has('lesson') ? 'skipped' : 'na', minutes: 0, detail: plan ? 'Nothing planned' : 'No lesson today' });
   } else {
@@ -77,7 +92,7 @@ export function dailyItems({
     const wLeft = w.filter((x) => !doneToday(progressById, x.id, date));
     const total = g.length + (w.length ? 1 : 0);
     const left = gLeft.length + (wLeft.length ? 1 : 0);
-    const est = Number(plan.estMinutes) || 10;
+    const est = shortLesson ? lessonMinutesFor(g.length, w.length) : Number(plan.estMinutes) || 10;
     const what = [gLeft.length ? (gLeft[0].title || 'grammar') + (gLeft.length > 1 ? ` +${gLeft.length - 1}` : '') : '',
       wLeft.length ? plural(wLeft.length, 'word') : ''].filter(Boolean).join(' · ');
     items.push({
@@ -85,7 +100,8 @@ export function dailyItems({
       href: gLeft[0] ? `#/lessons/grammar/${encodeURIComponent(gLeft[0].id)}` : wLeft.length ? '#/lessons/words' : '#/lessons',
       state: !left ? 'done' : skipped.has('lesson') ? 'skipped' : left < total ? 'partial' : 'todo',
       minutes: left ? Math.max(2, Math.round((est * left) / total)) : 0,
-      detail: !left ? 'Finished' : what, grammarTitle: gLeft[0]?.title || '',
+      detail: !left ? (shortLesson ? 'Finished (short lesson)' : 'Finished') : shortLesson ? `${what} · short lesson` : what, grammarTitle: gLeft[0]?.title || '',
+      ...(shortLesson ? { short: true } : {}),
     });
   }
 
@@ -93,14 +109,15 @@ export function dailyItems({
   // A backlog counts as done for the day after one full round (REVIEW_BATCH cards): the rest wait, no guilt.
   const due = arr(cards).filter((c) => (Number(c?.due) || 0) <= now).length;
   const reviewedToday = arr(cards).filter((c) => dateOf(c?.lastReviewed) === date).length;
-  const roundDone = due > 0 && reviewedToday >= REVIEW_BATCH;
-  const roundLeft = Math.max(0, Math.min(due, REVIEW_BATCH - reviewedToday));
+  const ROUND = bp.round;
+  const roundDone = due > 0 && reviewedToday >= ROUND;
+  const roundLeft = Math.max(0, Math.min(due, ROUND - reviewedToday));
   items.push({
     id: 'review', label: 'Review cards', ja: '復習', optional: false, canSkip: true, href: '#/review',
     state: roundDone ? 'done' : due ? (skipped.has('review') ? 'skipped' : reviewedToday ? 'partial' : 'todo') : reviewedToday ? 'done' : 'na',
     minutes: due && !roundDone ? Math.max(1, Math.round((roundLeft * SEC_PER_CARD) / 60)) : 0,
     detail: roundDone ? `${plural(reviewedToday, 'card')} reviewed · ${due} can wait`
-      : due > REVIEW_BATCH ? `${REVIEW_BATCH} of ${due} due today` : due ? `${plural(due, 'card')} due` : reviewedToday ? `${plural(reviewedToday, 'card')} reviewed` : 'Nothing due',
+      : due > ROUND ? `${ROUND - Math.min(reviewedToday, ROUND)} of ${due} due today${bp.minutes && ROUND < REVIEW_BATCH ? ' (the rest can wait)' : ''}` : due ? `${plural(due, 'card')} due` : reviewedToday ? `${plural(reviewedToday, 'card')} reviewed` : 'Nothing due',
     left: due,
   });
 
@@ -108,25 +125,30 @@ export function dailyItems({
   const listened = arr(listenLog).some((r) => (r?.date || dateOf(r?.at)) === date);
   const read = arr(readings).some((r) => (Array.isArray(r?.finishedDates) ? r.finishedDates : [r?.finishedDate]).includes(date));
   const inputDone = listened || read;
+  const inputLater = !bp.input && !inputDone;
   items.push({
-    id: 'input', label: 'Listen or read', ja: '聴解', optional: false, canSkip: true,
+    id: 'input', label: 'Listen or read', ja: '聴解', optional: false, canSkip: !inputLater,
     href: online ? '#/listen' : '#/listen/read',
-    state: inputDone ? 'done' : skipped.has('input') ? 'skipped' : 'todo',
+    state: inputDone ? 'done' : inputLater ? 'later' : skipped.has('input') ? 'skipped' : 'todo',
     minutes: inputDone ? 0 : 5,
-    detail: listened ? 'Clip finished' : read ? 'Read finished' : !hasKey ? 'Needs a Gemini key' : !online ? 'Offline — saved reads only' : 'One native clip or a short read',
+    detail: listened ? 'Clip finished' : read ? 'Read finished' : inputLater ? `Not on a ${bp.minutes}-minute day`
+      : !hasKey ? 'Needs a Gemini key' : !online ? 'Offline — saved reads only' : 'One native clip or a short read',
   });
 
   // 5 · optional: mixed review / sounds
   const mixedDone = arr(progress).some((p) => arr(p?.mixedDates).includes(date));
   const soundsDone = !!pronStats && typeof pronStats === 'object'
     && Object.values(pronStats).some((s) => arr(s?.history).some((h) => h?.date === date));
-  const extraDone = mixedDone || soundsDone;
+  const practiced = bp.practice && arr(sessions).some((x) => x && x.date === date && arr(x.turns).some((t) => t?.role === 'user' && !t.error));
+  const extraDone = mixedDone || soundsDone || practiced;
+  const extraLater = !bp.extra && !extraDone;
   items.push({
-    id: 'extra', label: mixedAvailable ? 'Mixed review or sounds' : 'Sound drill', ja: 'おまけ', optional: true, canSkip: true,
-    href: mixedAvailable ? '#/lessons/mixed' : '#/sounds',
-    state: extraDone ? 'done' : skipped.has('extra') ? 'skipped' : 'todo',
-    minutes: extraDone ? 0 : 3,
-    detail: mixedDone ? 'Mixed review done' : soundsDone ? 'Sound drill done' : 'Optional · 3 min',
+    id: 'extra', label: bp.practice ? 'Practice, fluency or mixed' : mixedAvailable ? 'Mixed review or sounds' : 'Sound drill', ja: 'おまけ', optional: true, canSkip: !extraLater,
+    href: bp.practice ? '#/practice' : mixedAvailable ? '#/lessons/mixed' : '#/sounds',
+    state: extraDone ? 'done' : extraLater ? 'later' : skipped.has('extra') ? 'skipped' : 'todo',
+    minutes: extraDone ? 0 : bp.practice ? 8 : 3,
+    detail: practiced ? 'Practice done' : mixedDone ? 'Mixed review done' : soundsDone ? 'Sound drill done'
+      : extraLater ? `Not on a ${bp.minutes}-minute day` : bp.practice ? `Optional · a short talk, a 4/3/2 fluency round${Number(watchLeft) > 0 ? `, or just-watch (${Math.round(watchLeft)} min left this week)` : ', or mixed review'}` : 'Optional · 3 min',
   });
   return items;
 }
@@ -134,17 +156,62 @@ export function dailyItems({
 /** First unfinished required row, else the optional one if it's still open, else null. */
 export function nextItem(items) {
   const open = arr(items).filter((it) => !isFinished(it));
-  return open.find((it) => !it.optional) || open.find((it) => it.optional) || null;
+  return open.find((it) => !it.optional) || open.find((it) => it.optional)
+    || arr(items).find((it) => it.state === 'later' && !it.optional) || null; // time-boxed day done: "more if you like"
 }
 
 /** { done, total, allDone, next, minutesLeft } — required rows only for the counts ('na' rows don't count). */
 export function dailySummary(items) {
-  const req = arr(items).filter((it) => !it.optional && it.state !== 'na');
+  const req = arr(items).filter((it) => !it.optional && it.state !== 'na' && it.state !== 'later');
   const done = req.filter((it) => it.state === 'done').length;
   const allDone = arr(items).filter((it) => !it.optional).every(isFinished);
   const next = nextItem(items);
   const minutesLeft = arr(items).filter((it) => !it.optional && !isFinished(it)).reduce((n, it) => n + (Number(it.minutes) || 0), 0);
   return { done, total: req.length, allDone, next, minutesLeft };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// v8 time box: "How long today?" 5 / 15 / 30+ minutes
+// ---------------------------------------------------------------------------------------------------------------
+export const BUDGETS = [5, 15, 30];
+/**
+ * What a day of `minutes` holds (null/unknown = the classic full day):
+ *  5  → diary + ≤10 review cards (that's a done day) · 15 → + a short lesson, ≤20 cards · 30+ → + listen/read, all
+ *  25 cards, optional practice/fluency.
+ */
+export function budgetPlan(minutes) {
+  const m = Number(minutes);
+  if (m === 5) return { minutes: 5, round: 10, lesson: 'off', input: false, extra: false, practice: false };
+  if (m === 15) return { minutes: 15, round: 20, lesson: 'short', input: false, extra: false, practice: false };
+  if (m >= 30) return { minutes: 30, round: REVIEW_BATCH, lesson: 'full', input: true, extra: true, practice: true };
+  return { minutes: 0, round: REVIEW_BATCH, lesson: 'full', input: true, extra: true, practice: false };
+}
+/**
+ * The default for a day from the lesson-length setting: a 5-minute lesson → a 5-minute day; otherwise the full day
+ * (diary + lesson + review + listen/read is ≈ 20–25 min with a 10-minute lesson, so "15" would hide work the learner planned).
+ */
+export function defaultBudget(lessonMinutes = 10) {
+  return (Number(lessonMinutes) || 10) <= 5 ? 5 : 30;
+}
+/** Today's budget: settings.dayBudget { date, minutes } if set today, else the default. */
+export function budgetToday(settings, date = localDateStr()) {
+  const b = settings?.dayBudget;
+  if (b && b.date === date && BUDGETS.includes(Number(b.minutes))) return Number(b.minutes);
+  return defaultBudget(settings?.lessonMinutes);
+}
+export function setBudget(minutes, date = localDateStr()) {
+  const m = Number(minutes);
+  return { date, minutes: BUDGETS.includes(m) ? m : 15 };
+}
+/** Review round size today (the Review screen's "Review N now"). */
+export function reviewRoundToday(settings, date = localDateStr()) { return budgetPlan(budgetToday(settings, date)).round; }
+/** Honest lesson estimate for a part of a plan (same formula as lessons-engine estimateMinutes). */
+export function lessonMinutesFor(nGrammar, nWords) {
+  return Math.max(nGrammar || nWords ? 3 : 0, Math.round(nGrammar * 6 + nWords * 0.7));
+}
+/** Estimated minutes for the whole required day (done rows count 0) — shown next to the chips. */
+export function dayEstimate(items) {
+  return arr(items).filter((it) => !it.optional && !isFinished(it)).reduce((n, it) => n + (Number(it.minutes) || 0), 0);
 }
 
 /** settings.dailySkip { date, ids } → today's skipped ids. */

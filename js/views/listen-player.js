@@ -169,7 +169,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
     dict: { typed: '', result: null, busy: false, error: null, firstScore: null, gaveUp: false, looping: false },
     reveal: { readings: false, en: new Set(), word: null },
     shadow: { typing: false, typed: '', result: null },
-    added: new Set(), cards: 0, finished: null, blocked: false, ytError: null,
+    added: new Set(), mined: new Set(), cards: 0, finished: null, blocked: false, ytError: null,
   };
   const rate = () => (RATES.includes(Number(app.settings.listenRate)) ? Number(app.settings.listenRate) : 1);
   /** Length of this video (s): the library's, else the one the player reported before (settings.listenDurations). 0 = unknown. */
@@ -311,9 +311,11 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
             <p class="lsn-ja" lang="ja">${l.speaker ? html`<span class="lsn-spk">${l.speaker}</span>` : ''}${richLine(l.ja, c.words, { marks: i === dIdx ? marks : [], readings: rv.readings, lineIndex: i })}</p>
             ${rv.readings && l.reading && l.reading !== l.ja ? html`<p class="lsn-reading" lang="ja">${l.reading}</p>` : ''}
             ${rv.word && rv.word.line === i ? wordCard(rv.word.wi, i) : ''}
-            ${l.en ? (rv.en.has(i) ? html`<p class="lsn-en">${l.en} <button type="button" class="lp-link" data-en="${i}">hide</button></p>`
+            <div class="lsn-line-acts">${l.en ? (rv.en.has(i) ? html`<p class="lsn-en">${l.en} <button type="button" class="lp-link" data-en="${i}">hide</button></p>`
               : html`<button type="button" class="lsn-enbtn" data-en="${i}" aria-label="Show English for this line">EN</button>`) : ''}
+              <button type="button" class="lsn-mine${st.mined.has(i) ? ' added' : ''}" data-mineline="${i}" ${st.mined.has(i) ? raw('disabled aria-label="This line is in Review"') : raw(`aria-label="Make a listening card from the line at ${L.fmtTime(l.t)}"`)}>${st.mined.has(i) ? raw(`${CHECK} Card`) : '＋ Card'}</button></div>
           </div></li>`)}</ol>
+        <p class="small muted lsn-mine-hint">＋ Card mines a line: Review plays this moment of the video and asks what they said. Anki gets the line with a link to this moment.</p>
         ${marks.length ? html`<p class="small muted"><mark class="lsn-miss">Highlighted</mark> = what you missed in the dictation.</p>` : ''}</section>
       ${c.words.length ? html`<section class="card lp-card"><span class="lp-card-label">Words from this clip · tap + to add a card</span>
         <div class="lsn-words">${c.words.map((w, wi) => {
@@ -593,6 +595,27 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
     if (alive) paint();
   }
 
+  // v8: mine a line → a 'listen' card that replays this moment of the video (clip {videoId, start:t, end})
+  async function mineLine(i) {
+    const c = st.clip, l = c.lines[i];
+    if (!l || st.mined.has(i)) return;
+    const title = libVideo?.title || c.title || c.meta?.title || '';
+    const spec = L.lineCardSpec(l, { videoId, title, register: c.register });
+    if (!spec) return;
+    try {
+      const made = await app.addListenCards([spec], { videoId, start: spec.line.t, end: spec.line.end, title });
+      st.mined.add(i);
+      if (made.length) {
+        if (spec.audioText) made.forEach((m) => { if (!m.audioText) m.audioText = spec.audioText; });
+        if (spec.audioText && made.some((m) => m.audioText)) app.db.putCards?.(made).catch?.(() => {});
+        st.cards += made.length; app.toast('Line added to Review — it plays this moment of the video.'); sfx('correct');
+      } else app.toast('That line is already in Review.');
+    } catch (e) {
+      app.toast(`Couldn’t add the card: ${e?.message || e}`, { kind: 'error' });
+    }
+    if (alive) paint();
+  }
+
   function go(step) {
     stopAllRepeats(); host.haltAll();
     if (st.dict.looping) { st.dict.looping = false; player?.stop(); }
@@ -655,7 +678,8 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       const wi = Number(ds.word), line = Number(ds.wline);
       st.reveal.word = st.reveal.word && st.reveal.word.wi === wi && st.reveal.word.line === line ? null : { wi, line };
       paint();
-    } else if (ds.addword != null) { await addWord(Number(ds.addword), ds.addline != null ? Number(ds.addline) : null); }
+    } else if (ds.mineline != null) { await mineLine(Number(ds.mineline)); }
+    else if (ds.addword != null) { await addWord(Number(ds.addword), ds.addline != null ? Number(ds.addline) : null); }
     else if (b.matches('[data-playshadow]')) { const l = shadowLine(); stopAllRepeats(); seg(l.t, l.end); }
     else if (b.matches('[data-shadowtype]')) { st.shadow.typing = true; paint(); $('[data-shadowinput]')?.focus(); }
     else if (b.matches('[data-shadowcheck]')) {

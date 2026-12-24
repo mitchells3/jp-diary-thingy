@@ -310,3 +310,191 @@ export function threadKey(original, corrected) {
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
   return `t${h.toString(36)}`;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// v8 Pedagogy: feedback preferences, try-it-first self-correction, narrow focus, AI-note flags
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Feedback styles for the practice partner: recast only / recast + notes behind a tap (default) / explicit. */
+export const FEEDBACK_STYLES = ['recast', 'notes', 'explicit'];
+export const FEEDBACK_STYLE_LABEL = {
+  recast: ['Recast only', 'Your partner just says it back the right way — no notes during the chat'],
+  notes: ['Recast + notes', 'Your partner says it back the right way; the correction note waits behind a tap'],
+  explicit: ['Explicit', 'Every correction is shown under your message straight away'],
+};
+/** Settings → effective feedback preferences (defaults: try-first on, narrow off, recast + notes, pitch scores hidden). */
+export function feedbackPrefs(settings = {}) {
+  const st = settings || {};
+  return {
+    tryFirst: st.tryFirst !== false,
+    narrow: st.narrowFocus === true,
+    style: FEEDBACK_STYLES.includes(st.feedbackStyle) ? st.feedbackStyle : 'notes',
+    showPitch: st.showPitchScores === true,
+  };
+}
+
+const fKey = (v) => String(v ?? '').replace(/[\s\u3000〜~～・、。,.!?！？「」『』()（）…ー]/gu, '').toLowerCase();
+const cpLen = (v) => Array.from(String(v ?? '')).length;
+
+/** Types a learner can plausibly fix on their own (form errors, not "what word would a native pick"). */
+export const TRY_FIRST_TYPES = ['grammar', 'particle', 'conjugation'];
+export const TRY_FIRST_MAX = 5;
+export const TRY_FIRST_MAX_CHARS = 40;
+
+/** Is this correction a good "can you fix this one?" item? (major/minor grammar, particle or conjugation; short fragment) */
+export function tryFirstEligible(c) {
+  if (!c || typeof c !== 'object') return false;
+  const sev = inferSeverity(c);
+  if (sev === 'style') return false;
+  if (!TRY_FIRST_TYPES.includes(String(c.type))) return false;
+  const o = String(c.original ?? '').trim(), k = String(c.corrected ?? '').trim();
+  if (!o || !k || fKey(o) === fKey(k) || !fKey(o)) return false;
+  return cpLen(o) <= TRY_FIRST_MAX_CHARS;
+}
+
+/** Indices of the corrections that go to try-first: most serious first, then in transcript order; at most `max`. */
+export function selectTryFirst(corrections, { max = TRY_FIRST_MAX } = {}) {
+  const list = Array.isArray(corrections) ? corrections : [];
+  return list
+    .map((c, i) => ({ i, c, r: severityRank(inferSeverity(c)) }))
+    .filter((x) => tryFirstEligible(x.c))
+    .sort((a, b) => a.r - b.r || (Number(a.c.sentenceIndex) || 0) - (Number(b.c.sentenceIndex) || 0) || a.i - b.i)
+    .slice(0, Math.max(0, max))
+    .map((x) => x.i)
+    .sort((a, b) => a - b);
+}
+
+/** Stable key for a correction's self-fix record (same as its tutor thread key). */
+export const selfFixKey = (c) => threadKey(c?.original, c?.corrected);
+
+/**
+ * Try-first applies to an entry when: the setting is on, the analysis is new-style (analyzedAt, i.e. made after this
+ * feature — older feedback was already seen in full), the learner hasn't tapped "Show all fixes", and there is something to try.
+ */
+export function tryFirstActive(entry, settings = {}) {
+  const a = entry?.analysis;
+  if (!a || !feedbackPrefs(settings).tryFirst) return false;
+  if (!(Number(a.analyzedAt) > 0)) return false;
+  if (entry.selfFix?.revealAll) return false;
+  return selectTryFirst(a.corrections).length > 0;
+}
+
+/** The sentence with the wrong fragment swapped for the fix (whole-sentence answers are accepted too). */
+export function fixedSentence(sentence, original, corrected) {
+  const s = String(sentence ?? ''), o = String(original ?? '');
+  return o && s.includes(o) ? s.replace(o, String(corrected ?? '')) : String(corrected ?? '');
+}
+
+/**
+ * Local verdict on a TYPED self-fix, so most typed answers need no Gemini call.
+ * -> 'right' (the fix / fixed sentence) | 'wrong' (unchanged: same as the original) | null (needs the AI to judge)
+ */
+export function localSelfFix({ original, corrected, sentence = '', attempt }) {
+  const a = fKey(attempt);
+  if (!a) return null;
+  const k = fKey(corrected), o = fKey(original);
+  const fixedS = fKey(fixedSentence(sentence, original, corrected));
+  if (a === k || (fixedS && a === fixedS)) return 'right';
+  if (a === o || (fKey(sentence) && a === fKey(sentence))) return 'wrong';
+  // the fix inside a longer answer, and the wrong bit gone
+  if (k.length >= 2 && a.includes(k) && !(o.length >= 2 && a.includes(o) && !k.includes(o))) return 'right';
+  return null;
+}
+
+export const SELF_FIX_VERDICTS = ['right', 'close', 'wrong'];
+/** Progress through the try-first items of an entry. -> { total, done, right, close, wrong, pending:number[] (ci) } */
+export function selfFixSummary(entry, indices = null) {
+  const a = entry?.analysis;
+  const idx = Array.isArray(indices) ? indices : selectTryFirst(a?.corrections);
+  const rec = entry?.selfFix?.items || {};
+  const out = { total: idx.length, done: 0, right: 0, close: 0, wrong: 0, pending: [] };
+  for (const ci of idx) {
+    const r = rec[selfFixKey(a.corrections[ci])];
+    if (r && SELF_FIX_VERDICTS.includes(r.verdict)) { out.done++; out[r.verdict]++; } else out.pending.push(ci);
+  }
+  return out;
+}
+
+/** New entry.selfFix after a verdict (pure). Keeps at most the last 3 attempts per item. */
+export function recordSelfFix(selfFix, c, { verdict, attempt = '', heard = '', note = '', mode = 'text', now = Date.now() } = {}) {
+  const prev = selfFix && typeof selfFix === 'object' ? selfFix : {};
+  const items = { ...(prev.items || {}) };
+  const k = selfFixKey(c);
+  const old = items[k] || {};
+  const tries = [...(Array.isArray(old.tries) ? old.tries : []), { verdict, attempt: String(attempt).slice(0, 200), heard: String(heard).slice(0, 200), mode, at: now }].slice(-3);
+  items[k] = { verdict: SELF_FIX_VERDICTS.includes(verdict) ? verdict : 'wrong', note: String(note || '').slice(0, 300), tries, at: now,
+    // "fixed yourself" only when the FIRST try was right
+    ...(old.firstVerdict ? { firstVerdict: old.firstVerdict } : { firstVerdict: verdict }) };
+  return { ...prev, items };
+}
+
+/** Fix-it card spec for a correction the learner couldn't fix (goes through app.addLessonCards → fixRecallCard). */
+export function selfFixCardSpec(c, sentence = '') {
+  const said = String(sentence || c?.original || '').trim();
+  const fixed = fixedSentence(said, c?.original, c?.corrected).trim() || String(c?.corrected || '').trim();
+  return {
+    kind: 'correction',
+    front: `Fix it: 「${said}」`,
+    back: `${fixed}${c?.explanation ? ` — ${String(c.explanation).trim()}` : ''}`,
+    answer: fixed,
+    note: `You tried to fix this yourself in your diary (${String(c?.original || '').trim()} → ${String(c?.corrected || '').trim()})`,
+  };
+}
+
+/** An existing card about this correction (its wrong fragment on the front, or the fix on the back). */
+export function findFixCard(cards, c) {
+  const o = fKey(c?.original), k = fKey(c?.corrected);
+  if (!o || !k) return null;
+  return (Array.isArray(cards) ? cards : []).find((x) => x && !x.suspended && fKey(x.front).includes(o) && fKey(x.back).includes(k)) || null;
+}
+/** Strengthen an existing card after a failed self-fix: due now, interval cut back (pure). */
+export function strengthenCard(card, now = Date.now()) {
+  return { ...card, due: Math.min(Number(card.due) || now, now), interval: Math.min(Number(card.interval) || 0, 1), ease: Math.max(1.3, (Number(card.ease) || 2.5) - 0.15) };
+}
+
+// ---------- narrow focus ----------
+/** Keys (targetKey-style) of today's target + session key patterns, for "only flag today's target + major errors". */
+export function focusKeys(...lists) {
+  const out = [];
+  for (const l of lists) for (const v of (Array.isArray(l) ? l : [l])) {
+    const k = fKey(typeof v === 'string' ? v : v?.ja);
+    if (k.length >= 2 && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+/** Does a correction touch one of the focus patterns (in what was said or in the fix)? */
+export function relatesToFocus(c, keys = []) {
+  const o = fKey(c?.original), k = fKey(c?.corrected || c?.note);
+  return keys.some((p) => o.includes(p) || k.includes(p));
+}
+/** Narrow focus: which corrections to flag. -> { shown:number[], hidden:number[] } (indices). */
+export function narrowCorrections(corrections, { narrow = false, keys = [] } = {}) {
+  const shown = [], hidden = [];
+  (Array.isArray(corrections) ? corrections : []).forEach((c, i) => {
+    if (!narrow || inferSeverity(c) === 'major' || relatesToFocus(c, keys)) shown.push(i); else hidden.push(i);
+  });
+  return { shown, hidden };
+}
+/** Narrow focus for one practice turn: should its correction be flagged? */
+export function flagTurn(correction, { narrow = false, keys = [] } = {}) {
+  if (!correction?.needed) return false;
+  if (!narrow) return true;
+  const sev = correction.severity && SEVERITIES.includes(correction.severity) ? correction.severity : inferSeverity({ ...correction, explanation: correction.note });
+  return sev === 'major' || relatesToFocus(correction, keys);
+}
+
+// ---------- AI-note confidence + "this is wrong" ----------
+export const NOTE_CONFIDENCE = ['high', 'medium', 'low'];
+/** Stable key for a pronunciation / pitch note on an entry. */
+export const noteKey = (kind, p) => `${kind}:${String(p?.word ?? '').trim()}@${Math.round((Number(p?.time) || 0) * 10) / 10}`;
+/** Confidence label for an AI pronunciation / pitch note: pitch is always at most "medium" (audio judgement is hard). */
+export function noteConfidence(kind, p) {
+  const c = NOTE_CONFIDENCE.includes(p?.confidence) ? p.confidence : (kind === 'pitch' ? 'low' : 'medium');
+  return kind === 'pitch' && c === 'high' ? 'medium' : c;
+}
+/** Notes minus the ones the learner flagged as wrong. -> { kept, flagged } */
+export function splitFlagged(kind, notes, flags = {}) {
+  const kept = [], flagged = [];
+  for (const p of (Array.isArray(notes) ? notes : [])) (flags && flags[noteKey(kind, p)] ? flagged : kept).push(p);
+  return { kept, flagged };
+}

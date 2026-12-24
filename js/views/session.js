@@ -5,6 +5,8 @@ import { speak, stopSpeaking, isTTSAvailable, styleForScenario } from '../tts.js
 import { icons } from './icons.js';
 import { createRepeatHost, stopAllRepeats, isRepeatRecording } from '../repeat.js';
 import { createTutorHost, diffRows, inlineDiff, severityTag } from './tutor.js';
+import { feedbackPrefs, focusKeys, flagTurn } from '../feedback.js';
+import { prefsPanel, bindPrefs } from './feedback-prefs.js';
 import { groupTurnMistakes, inferSeverity } from '../feedback.js';
 import { mountOffline } from './offline.js';
 
@@ -91,7 +93,7 @@ export async function render(root, app, id) {
   const voiceStyle = () => styleForScenario(s?.scenario || {});
   // "Say it again" controls under corrections (kept alive across repaints).
   const repeats = createRepeatHost(app, { style: voiceStyle(), context: 'session' });
-  let fixesOpen = false;
+  let fixesOpen = false, prefsOpen = false;
   // v7: "Ask why?" tutor — threads stored on session.tutor
   const tutor = createTutorHost(app, { kind: 'session', id: s.id });
   const turnCtx = (t, c) => ({ original: t.ja, corrected: c.corrected, explanation: c.note || '', type: c.type, severity: inferSeverity({ ...c, explanation: c.note }),
@@ -134,8 +136,20 @@ export async function render(root, app, id) {
           <button class="mini-btn" data-speakmodel aria-label="Play model answer">${raw(icons.speaker)}</button></div>
           ${p.modelAnswer.en ? html`<p class="small muted">${p.modelAnswer.en}</p>` : ''}</div>` : ''}` : ''}
       ${s.scenario?.userRole ? html`<p class="small muted prep-role"><b>Your role:</b> ${s.scenario.userRole}</p>` : ''}
+      ${prefsPanel(app, { show: ['style', 'narrow'], open: prefsOpen })}
     </details>`;
   }
+
+  /** v8: the partner's reply with the recast (the learner's fix, said back naturally) subtly underlined. */
+  function recastJa(t, i) {
+    const prev = s.turns[i - 1];
+    const rc = prev?.role === 'user' ? String(prev.correction?.recast || '') : '';
+    const ja = String(t.ja || '');
+    const k = rc ? ja.indexOf(rc) : -1;
+    if (k < 0 || feedbackPrefs(app.settings).style === 'explicit') return ja;
+    return html`${ja.slice(0, k)}<span class="recast" title="Said back the natural way">${rc}</span>${ja.slice(k + rc.length)}`;
+  }
+  const focus = () => focusKeys(s.prep?.keyPatterns || [], app.targets?.().find((x) => x.id === app.settings.todayTarget?.id)?.ja || '');
 
   function aiBubble(t, i) {
     const k = turnKey(t, i);
@@ -143,7 +157,7 @@ export async function render(root, app, id) {
     return html`<li class="msg msg-ai ${t.showEn ? 'msg-prompt-en' : ''}" data-k="${k}">
       <div class="bubble">
         ${t.showEn && showEn ? html`<p class="msg-en-main">${t.en}</p>` : ''}
-        <p lang="ja" class="msg-ja">${t.ja}</p>
+        <p lang="ja" class="msg-ja">${recastJa(t, i)}</p>
         ${showEn && !t.showEn ? html`<p class="msg-en">${t.en}</p>` : ''}
       </div>
       <div class="msg-tools">
@@ -157,7 +171,13 @@ export async function render(root, app, id) {
     const k = turnKey(t, i);
     const busy = app.turnBusy.has(s.id) && i === s.turns.length - 1;
     const c = t.correction;
-    const needsFix = !!(c?.needed && c.corrected);
+    // v8 Pedagogy: narrow focus (only target + major errors flagged) and feedback style (recast / notes / explicit)
+    const fp = feedbackPrefs(app.settings);
+    const flagged = flagTurn(c, { narrow: fp.narrow, keys: focus() });
+    const needsFix = !!(c?.needed && c.corrected) && flagged;
+    const quietNote = !!(c?.needed && c.corrected) && !flagged; // narrow focus: a smaller note, behind the ✓ chip
+    const recastOnly = fp.style === 'recast' && !readOnly && !!(c?.needed && c.corrected);
+    const inlineShown = fp.style === 'explicit' || (fp.style === 'notes' && !c?.recast); // notes: the reply already modelled it
     const pron = Array.isArray(t.pronunciation) ? t.pronunciation : [];
     const pats = Array.isArray(t.patternsUsed) ? t.patternsUsed : [];
     const unclear = !t.pending && !t.error && !String(t.ja || '').trim();
@@ -175,8 +195,11 @@ export async function render(root, app, id) {
         ${readOnly ? '' : html`<div class="btn-row"><button class="btn btn-primary btn-small" data-retry>Retry</button><button class="btn btn-ghost btn-small" data-discard>Discard</button></div>`}</div>`;
     } else if (unclear) {
       status = html`<span class="turn-state">Couldn’t catch that — not counted. Try again.</span>`;
+    } else if (recastOnly) {
+      status = html`<span class="fb-chip fb-recast" title="Your partner said it back the natural way — notes are in the summary">↻ said back</span>
+        ${pats.filter((p) => p.correct).map((p) => html`<span class="fb-pat" lang="ja">✓ ${p.ja}</span>`)}`;
     } else {
-      status = html`<button class="fb-chip ${needsFix ? 'fb-fix' : 'fb-ok'}" data-fix="${k}" aria-expanded="${open}" aria-label="${needsFix ? 'Show correction' : 'Looks natural — show notes'}">${needsFix ? '✎ fix' : '✓'}${pron.length ? html` <span class="fb-dot" lang="ja">発音</span>` : ''}</button>
+      status = html`<button class="fb-chip ${needsFix ? 'fb-fix' : 'fb-ok'}" data-fix="${k}" aria-expanded="${open}" aria-label="${needsFix ? 'Show correction' : quietNote ? 'Looks fine for today’s focus — show the smaller note' : 'Looks natural — show notes'}">${needsFix ? (c?.recast && !inlineShown ? '✎ note' : '✎ fix') : quietNote ? '✓ · 1 note' : '✓'}${pron.length ? html` <span class="fb-dot" lang="ja">発音</span>` : ''}</button>
         ${pats.filter((p) => p.correct).map((p) => html`<span class="fb-pat" lang="ja">✓ ${p.ja}</span>`)}`;
     }
     return html`<li class="msg msg-user ${(t.error || t.pending) && !busy ? 'failed' : ''} ${busy ? 'pending' : ''} ${unclear ? 'unclear' : ''}" data-k="${k}">
@@ -185,9 +208,9 @@ export async function render(root, app, id) {
         ${t.ja ? html`<p lang="ja" class="msg-ja">${t.ja}</p>` : html`<p class="msg-ja muted small">${t.pending || t.error ? 'voice reply' : '(unclear)'}</p>`}
       </div>
       <div class="msg-meta">${status}</div>
-      ${done && needsFix && !open ? html`<button type="button" class="turn-diff" data-fix="${k}" aria-label="Correction: ${c.corrected}. Tap for details">${inlineDiff(t.ja, c.corrected)}</button>` : ''}
-      ${done && open ? html`<div class="fix-panel">
-        ${needsFix ? html`${diffView(t.ja, c.corrected)}${c.note ? html`<p class="explain">${c.type && c.type !== 'none' ? html`<span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ` : ''}${c.note}</p>` : ''}
+      ${done && needsFix && !open && inlineShown && !recastOnly ? html`<button type="button" class="turn-diff" data-fix="${k}" aria-label="Correction: ${c.corrected}. Tap for details">${inlineDiff(t.ja, c.corrected)}</button>` : ''}
+      ${done && open && !recastOnly ? html`<div class="fix-panel">
+        ${needsFix || quietNote ? html`${diffView(t.ja, c.corrected)}${c.note ? html`<p class="explain">${c.type && c.type !== 'none' ? html`<span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ` : ''}${c.note}</p>` : ''}
           <div class="fb-foot">${severityTag(inferSeverity({ ...c, explanation: c.note }))}${raw(tutor.button(turnCtx(t, c)))}</div>${raw(repeats.slot(`fix:${k}`, { ja: c.corrected }))}`
           : html`<p class="explain"><b class="ok-text">Natural — nothing to fix.</b>${c?.note ? html` ${c.note}` : ''}</p>`}
         ${pron.length ? html`<ul class="pron-list">${pron.map((p) => html`<li><b lang="ja">${p.word}</b> — ${p.issue}${p.tip ? html`<br><span class="tip">Tip: ${p.tip}</span>` : ''}</li>`)}</ul>` : ''}
@@ -366,7 +389,12 @@ export async function render(root, app, id) {
     hintOpen = false; paintHint();
     try {
       const r = await app.sendTurn(s.id, input);
-      if (alive && r?.turn && !r.turn.unclear) SFX?.play(r.turn.correction?.needed ? 'close' : 'correct', { app }); // light per-turn feedback
+      if (alive && r?.turn && !r.turn.unclear) { // light per-turn feedback (quiet for a recast-only / out-of-focus correction)
+        const fp = feedbackPrefs(app.settings);
+        const c = r.turn.correction;
+        if (!c?.needed) SFX?.play('correct', { app });
+        else if (fp.style !== 'recast' && flagTurn(c, { narrow: fp.narrow, keys: focus() })) SFX?.play('close', { app });
+      }
       if (alive && r?.reply && app.settings.autoSpeak !== false) {
         speakTurn(s.turns.findIndex((t) => t.role === 'ai' && t.at === r.reply.at));
       }
@@ -727,6 +755,8 @@ export async function render(root, app, id) {
     }
   }
 
+  offs.push(bindPrefs(root, app, () => { if (mode === 'live') { paintPrep(); paintChat(); } else repaintDone(); }));
+  root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('[data-fbprefs]')) prefsOpen = ev.target.open; }, true);
   offs.push(app.on('session', (next) => {
     if (next?.id !== s.id || !alive) return;
     const wasActive = s.status === 'active';

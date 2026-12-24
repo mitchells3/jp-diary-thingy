@@ -1,5 +1,5 @@
 // sw.js — versioned cache-first app shell. Gemini requests are never cached.
-const VERSION = 'v25';
+const VERSION = 'v26';
 const CACHE = `hanashi-nikki-${VERSION}`;
 const SHELL = [
   './',
@@ -49,6 +49,10 @@ const SHELL = [
   './css/lessons.css',
   './css/daily.css',
   './css/feedback.css',
+  './css/pedagogy.css',
+  './js/progress.js',
+  './js/views/benchmark.js',
+  './js/views/feedback-prefs.js',
   './css/media.css',
   './css/read.css',
   './css/report.css',
@@ -83,9 +87,13 @@ const SHELL = [
   './js/listening-ai.js',
   './js/views/listen.js',
   './js/views/listen-player.js',
+  './js/views/listen-watch.js',
+  './js/views/fluency.js',
+  './js/fluency.js',
   './js/views/listen-core.js',
   './js/content/ja-listening.js',
   './css/listen.css',
+  './css/fluency.css',
   './js/lessons-engine.js',
   './js/lesson-ai.js',
   './js/level.js',
@@ -93,6 +101,10 @@ const SHELL = [
   './js/views/lesson-settings.js',
   './js/views/lesson-known.js',
   './js/views/card-natural.js',
+  './js/handsfree.js',
+  './js/sync.js',
+  './js/offline-pack.js',
+  './css/everyday2.css',
   './js/content/ja-grammar-2.js',
   './js/content/ja-grammar-3.js',
   './js/content/ja-vocab-2.js',

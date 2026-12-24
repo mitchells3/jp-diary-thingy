@@ -116,6 +116,34 @@ function readErrorMessage(e) {
   }
 }
 
+/**
+ * v8: write one graded read with Gemini and save it (cached → opens offline). Used by the Read home and by
+ * "Get ready for offline" (js/offline-pack.js), which passes daily = tomorrow's date so tomorrow's read is waiting.
+ * -> the saved reading record. Throws AIError on failure.
+ */
+export async function generateRead(app, { kind = 'story', length = 'short', daily = null, signal, offline = false } = {}) {
+  const [R, content] = await Promise.all([import('../reading-ai.js'), app.loadContent()]);
+  const lang = currentLang(app);
+  const inputs = readingInputs({
+    vocab: content?.vocabFor?.(lang) || [], grammar: content?.grammarFor?.(lang) || [],
+    progress: app.langProgress(), cards: app.langCards(), readings: app.langReadings(), level: app.settings.level || 'N3',
+  });
+  const goals = (Array.isArray(app.settings.lessonGoals) ? app.settings.lessonGoals : []).map((g) => content?.GOALS?.[g]?.en || g);
+  const text = await R.generateReading({
+    apiKey: app.settings.apiKey, model: app.settings.model, level: app.settings.level || 'N3', goals,
+    topics: Array.isArray(app.settings.lessonTopics) ? app.settings.lessonTopics : [],
+    ...inputs, kind, length, signal,
+  });
+  const at = Date.now();
+  const rec = {
+    id: `rd-${at}`, lang, date: localDateStr(new Date(at)), createdAt: at, daily: daily || null,
+    kind: text.kind, length: text.length, text, targets: inputs.targetWords.map((w) => w.id),
+    finishedAt: null, finishedDate: null, finishedDates: [], answers: [], cards: 0, ...(offline ? { offline: true } : {}),
+  };
+  await saveReading(app, rec);
+  return rec;
+}
+
 /** Save a reading record (IndexedDB + app.readings) and tell views. */
 async function saveReading(app, rec) {
   await app.db.putReading(rec);
@@ -157,7 +185,7 @@ async function renderHome(root, app) {
     return html`<li><a class="rd-hist" href="${readHref(r.id)}">
       <span class="rd-hist-kind" lang="ja" aria-hidden="true">${info.ja.slice(0, 2)}</span>
       <span class="rd-hist-main"><span class="rd-hist-title" lang="ja">${r.text?.title || '—'}</span>
-        <span class="small muted">${formatDateShort(r.date)} · ${info.en}${r.daily ? ' · today’s read' : ''}${r.text?.titleEn ? ` · ${r.text.titleEn}` : ''}</span></span>
+        <span class="small muted">${formatDateShort(r.date)} · ${info.en}${r.daily === today ? ' · today’s read' : r.daily && r.daily > today ? ' · saved for tomorrow' : r.offline && !r.finishedAt ? ' · saved for offline' : ''}${r.text?.titleEn ? ` · ${r.text.titleEn}` : ''}</span></span>
       ${r.finishedAt ? html`<span class="rd-done-badge" aria-label="Finished${n != null ? `, ${n} of ${r.text.questions.length} right` : ''}">${raw(CHECK)}${n != null ? ` ${n}/${r.text.questions.length}` : ''}</span>` : ''}</a></li>`;
   }
 
@@ -212,25 +240,7 @@ async function renderHome(root, app) {
     ui.busy = where; ui.error = null; paint();
     abort = new AbortController();
     try {
-      const [R, content] = await Promise.all([import('../reading-ai.js'), app.loadContent()]);
-      const lang = currentLang(app);
-      const inputs = readingInputs({
-        vocab: content?.vocabFor?.(lang) || [], grammar: content?.grammarFor?.(lang) || [],
-        progress: app.langProgress(), cards: app.langCards(), readings: app.langReadings(), level: app.settings.level || 'N3',
-      });
-      const goals = (Array.isArray(app.settings.lessonGoals) ? app.settings.lessonGoals : []).map((g) => content?.GOALS?.[g]?.en || g);
-      const text = await R.generateReading({
-        apiKey: app.settings.apiKey, model: app.settings.model, level: app.settings.level || 'N3', goals,
-        topics: Array.isArray(app.settings.lessonTopics) ? app.settings.lessonTopics : [],
-        ...inputs, kind, length, signal: abort.signal,
-      });
-      const at = Date.now();
-      const rec = {
-        id: `rd-${at}`, lang, date: localDateStr(new Date(at)), createdAt: at, daily: where === 'daily' ? today : null,
-        kind: text.kind, length: text.length, text, targets: inputs.targetWords.map((w) => w.id),
-        finishedAt: null, finishedDate: null, finishedDates: [], answers: [], cards: 0,
-      };
-      await saveReading(app, rec);
+      const rec = await generateRead(app, { kind, length, daily: where === 'daily' ? today : null, signal: abort.signal });
       if (where === 'custom') { await app.setSetting('readKind', kind); await app.setSetting('readLength', length); }
       ui.busy = null;
       sfx('step');

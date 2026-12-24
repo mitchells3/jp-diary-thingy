@@ -66,6 +66,33 @@ export async function render(root, app) {
       </div>`;
   }
 
+  // ---------- v8: light sync file (phone ↔ Mac) — text only, merges newer-wins ----------
+  let syncMsg = null;
+  function syncCard() {
+    const last = app.settings.lastSyncFrom;
+    const folder = backup.supportsFolderBackup() && app.settings.backupDirName;
+    return html`<h2 class="card-title">${raw(icons.archive)} Move to another device</h2>
+      <p class="small">Studying on your phone and your Mac? Send a small <b>sync file</b> from one and open it on the other. It has your entries’ transcripts and feedback, cards, lesson progress, targets, practice, reads, listening log and settings — <b>no recordings</b> and never your API key.</p>
+      <div class="btn-row"><button class="btn btn-primary" data-syncexport>Make a sync file</button>
+        <label class="btn btn-secondary file-btn">Open a sync file<input type="file" accept="application/json,.json" data-syncimport hidden></label></div>
+      <p class="muted small">Opening one <b>merges</b>: for each entry or card, the newer copy wins; nothing on this device is deleted. Recordings stay on the device that made them (export a full backup to move those).</p>
+      ${folder ? html`<div class="tools-sub"><p class="tools-sub-title">Through your backup folder</p>
+          <p class="small muted">Saves <code>hanashi-nikki-sync.json</code> in “${app.settings.backupDirName}” — if that folder is in iCloud Drive or Dropbox, your other device can open it.</p>
+          <div class="btn-row"><button class="btn btn-secondary" data-synctofolder>Save to folder</button><button class="btn btn-ghost" data-syncfromfolder>Merge from folder</button></div></div>` : ''}
+      ${last?.at ? html`<p class="small muted" data-synclast>Last merged ${ago(last.at)}${last.device ? ` · from ${last.device}` : ''}.</p>` : ''}
+      ${syncMsg ? html`<p class="small sync-msg ${syncMsg.kind === 'error' ? 'warn-text' : ''}" data-syncmsg role="status">${syncMsg.text}</p>` : ''}`;
+  }
+  // ---------- v8: get ready for offline ----------
+  let offMsg = null, offBusy = false;
+  function offlineCard() {
+    return html`<h2 class="card-title">Offline</h2>
+      <p class="small">Going somewhere without signal? This saves tomorrow’s lesson audio and writes 2 graded reads now, so they work offline. Review cards and the diary always work offline.</p>
+      <button class="btn btn-secondary btn-wide" data-offprep ${offBusy ? raw('disabled') : ''}>${offBusy ? 'Getting ready…' : 'Get ready for offline'}</button>
+      <p class="muted small">Uses up to 20 of Gemini’s free voice requests (the free voice quota is small — lessons need some live) and 2 text requests. Best on Wi-Fi.</p>
+      <label class="check small"><input type="checkbox" data-offauto ${app.settings.offlineAutoWifi ? 'checked' : ''}> <span>Do it by itself once a day on Wi-Fi <span class="muted">(Android; iPhone doesn’t tell apps about Wi-Fi)</span></span></label>
+      ${offMsg ? html`<div class="small" data-offmsg role="status">${offMsg.text ? html`<p>${offMsg.text}</p>` : ''}${offMsg.lines ? html`<ul class="off-lines">${offMsg.lines.map((l) => html`<li class="${l.ok ? 'ok' : 'no'}"><span aria-hidden="true">${l.ok ? '✓' : '·'}</span> ${l.text}</li>`)}</ul>` : ''}</div>` : ''}`;
+  }
+
   function ankiCard() {
     const lang = currentLang(app);
     const newForAnki = anki.selectCards(anki.langCards(app), { target: 'anki', lang }).length;
@@ -121,7 +148,7 @@ export async function render(root, app) {
       <header class="page-head"><div><p class="eyebrow">Settings</p><h1 lang="ja">設定</h1></div><a class="btn btn-secondary btn-small" href="#/help" data-helplink>What’s what?</a></header>
 
       <nav class="tools-toc small" aria-label="Settings sections">
-        <a href="#set-gemini" data-jump>Gemini</a><a href="#set-voice" data-jump>Voice</a><a href="#set-backup" data-jump>Backups</a><a href="#set-anki" data-jump>Anki</a><a href="#set-lang" data-jump>Language</a><a href="#set-remind" data-jump>Reminders</a><a href="#set-data" data-jump>Data</a>
+        <a href="#set-gemini" data-jump>Gemini</a><a href="#set-voice" data-jump>Voice</a><a href="#set-backup" data-jump>Backups</a><a href="#set-sync" data-jump>Other device</a><a href="#set-offline" data-jump>Offline</a><a href="#set-anki" data-jump>Anki</a><a href="#set-lang" data-jump>Language</a><a href="#set-remind" data-jump>Reminders</a><a href="#set-data" data-jump>Data</a>
       </nav>
 
       <section class="card" id="set-gemini">
@@ -174,6 +201,8 @@ export async function render(root, app) {
           : 'Replies use your device’s built-in Japanese voice (free, works offline).'}</p>
       </section>
 
+      <section class="card" id="set-feedback" data-fbprefs></section>
+
       <section class="card" id="set-sound" data-sound-card>
         <h2 class="card-title">${raw(icons.speaker)} Sound</h2>
         <label class="check"><input type="checkbox" data-sfx ${s.sfx === false ? '' : 'checked'}> Sound effects (right / wrong, finishing a lesson…)</label>
@@ -184,6 +213,10 @@ export async function render(root, app) {
       </section>
 
       <section class="card" id="set-backup" data-backup-card>${backupCard()}</section>
+
+      <section class="card" id="set-sync" data-sync-card>${syncCard()}</section>
+
+      <section class="card" id="set-offline" data-offline-card>${offlineCard()}</section>
 
       <section class="card" id="set-anki" data-anki-card>${ankiCard()}</section>
 
@@ -232,6 +265,14 @@ export async function render(root, app) {
   const repaint = (sel, fn) => { const c = root.querySelector(sel); if (c) c.innerHTML = String(fn()); };
   const repaintBackup = () => repaint('[data-backup-card]', backupCard);
   const repaintAnki = () => repaint('[data-anki-card]', ankiCard);
+  const repaintSync = () => repaint('[data-sync-card]', syncCard);
+  const repaintOffline = () => repaint('[data-offline-card]', offlineCard);
+  async function afterMerge(r) {
+    syncMsg = { kind: 'ok', text: r.text };
+    s = app.settings;
+    app.toast(r.text);
+    paint();
+  }
 
   async function refreshStorage() {
     const el = root.querySelector('[data-storage]');
@@ -269,6 +310,17 @@ export async function render(root, app) {
     el.textContent = text;
     el.className = `key-status small ${kind || ''}`;
   }
+
+  // v8: feedback options (try it first / narrow focus / practice feedback style / pitch scores) — shared panel
+  let fbMod = null;
+  function fillFbPrefs() {
+    const box = root.querySelector('[data-fbprefs]');
+    if (!box || box.childElementCount) return;
+    const go = (m) => { fbMod = m; box.innerHTML = String(m.prefsPanel(app, { open: true, title: 'Feedback' })); m.bindPrefs(box, app); };
+    if (fbMod) go(fbMod); else import('./feedback-prefs.js').then(go).catch((e) => console.warn('feedback options skipped', e));
+  }
+  new MutationObserver(() => fillFbPrefs()).observe(root, { childList: true });
+  fillFbPrefs();
 
   root.addEventListener('click', async (ev) => {
     const jump = ev.target.closest('[data-jump]');
@@ -343,6 +395,36 @@ export async function render(root, app) {
       const ok = await app.db.requestPersist();
       app.toast(ok ? 'Storage is now persistent — the browser won’t clear it automatically.' : 'The browser didn’t grant persistent storage. Installing to the home screen and using the app regularly helps; export backups too.', { kind: ok ? 'info' : 'warn' });
       refreshStorage();
+    } else if (b.matches('[data-syncexport]')) {
+      b.disabled = true; b.textContent = 'Preparing…';
+      try { const r = await backup.downloadSyncFile(app); syncMsg = r.cancelled ? null : { kind: 'ok', text: `Saved ${r.name} (${r.sizeText}). Open it on your other device: Settings → Move to another device → Open a sync file.` }; }
+      catch (e) { syncMsg = { kind: 'error', text: `Couldn’t make the file: ${e?.message || e}` }; }
+      repaintSync();
+    } else if (b.matches('[data-synctofolder]')) {
+      try { const r = await backup.syncToFolder(app); syncMsg = r.ok ? { kind: 'ok', text: `Saved ${r.name} in your backup folder.` } : { kind: 'error', text: r.reason === 'permission' ? 'The browser didn’t allow writing to the folder.' : 'Choose a backup folder first.' }; }
+      catch (e) { syncMsg = { kind: 'error', text: `Couldn’t save: ${e?.message || e}` }; }
+      repaintSync();
+    } else if (b.matches('[data-syncfromfolder]')) {
+      try {
+        const r = await backup.syncFromFolder(app);
+        if (r.ok) { await afterMerge(r); return; }
+        syncMsg = { kind: 'error', text: r.reason === 'no_file' ? 'No hanashi-nikki-sync.json in that folder yet — save one from your other device first.' : r.reason === 'permission' ? 'The browser didn’t allow reading the folder.' : 'Choose a backup folder first.' };
+      } catch (e) { syncMsg = { kind: 'error', text: `Merge failed: ${e?.message || e}` }; }
+      repaintSync();
+    } else if (b.matches('[data-offprep]')) {
+      if (offBusy) return;
+      offBusy = true; offMsg = { text: 'Getting ready…' }; repaintOffline();
+      try {
+        const P = await import('../offline-pack.js');
+        if (navigator.onLine === false) offMsg = { text: 'You’re offline now — here’s what already works:', lines: await P.offlineStatus(app) };
+        else {
+          const r = await P.getReadyOffline(app, { onProgress: (p) => { offMsg = { text: p.phase === 'audio' ? `Saving lesson audio ${p.done}/${p.total}…` : p.phase === 'reads' ? `Writing read ${p.done + 1} of ${p.total}…` : '' }; const el = root.querySelector('[data-offmsg]'); if (el && offMsg.text) el.textContent = offMsg.text; } });
+          const notes = [r.audio.skipped && P.skipReason(r.audio.skipped), r.reads.skipped && r.reads.skipped !== 'enough' && P.skipReason(r.reads.skipped),
+            r.audio.generated ? `Used ${r.audio.generated} free Gemini voice requests.` : ''].filter(Boolean);
+          offMsg = { text: notes.join(' '), lines: r.lines };
+        }
+      } catch (e) { offMsg = { text: `Couldn’t finish: ${e?.message || e}` }; }
+      offBusy = false; repaintOffline();
     } else if (b.matches('[data-export]')) {
       b.disabled = true; b.textContent = 'Preparing backup…';
       try {
@@ -474,10 +556,19 @@ export async function render(root, app) {
       app.emit('cards');
       app.toast(t.checked ? 'Cards in Anki are now left to Anki.' : 'All cards are reviewed in the app again.');
     }
+    else if (t.matches('[data-offauto]')) {
+      await app.setSetting('offlineAutoWifi', t.checked); s = app.settings;
+    }
+    else if (t.matches('[data-syncimport]') && t.files?.[0]) {
+      try { await afterMerge(await backup.importSyncFile(app, t.files[0])); }
+      catch (e) { syncMsg = { kind: 'error', text: e?.message || String(e) }; repaintSync(); }
+      t.value = '';
+    }
     else if (t.matches('[data-import]') && t.files?.[0]) {
       const f = t.files[0];
       try {
         const data = JSON.parse(await f.text());
+        if (data?.kind === 'sync') { await afterMerge(await backup.importSyncData(app, data)); t.value = ''; return; } // a sync file picked here: merge it
         const r = await app.db.importAll(data);
         await app.reloadAll();
         app.toast(`Imported ${r.entries} entries, ${r.sessions || 0} practice sessions, ${r.cards} cards.`);
@@ -500,7 +591,7 @@ export async function render(root, app) {
   // Live status: backups made at boot (auto) or cards created while Settings is open.
   const offs = [
     app.on('cards', () => { if (!ankiBusy) repaintAnki(); }),
-    app.on('settings', ({ key } = {}) => { if (key === 'lastAutoBackupAt' || key === 'backupDirName' || key === 'lastExportAt') repaintBackup(); }),
+    app.on('settings', ({ key } = {}) => { if (key === 'lastAutoBackupAt' || key === 'backupDirName' || key === 'lastExportAt') { repaintBackup(); repaintSync(); } }),
   ];
   return () => offs.forEach((off) => off());
 }

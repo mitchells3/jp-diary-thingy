@@ -89,6 +89,8 @@ export const CORRECTION_TYPES = ['grammar', 'particle', 'conjugation', 'vocab', 
 /** v7 (Feedback, additive): optional corrections[].severity. Old analyses without it still render (the UI infers one). */
 export const CORRECTION_SEVERITIES = ['major', 'minor', 'style'];
 export const PRON_CATEGORIES = ['long_vowel', 'sokuon', 'n', 'r', 'tsu_su', 'vowel', 'devoicing', 'other'];
+/** v8 Pedagogy (additive): optional confidence on pronunciation / pitch notes — the UI labels them "AI guess". */
+export const NOTE_CONFIDENCES = ['high', 'medium', 'low'];
 export const TARGET_KINDS = ['grammar', 'word', 'expression'];
 export const CARD_KINDS = ['correction', 'vocab', 'pronunciation', 'pitch'];
 
@@ -277,6 +279,7 @@ export const ANALYSIS_SCHEMA = {
           issue: str('What was heard, in English.'),
           tip: str('How to fix it, in English.'),
           category: { type: 'string', enum: PRON_CATEGORIES },
+          confidence: { type: 'string', enum: NOTE_CONFIDENCES, description: 'How sure you are you really heard this: high | medium | low.' },
         },
         required: ['time', 'word', 'reading', 'issue', 'tip', 'category'],
       },
@@ -292,6 +295,7 @@ export const ANALYSIS_SCHEMA = {
           expected: str('Tokyo standard H/L per mora + type, e.g. "LHH (heiban)".'),
           heard: str('What the learner produced, e.g. "HLL (atamadaka)".'),
           tip: str('English tip.'),
+          confidence: { type: 'string', enum: NOTE_CONFIDENCES, description: 'How sure you are: high | medium | low.' },
         },
         required: ['time', 'word', 'reading', 'expected', 'heard', 'tip'],
       },
@@ -393,7 +397,7 @@ Rules:
 3. corrections: only REAL errors (grammar, particles, conjugation, vocabulary, word choice, register mismatch). Do not "correct" natural variants or casual-but-correct speech; do not list fillers as corrections. sentenceIndex refers to the transcript array. original = the fragment exactly as in the transcript; corrected = minimal fix; explanation = one or two short English sentences on why. severity = major (changes the meaning or is clearly ungrammatical: wrong particle, conjugation or word), minor (an understandable slip), or style (correct, but a native would say it differently).
 4. naturalRewrite: the whole entry as a native speaker would naturally say it, keeping the learner's content, meaning and register (plain vs polite); do not add new ideas. translation: natural English of what the learner meant.
 5. pronunciation: only issues you actually HEAR, each with its time. Typical learner issues: long vowels shortened/lengthened (long_vowel), small っ missing or added (sokuon), ん (n), r-sounds (r), つ/す confusion (tsu_su), vowel quality (vowel), vowel devoicing e.g. です/します (devoicing). If pronunciation is good, return an empty array. Never invent issues to fill the list.
-6. pitchAccent: Tokyo standard accent. Only words where you clearly heard a non-standard pattern, with time. expected/heard as H/L per mora plus the type name (heiban, atamadaka, nakadaka, odaka), e.g. expected "LHH (heiban)", heard "HLL (atamadaka)". If unsure, leave it out.
+6. pitchAccent: Tokyo standard accent. Only words where you clearly heard a non-standard pattern, with time. expected/heard as H/L per mora plus the type name (heiban, atamadaka, nakadaka, odaka), e.g. expected "LHH (heiban)", heard "HLL (atamadaka)". If unsure, leave it out. confidence (pronunciation and pitchAccent items) = how sure you are you really heard it: high only when it is unmistakable; judging pitch from audio is hard, so use low or medium unless it is very clear.
 7. fluency: list each filler with its time and the text heard; fillerCount = total fillers heard. The comment must cite the measured numbers (speaking rate, speech ratio, long pauses with their times) and say what they mean for a ${level} speaker.
 8. scores: integers 0-100 calibrated for an ${level} learner speaking spontaneously. 50 = typical ${level} learner, 70 = clearly above level, 85+ = near-native for this aspect, below 40 = hard to understand. Do NOT inflate. Pitch-accent and pronunciation scores reflect what you heard; fluency should agree with the measured metrics.
 9. strengths: 1-4 specific things done well. summary: 2-4 English sentences, honest and encouraging. focusNext: ONE concrete, doable thing to practise tomorrow.
@@ -619,6 +623,7 @@ export function normaliseAnalysis(raw, { model = '', durationSec } = {}) {
       issue: text(p.issue),
       tip: text(p.tip),
       category: enumOr(p.category, PRON_CATEGORIES, 'other'),
+      ...(enumOr(p.confidence, NOTE_CONFIDENCES, '') ? { confidence: enumOr(p.confidence, NOTE_CONFIDENCES, '') } : {}),
     }))
     .sort(byTime);
 
@@ -631,6 +636,7 @@ export function normaliseAnalysis(raw, { model = '', durationSec } = {}) {
       expected: text(p.expected),
       heard: text(p.heard),
       tip: text(p.tip),
+      ...(enumOr(p.confidence, NOTE_CONFIDENCES, '') ? { confidence: enumOr(p.confidence, NOTE_CONFIDENCES, '') } : {}),
     }))
     .sort(byTime);
 
@@ -685,6 +691,8 @@ export function normaliseAnalysis(raw, { model = '', durationSec } = {}) {
   return {
     version: 1,
     model: text(model) || text(raw.model),
+    // v8 Pedagogy: when this feedback was made (fresh feedback starts in "try it first" mode)
+    analyzedAt: Date.now(),
     transcript,
     corrections,
     naturalRewrite: text(raw.naturalRewrite),

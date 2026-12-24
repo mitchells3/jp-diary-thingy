@@ -23,8 +23,10 @@ const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return nu
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 let prefetchRunning = false; // one prefetch run per page (module-level: survives re-renders of Today)
 const STATE_ICON = { done: icons.check, skipped: '<span aria-hidden="true">–</span>', na: '<span aria-hidden="true">·</span>',
-  partial: '<span class="daily-half" aria-hidden="true"></span>', todo: '<span class="daily-open" aria-hidden="true"></span>' };
-const STATE_WORD = { done: 'done', skipped: 'skipped today', na: 'nothing to do today', partial: 'started', todo: 'to do' };
+  partial: '<span class="daily-half" aria-hidden="true"></span>', todo: '<span class="daily-open" aria-hidden="true"></span>',
+  later: '<span class="daily-later" aria-hidden="true">＋</span>' };
+const STATE_WORD = { done: 'done', skipped: 'skipped today', na: 'nothing to do today', partial: 'started', todo: 'to do', later: 'not part of today’s time, optional' };
+const BUDGET_LABEL = { 5: '5 min', 15: '15 min', 30: '30+ min' };
 
 const RING_R = 70;
 const RING_C = 2 * Math.PI * RING_R;
@@ -116,6 +118,7 @@ export async function render(root, app) {
     <div class="quiet-row"><button type="button" class="quiet-toggle" data-quiet aria-pressed="false"></button>
       <button type="button" class="btn btn-ghost btn-small quiet-suggest" data-quietsuggest hidden>Can’t talk right now? Type it instead</button></div>
 
+    <div data-bench></div>
     <a class="card lesson-nudge" data-lnudge href="#/lessons" hidden></a>
 
     <section class="card pipeline" data-pipeline hidden aria-live="polite">
@@ -301,12 +304,20 @@ export async function render(root, app) {
   });
 
   // ---------- today's lesson nudge (授業; dynamic import so a lesson problem can never break Today) ----------
+  async function paintBenchNudge() {
+    const el = $('[data-bench]');
+    if (!el) return;
+    try { el.innerHTML = (await import('./benchmark.js')).benchmarkNudgeHtml(app) || ''; } catch (e) { console.warn('benchmark nudge skipped', e?.message || e); }
+  }
+  paintBenchNudge();
+
   async function paintLessonNudge() {
     const el = $('[data-lnudge]');
     if (!el) return;
     let sum = null;
     try { sum = await (await import('./lessons.js')).todaySummary(app); } catch (e) { console.warn('lesson nudge skipped', e?.message || e); }
     if (!el.isConnected) return;
+    try { dailyMod = dailyMod || await import('../daily.js'); if (dailyMod.budgetToday(app.settings, today) === 5) sum = null; } catch { /* */ } // v8: not on a 5-minute day
     if (!sum) { el.hidden = true; return; }
     const what = [sum.grammar[0] ? html`<b lang="ja">${sum.grammar[0]}</b>` : '', sum.words ? `${sum.words} words` : ''].filter(Boolean);
     el.innerHTML = String(html`<span class="ln-badge" lang="ja" aria-hidden="true">授業</span>
@@ -332,6 +343,8 @@ export async function render(root, app) {
       now: Date.now(), listenLog: app.langListenLog(), readings: app.langReadings(), pronStats: app.settings.pronStats,
       mixedAvailable, skip: dailyMod.skippedToday(app.settings.dailySkip, today), hasKey: !!app.settings.apiKey, online: navigator.onLine !== false,
       quiet: quietOn(app.settings, today), quietChars: minChars(),
+      budget: dailyMod.budgetToday(app.settings, today), sessions: app.langSessions ? app.langSessions() : [], // v8 time box
+      watchLeft: await import('./listen-core.js').then((L) => L.weeklyListening?.(app.langListenLog(), today, { goalMin: app.settings.watchGoalMin })?.left || 0, () => 0),
     });
     return { d, items };
   }
@@ -348,25 +361,38 @@ export async function render(root, app) {
     const open = lsGet(DAILY_OPEN_KEY) === '1';
     const n = sum.next;
     el.classList.toggle('all-done', sum.allDone);
+    const bud = dailyMod.budgetToday(app.settings, today);
+    const est = dailyMod.dayEstimate(items);
     el.innerHTML = String(html`<div class="daily-bar">
         <button type="button" class="daily-count" data-dtoggle aria-expanded="${open ? 'true' : 'false'}" aria-controls="daily-list"
-          aria-label="${`Today’s checklist: ${sum.done} of ${sum.total} done. ${open ? 'Hide' : 'Show'} the list`}">
-          <span class="daily-num"><b>${sum.done}</b>/${sum.total}</span><span class="daily-chev" aria-hidden="true">${raw(icons.chevR)}</span></button>
+          aria-label="${`Today’s checklist (${BUDGET_LABEL[bud]} today): ${sum.done} of ${sum.total} done. ${open ? 'Hide' : 'Show'} the list`}">
+          <span class="daily-stack"><span class="daily-num"><b>${sum.done}</b>/${sum.total}</span><span class="daily-budtag" data-dbudtag>${BUDGET_LABEL[bud]}</span></span><span class="daily-chev" aria-hidden="true">${raw(icons.chevR)}</span></button>
         ${n && !sum.allDone ? html`<a class="btn btn-primary daily-next" data-dnext="${n.id}" href="${n.href}">
             <span class="daily-next-main">Next: ${n.label}</span>${n.minutes ? html`<span class="daily-next-min">${n.minutes} min</span>` : ''}</a>`
           : html`<p class="daily-done" data-ddone role="status"><span aria-hidden="true">🎉</span> All done! <span lang="ja">お疲れさま</span></p>
             ${n ? html`<a class="btn btn-ghost btn-small daily-bonus" data-dnext="${n.id}" href="${n.href}" aria-label="${`Bonus: ${n.label}`}">+ ${n.href.includes('mixed') ? 'Mixed' : n.href.includes('sounds') ? 'Sounds' : n.label}</a>` : ''}`}
       </div>
-      <ol id="daily-list" class="daily-list" data-dlist ${open ? '' : raw('hidden')}>
+      <div id="daily-list" data-dlist ${open ? '' : raw('hidden')}>
+      <div class="daily-budget" role="group" aria-label="How long today?">
+        <span class="daily-budget-q small">How long today?</span>
+        ${dailyMod.BUDGETS.map((m) => html`<button type="button" class="pf-chip daily-bchip" data-dbudget="${m}" aria-pressed="${m === bud ? 'true' : 'false'}">${BUDGET_LABEL[m]}</button>`)}
+        <span class="daily-est small muted" data-dest>${sum.allDone ? 'done for today' : `≈ ${est} min left${est > bud && bud < 30 ? ' (a bit over)' : ''}`}</span>
+      </div>
+      <ol class="daily-list">
         ${items.map((it) => html`<li class="daily-row is-${it.state}${it.optional ? ' is-optional' : ''}" data-drow="${it.id}">
           <span class="daily-ico" aria-hidden="true">${raw(STATE_ICON[it.state] || '')}</span>
           <a class="daily-link" href="${it.href}" data-dgo="${it.id}"><span class="daily-label">${it.label}${it.optional ? html` <span class="daily-opt">optional</span>` : ''}</span>
             <span class="daily-detail small muted">${it.detail}<span class="sr-only">, ${STATE_WORD[it.state] || ''}</span></span></a>
           ${it.minutes && !['done', 'na', 'skipped'].includes(it.state) ? html`<span class="daily-min small muted">${it.minutes} min</span>` : ''}
-          ${it.canSkip && it.state !== 'done' && it.state !== 'na' ? html`<button type="button" class="daily-skip" data-dskip="${it.id}">${it.state === 'skipped' ? 'Undo' : 'Skip'}</button>` : ''}
+          ${it.state === 'later' ? html`<span class="daily-min small muted">if you like</span>` : ''}
+          ${it.canSkip && it.state !== 'done' && it.state !== 'na' && it.state !== 'later' ? html`<button type="button" class="daily-skip" data-dskip="${it.id}">${it.state === 'skipped' ? 'Undo' : 'Skip'}</button>` : ''}
         </li>`)}
-      </ol>`);
+      </ol>
+      <div class="daily-off"><button type="button" class="btn btn-ghost btn-small daily-offbtn" data-offprep>${raw(icons.archive || '')} Get ready for offline</button>
+        <div class="daily-offstat small" data-offstat aria-live="polite"></div></div>
+      </div>`);
     el.hidden = false;
+    paintOffStat();
     if (sum.allDone && app.settings.dailyCelebrated !== today) {
       app.setSetting('dailyCelebrated', today).catch?.(() => {});
       // the diary pipeline just played 'complete' itself — don't double it
@@ -392,6 +418,15 @@ export async function render(root, app) {
       b.setAttribute('aria-label', b.getAttribute('aria-label').replace(/(Hide|Show) the list/, open ? 'Hide the list' : 'Show the list'));
       return;
     }
+    const bb = t.closest('[data-dbudget]');
+    if (bb) {
+      dailyMod = dailyMod || await import('../daily.js');
+      await app.setSetting('dayBudget', dailyMod.setBudget(Number(bb.dataset.dbudget), today));
+      try { SFX?.play('tap', { app }); } catch { /* */ }
+      paintLessonNudge();
+      return; // the 'settings' event repaints
+    }
+    if (t.closest('[data-offprep]')) { runOffline(); return; }
     const sk = t.closest('[data-dskip]');
     if (sk) {
       dailyMod = dailyMod || await import('../daily.js');
@@ -437,13 +472,54 @@ export async function render(root, app) {
         onBudget: (b) => lsSet(PREFETCH_KEY, JSON.stringify({ date: b.date, n: b.n, stopped: b.stopped })) });
     } catch (e) { console.warn('prefetch stopped', e?.message || e); } finally { prefetchRunning = false; }
   }
+  // ---------- v8 "Get ready for offline" (js/offline-pack.js): tomorrow's lesson audio + 2 reads; shows what's ready ----------
+  let offState = null; // { busy, text, lines }
+  function paintOffStat() {
+    const el = $('[data-offstat]'); const btn = $('[data-offprep]');
+    if (!el) return;
+    if (btn) { btn.disabled = !!offState?.busy; btn.setAttribute('aria-busy', offState?.busy ? 'true' : 'false'); }
+    if (!offState) { el.innerHTML = ''; return; }
+    el.innerHTML = String(html`${offState.text ? html`<p class="muted">${offState.text}</p>` : ''}
+      ${offState.lines ? html`<ul class="off-lines">${offState.lines.map((l) => html`<li class="${l.ok ? 'ok' : 'no'}" data-off="${l.id}"><span aria-hidden="true">${l.ok ? '✓' : '·'}</span> ${l.text}</li>`)}</ul>` : ''}`);
+  }
+  async function runOffline({ auto = false } = {}) {
+    if (offState?.busy || ctrl || app.isRecording) return;
+    let P;
+    try { P = await import('../offline-pack.js'); } catch { return; }
+    if (!auto && navigator.onLine === false) { offState = { text: 'You’re offline now — here’s what already works:', lines: await P.offlineStatus(app) }; paintOffStat(); return; }
+    offState = { busy: true, text: 'Getting ready…' }; paintOffStat();
+    try {
+      const r = await P.getReadyOffline(app, { onProgress: (p) => {
+        if (!alive) return;
+        offState = { busy: p.phase !== 'done', text: p.phase === 'audio' ? `Saving lesson audio ${p.done}/${p.total}…` : p.phase === 'reads' ? `Writing read ${p.done + 1} of ${p.total} (about 30 s each)…` : '' };
+        paintOffStat();
+      } });
+      const notes = [r.audio.skipped && P.skipReason(r.audio.skipped), r.reads.skipped && r.reads.skipped !== 'enough' && P.skipReason(r.reads.skipped),
+        r.audio.stopped ? 'Gemini’s free voice limit stopped the audio early — the rest will use your device voice.' : '',
+        r.audio.generated ? `Used ${r.audio.generated} of today’s free Gemini voice requests (max ${P.OFFLINE_LINES_MAX} here).` : ''].filter(Boolean);
+      offState = { busy: false, text: notes.join(' '), lines: r.lines };
+    } catch (e) {
+      offState = { busy: false, text: `Couldn’t finish: ${e?.message || e}` };
+    }
+    if (alive) paintOffStat();
+  }
+  // Optional: once a day on Wi-Fi (Settings → "Get ready for offline automatically", Android Chrome reports Wi-Fi)
+  async function maybeAutoOffline() {
+    if (!alive || !app.settings.offlineAutoWifi || navigator.onLine === false) return;
+    const P = await import('../offline-pack.js').catch(() => null);
+    if (!P?.onWifi(navigator.connection)) return;
+    const last = Number(app.settings.offlineReadyAt) || 0;
+    if (last && localDateStr(new Date(last)) === today) return;
+    runOffline({ auto: true });
+  }
+
   ensureDailyCss();
   let prefetchTimer = 0;
-  paintDaily().then(() => { if (alive) prefetchTimer = setTimeout(() => { if (alive) idleId = ric(() => idlePrefetch()); }, window.__hnPrefetchDelayMs ?? 8000); });
+  paintDaily().then(() => { if (alive) prefetchTimer = setTimeout(() => { if (alive) idleId = ric(() => { idlePrefetch(); maybeAutoOffline(); }); }, window.__hnPrefetchDelayMs ?? 8000); });
   offs.push(() => clearTimeout(prefetchTimer));
   const repaintDaily = () => { if (!ctrl && alive) paintDaily(); };
   offs.push(app.on('lessons', repaintDaily), app.on('cards', repaintDaily), app.on('listen', repaintDaily), app.on('readings', repaintDaily),
-    app.on('online', repaintDaily), app.on('settings', ({ key } = {}) => { if (['dailySkip', 'pronStats', 'apiKey', 'dailyChecklist', 'minSeconds', 'reviewInAnki', 'quietMode', 'level'].includes(key)) repaintDaily(); }));
+    app.on('online', repaintDaily), app.on('settings', ({ key } = {}) => { if (['dailySkip', 'pronStats', 'apiKey', 'dailyChecklist', 'minSeconds', 'reviewInAnki', 'quietMode', 'level', 'dayBudget', 'lessonMinutes'].includes(key)) repaintDaily(); }));
 
   paintPrompt(); paintStreak(); paintList(); paintBackup(); paintLessonNudge(); paintQuiet();
   offs.push(mountOffline($('[data-offline]'), app, 'today', { onChange: () => { if (alive !== false) paintQuiet(); } }));

@@ -9,7 +9,10 @@ import { statusPill } from './common.js';
 import { createRepeatHost, splitSentences, stopAllRepeats } from '../repeat.js';
 import { contrastForNote } from '../content/ja-pairs.js';
 import { createTutorHost, diffRows, severityTag } from './tutor.js';
-import { chunkDiff, attachCorrections, correctionSpans, rankPronunciation, inferSeverity, SEVERITY_LABEL } from '../feedback.js';
+import { chunkDiff, attachCorrections, correctionSpans, rankPronunciation, inferSeverity, SEVERITY_LABEL,
+  feedbackPrefs, selectTryFirst, tryFirstActive, selfFixKey, selfFixSummary, localSelfFix, recordSelfFix, selfFixCardSpec,
+  findFixCard, strengthenCard, focusKeys, narrowCorrections, noteKey, noteConfidence, splitFlagged } from '../feedback.js';
+import { prefsPanel, bindPrefs } from './feedback-prefs.js';
 
 // Sound effects (lazy; silent if js/sfx.js can't load).
 let SFX = null;
@@ -72,17 +75,50 @@ function moraPattern(s) {
   return html`<span class="mora" role="img" aria-label="${d.label}">${[...m[0]].map((c) => html`<i class="${c === 'H' ? 'hi' : 'lo'}"></i>`)}</span><span class="mora-kanji" lang="ja" aria-hidden="true">${d.kanji}</span>${rest ? html`<span class="pattern-text">${rest}</span>` : ''}<button type="button" class="mora-play" data-melody="${d.pattern}" aria-label="Play the melody: ${d.words}">♪</button>`;
 }
 
-function scoreBars(scores) {
-  const avg = averageScore(scores);
+function scoreBars(scores, { showPitch = false } = {}) {
+  // v8: pitch-accent scores are hidden by default (unreliable from a phone recording) and left out of "overall"
+  const shown = SCORE_LABELS.filter(([k]) => showPitch || k !== 'pitchAccent');
+  const avg = averageScore(showPitch ? scores : Object.fromEntries(Object.entries(scores || {}).filter(([k]) => k !== 'pitchAccent')));
   return html`<div class="scores">
     <div class="score-overall"><span class="score-big">${avg ?? '—'}</span><span class="muted">overall</span></div>
-    <ul class="score-bars">${SCORE_LABELS.map(([k, en, ja]) => {
+    <ul class="score-bars">${shown.map(([k, en, ja]) => {
       const v = Math.max(0, Math.min(100, Math.round(Number(scores?.[k]) || 0)));
       return html`<li><span class="score-name">${en} <span lang="ja" class="muted">${ja}</span></span>
         <span class="bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${v}" aria-label="${en}"><span style="width:${v}%"></span></span>
         <span class="score-val">${v}</span></li>`;
-    })}</ul></div>`;
+    })}</ul></div>${showPitch ? '' : html`<p class="small muted score-note">Scores are AI estimates — one entry can swing ±10. Trends shows the smoothed picture.</p>`}`;
 }
+
+/** v8: "AI guess" label + confidence + "This is wrong" on a pronunciation / pitch note. */
+function aiGuess(kind, p) {
+  const conf = noteConfidence(kind, p);
+  return html`<p class="ai-guess small"><span class="ai-guess-tag conf-${conf}" title="Gemini judged this from your recording — it can be wrong">AI guess · ${conf} confidence</span>
+    <button type="button" class="link-btn small" data-noteflag="${noteKey(kind, p)}">This is wrong</button></p>`;
+}
+
+/** v8: a sentence with the wrong parts highlighted (try it first). marks: [{ text, n }] (n shown when > 1 mark). */
+function markWrong(sentence, marks) {
+  const s = String(sentence || '');
+  const ranges = [];
+  for (const m of marks) {
+    const o = String(m.text || '');
+    let k = o ? s.indexOf(o) : -1;
+    while (k >= 0 && ranges.some((r) => k < r.end && r.start < k + o.length)) k = s.indexOf(o, k + 1);
+    if (k >= 0) ranges.push({ start: k, end: k + o.length, n: m.n });
+  }
+  ranges.sort((x, y) => x.start - y.start);
+  const many = marks.length > 1;
+  const out = [];
+  let pos = 0;
+  for (const r of ranges) {
+    out.push(html`${s.slice(pos, r.start)}<mark class="tf-mark">${s.slice(r.start, r.end)}${many ? html`<sup class="tf-n">${r.n}</sup>` : ''}</mark>`);
+    pos = r.end;
+  }
+  out.push(html`${s.slice(pos)}`);
+  return out;
+}
+const TF_ICON = { right: '✓', close: '△', wrong: '✗' };
+const TF_LABEL = { right: 'You fixed it yourself', close: 'Nearly — here’s the full fix', wrong: 'Not yet — here’s the fix' };
 
 function describeRate(r) {
   if (!(r > 0)) return '';
@@ -209,6 +245,22 @@ export async function render(root, app, id) {
       <div data-cmpdetail>${detail}</div>
     </section>`;
   }
+  // v8 Pedagogy: try it first (self-correction before the fix is shown), narrow focus, AI-note flags
+  const sfDraft = {}, sfErr = {}, sfSelf = {};
+  let sfBusy = null, sfCtrl = null, sfAuto = 0, showNarrowHidden = false, prefsOpen = false;
+  const showFlagged = { pron: false, pitch: false };
+  app.loadAudio?.().catch(() => {}); // the recorder must be ready inside the tap (iOS)
+  const focusFor = () => focusKeys(entry.target?.ja);
+  /** Which corrections are flagged / hidden (narrow) and which go to try-first. */
+  function plan(a) {
+    const prefs = feedbackPrefs(app.settings);
+    const nar = narrowCorrections(a.corrections, { narrow: prefs.narrow, keys: focusFor() });
+    const shown = new Set(nar.shown);
+    const active = tryFirstActive(entry, app.settings);
+    const tf = active ? selectTryFirst(a.corrections).filter((ci) => shown.has(ci)) : [];
+    const sum = selfFixSummary(entry, tf);
+    return { prefs, shown, hidden: nar.hidden, tf: new Set(tf), sum, pending: new Set(active ? sum.pending : []) };
+  }
   const repeatSlot = (c) => (c?.corrected && String(c.corrected).trim()
     ? raw(repeats.slot(`c:${(entry.analysis?.corrections || []).indexOf(c)}:${c.corrected}`, { ja: c.corrected })) : '');
   function rewritePractice(text) {
@@ -218,6 +270,204 @@ export async function render(root, app, id) {
       <summary><span>Practise saying it</span> <span class="muted small">${sents.length} sentence${sents.length === 1 ? '' : 's'} · listen, then say each one</span></summary>
       <ol class="rpt-sents">${sents.map((ja, i) => html`<li><p lang="ja" class="rpt-sent">${ja}</p>${raw(repeats.slot(`r:${i}:${ja}`, { ja }))}</li>`)}</ol>
     </details>`;
+  }
+
+  /** One correction, shown in full (with the try-first verdict when there was one). */
+  function corrHtml(c, ci, sentence) {
+    const rec = entry.selfFix?.items?.[selfFixKey(c)];
+    const v = rec?.verdict;
+    const last = rec?.tries?.[rec.tries.length - 1];
+    return html`<div class="correction corr-${inferSeverity(c)} ${v ? `tf-done tf-${v}` : ''}" data-ci="${ci}">
+      ${v ? html`<p class="tf-verdict tf-${v}"><b>${TF_ICON[v]} ${rec.firstVerdict === 'right' && v === 'right' ? TF_LABEL.right : TF_LABEL[v]}</b>
+        ${last?.heard || last?.attempt ? html`<br><span class="small">You ${last.mode === 'voice' ? 'said' : last.mode === 'skip' ? 'skipped' : 'typed'}${last.mode === 'skip' ? '' : html`: <span lang="ja">「${last.heard || last.attempt}」</span>`}</span>` : ''}
+        ${rec.note ? html`<br><span class="small muted">${rec.note}</span>` : ''}${v !== 'right' ? html`<br><span class="small muted">Added to your review cards.</span>` : ''}</p>` : ''}
+      ${diffView(c.original, c.corrected)}
+      <p class="explain"><span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${corrFoot(c, sentence)}${repeatSlot(c)}</div>`;
+  }
+  /** "Can you fix this one?" — fix hidden until the learner has a go. */
+  function tryHtml(c, ci, n, many) {
+    const busy = sfBusy?.ci === ci ? sfBusy.phase : '';
+    const hasKey = !!app.settings.apiKey;
+    const self = sfSelf[ci];
+    if (self != null) {
+      return html`<div class="correction tf-item tf-self" data-tf="${ci}">
+        <p class="tf-q"><b>Compare with the fix</b> <span class="small muted">(no AI check ${hasKey ? 'right now' : 'without an API key'})</span></p>
+        <p class="small">You wrote: <span lang="ja">「${self}」</span></p>
+        ${diffView(c.original, c.corrected)}
+        <p class="tf-q small"><b>Did you get it?</b></p>
+        <div class="btn-row"><button class="btn btn-primary btn-small" data-tfself="right" data-ci="${ci}">✓ Yes, I had it</button>
+          <button class="btn btn-secondary btn-small" data-tfself="close" data-ci="${ci}">△ Partly</button>
+          <button class="btn btn-ghost btn-small" data-tfself="wrong" data-ci="${ci}">✗ No</button></div></div>`;
+    }
+    return html`<div class="correction tf-item corr-${inferSeverity(c)}" data-tf="${ci}">
+      <p class="tf-q"><b>Can you fix this one?</b>${many ? html` <span class="tf-n-label">${n}</span>` : ''} <span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ${severityTag(inferSeverity(c))}</p>
+      <p class="small muted">Look at the highlighted part. Say or type the sentence again, fixed — then you’ll see the answer.</p>
+      <div class="tf-row">
+        <input class="tf-input" type="text" lang="ja" autocomplete="off" autocapitalize="off" spellcheck="false" data-tfinput="${ci}" value="${sfDraft[ci] || ''}"
+          placeholder="Type it fixed (or just the fixed part)" aria-label="Your fixed version" ${busy ? 'disabled' : ''}>
+        <button type="button" class="btn btn-primary btn-small" data-tfcheck="${ci}" ${busy ? 'disabled' : ''}>Check</button>
+        ${hasKey ? html`<button type="button" class="btn btn-secondary btn-small tf-mic ${busy === 'recording' ? 'rec' : ''}" data-tfrec="${ci}" ${busy && busy !== 'recording' ? 'disabled' : ''}
+          aria-label="${busy === 'recording' ? 'Done — check what I said' : 'Say it fixed'}">${busy === 'recording' ? '■ Done' : '🎙 Say it'}</button>` : ''}
+      </div>
+      ${busy === 'starting' ? html`<p class="small muted tf-status" role="status">Opening the mic…</p>`
+        : busy === 'recording' ? html`<p class="small tf-status tf-live" role="status">Recording… say the whole sentence, fixed, then tap Done.</p>`
+        : busy === 'checking' ? html`<p class="small muted tf-status" role="status"><span class="spinner tiny" aria-hidden="true"></span> Checking…</p>` : ''}
+      ${sfErr[ci] ? html`<p class="small error-text tf-err" role="alert">${sfErr[ci]}</p>` : ''}
+      <button type="button" class="link-btn small tf-giveup" data-tfgiveup="${ci}" ${busy ? 'disabled' : ''}>Show me the fix</button>
+    </div>`;
+  }
+  function transcriptSection(a, P) {
+    const corrs = a.corrections || [];
+    const pendingList = [...P.pending];
+    const many = pendingList.length > 1;
+    const numOf = (ci) => pendingList.indexOf(ci) + 1;
+    const hiddenSet = new Set(P.hidden);
+    const visible = (ci) => !hiddenSet.has(ci) || showNarrowHidden;
+    const head = P.tf.size ? html`<div class="tf-head" data-tfhead>
+        <p><b>Try it first</b> · ${P.sum.done} of ${P.sum.total} done${P.sum.right ? html` · <span class="ok-text">${P.sum.right} fixed yourself</span>` : ''}</p>
+        ${P.pending.size ? html`<button type="button" class="link-btn small" data-tfreveal>Show all fixes</button>` : ''}</div>` : '';
+    const narrowNote = P.hidden.length ? html`<p class="small muted narrow-note" data-narrownote>Focus mode: ${P.hidden.length} smaller note${P.hidden.length === 1 ? '' : 's'} ${showNarrowHidden ? 'shown' : 'hidden'}.
+        <button type="button" class="link-btn small" data-narrowtoggle>${showNarrowHidden ? 'Hide them' : 'Show them'}</button></p>` : '';
+    const item = (c, ci, sentence) => {
+      if (!visible(ci)) return '';
+      return P.pending.has(ci) ? tryHtml(c, ci, numOf(ci), many) : corrHtml(c, ci, sentence);
+    };
+    const orphan = corrs.map((c, ci) => ({ c, ci })).filter(({ c }) => !(Number(c.sentenceIndex) >= 0 && Number(c.sentenceIndex) < a.transcript.length));
+    return html`<section class="card" data-transcript>
+      <h2 class="card-title">Transcript & corrections <span lang="ja" class="muted">書き起こし</span></h2>
+      ${P.pending.size ? '' : sevSummary(corrs.filter((_, ci) => visible(ci)))}
+      ${head}${narrowNote}
+      <ol class="transcript">${a.transcript.map((st, i) => {
+        const cs = corrs.map((c, ci) => ({ c, ci })).filter(({ c }) => Number(c.sentenceIndex) === i);
+        const marks = cs.filter(({ ci }) => P.pending.has(ci) && visible(ci)).map(({ c, ci }) => ({ text: c.original, n: numOf(ci) }));
+        return html`<li class="sentence">${seekBtn(st.start)}<div class="sentence-body"><p lang="ja" class="sentence-text">${marks.length ? markWrong(st.text, marks) : st.text}</p>
+          ${cs.map(({ c, ci }) => item(c, ci, st.text))}
+        </div></li>`;
+      })}</ol>
+      ${orphan.length ? html`<div class="orphans">${orphan.map(({ c, ci }) => item(c, ci, ''))}</div>` : ''}
+      ${prefsPanel(app, { show: ['tryFirst', 'narrow', 'pitch'], open: prefsOpen })}
+    </section>`;
+  }
+  /** Repaint just the transcript card (keeps the audio, chart and repeat controls). */
+  function paintTranscript() {
+    const card = root.querySelector('[data-transcript]');
+    if (!card || !entry.analysis) { paint(); return; }
+    const restore = captureFocus(root);
+    const tmp = document.createElement('div');
+    tmp.innerHTML = String(transcriptSection(entry.analysis, plan(entry.analysis)));
+    const next = tmp.firstElementChild;
+    if (next) card.replaceWith(next);
+    restore();
+    repeats.sync(root);
+  }
+
+  // ---------- try it first: checking ----------
+  const corrAt = (ci) => entry.analysis?.corrections?.[ci];
+  const sentenceOf = (c) => entry.analysis?.transcript?.[Number(c?.sentenceIndex)]?.text || '';
+  async function addFixCard(c) {
+    const ex = findFixCard(app.cards, c);
+    if (ex) {
+      const next = strengthenCard(ex);
+      await app.db.putCards([next]);
+      const i = app.cards.findIndex((x) => x.id === ex.id); if (i >= 0) app.cards[i] = next;
+      app.emit('cards');
+      return;
+    }
+    const made = await app.addLessonCards([selfFixCardSpec(c, sentenceOf(c))], entry.id);
+    if (made?.length) { // not a lesson card: it comes from the diary
+      const fixed = made.map((x) => ({ ...x, lessonId: null, selfFix: true }));
+      await app.db.putCards(fixed);
+      for (const f of fixed) { const i = app.cards.findIndex((x) => x.id === f.id); if (i >= 0) app.cards[i] = f; }
+      app.emit('cards');
+    }
+  }
+  async function applyVerdict(ci, v) {
+    const c = corrAt(ci);
+    if (!c) return;
+    sfBusy = null; delete sfErr[ci]; delete sfDraft[ci]; delete sfSelf[ci];
+    SFX?.play(v.verdict === 'right' ? 'correct' : v.verdict === 'close' ? 'close' : 'wrong', { app });
+    const prevFirst = entry.selfFix?.items?.[selfFixKey(c)]?.firstVerdict;
+    const selfFix = recordSelfFix(entry.selfFix, c, v);
+    try { if (v.verdict !== 'right' && prevFirst == null) await addFixCard(c); } catch (e) { console.warn('self-fix card failed', e); }
+    const next = await app.patchEntry(entry.id, { selfFix }); // emits 'entry' → repaint
+    if (next) entry = next; else paint();
+  }
+  async function aiCheck(ci, attempt) {
+    const c = corrAt(ci);
+    sfBusy = { ci, phase: 'checking' }; delete sfErr[ci]; paintTranscript();
+    try {
+      const Pm = await app.loadPractice();
+      const r = await Pm.checkSelfFix({
+        apiKey: app.settings.apiKey, model: app.settings.model, level: app.settings.level || 'N3',
+        sentence: sentenceOf(c), original: c.original, corrected: c.corrected, explanation: c.explanation, type: c.type, attempt,
+      });
+      if (!alive) return;
+      await applyVerdict(ci, { verdict: r.verdict, attempt: attempt.text || '', heard: r.heard, note: r.note, mode: attempt.wavBlob ? 'voice' : 'text' });
+    } catch (e) {
+      if (!alive) return;
+      sfBusy = null;
+      sfErr[ci] = app.friendlyAIError ? app.friendlyAIError(e) : String(e?.message || e);
+      if (!attempt.wavBlob && attempt.text) { sfSelf[ci] = attempt.text; } // still let them compare by themselves
+      paintTranscript();
+    }
+  }
+  async function checkTyped(ci) {
+    const c = corrAt(ci);
+    const attempt = String(sfDraft[ci] || '').trim();
+    if (!c) return;
+    if (!attempt) { sfErr[ci] = 'Type your fixed version first (or tap Say it).'; paintTranscript(); return; }
+    const local = localSelfFix({ original: c.original, corrected: c.corrected, sentence: sentenceOf(c), attempt });
+    if (local) {
+      await applyVerdict(ci, { verdict: local, attempt, mode: 'text',
+        note: local === 'right' ? 'Exactly the fix.' : 'That’s the same as what you said the first time.' });
+      return;
+    }
+    if (!app.settings.apiKey || !app.online) { sfSelf[ci] = attempt; delete sfErr[ci]; paintTranscript(); return; }
+    await aiCheck(ci, { text: attempt });
+  }
+  function stopSfRec(cancel = false) {
+    clearTimeout(sfAuto); sfAuto = 0;
+    const c = sfCtrl; sfCtrl = null;
+    if (!c) return null;
+    if (cancel) { try { c.cancel(); } catch { /* */ } return null; }
+    return c.stop();
+  }
+  function startSfRec(ci) {
+    if (sfCtrl || sfBusy) return;
+    if (app.isRecording) { sfErr[ci] = 'Stop the other recording first.'; paintTranscript(); return; }
+    const audio = app.audio;
+    if (!audio) { sfErr[ci] = 'Loading the recorder… tap Say it again in a second.'; paintTranscript(); app.loadAudio?.().catch(() => {}); return; }
+    if (!audio.isRecordingSupported?.()) { sfErr[ci] = 'Recording isn’t supported in this browser — type it instead.'; paintTranscript(); return; }
+    stopAllRepeats();
+    const el = root.querySelector('[data-audio]'); if (el && !el.paused) el.pause();
+    sfBusy = { ci, phase: 'starting' }; delete sfErr[ci]; paintTranscript();
+    let p;
+    try { p = audio.startRecording({}); } catch (e) { p = Promise.reject(e); } // synchronous in the tap (iOS)
+    p.then((ctl) => {
+      if (!alive || sfBusy?.ci !== ci) { try { ctl.cancel(); } catch { /* */ } return; }
+      sfCtrl = ctl; sfBusy = { ci, phase: 'recording' }; paintTranscript();
+      sfAuto = setTimeout(() => { if (sfCtrl === ctl) finishSfRec(ci); }, 20000);
+    }).catch((e) => {
+      if (!alive) return;
+      sfBusy = null; sfErr[ci] = e?.code === 'denied' || e?.name === 'NotAllowedError' ? 'Microphone permission is off — allow it, or type your answer.' : 'Couldn’t start the microphone — type your answer instead.';
+      paintTranscript();
+    });
+  }
+  async function finishSfRec(ci) {
+    const pr = stopSfRec();
+    if (!pr) return;
+    sfBusy = { ci, phase: 'checking' }; paintTranscript();
+    let rec;
+    try { rec = await pr; } catch { sfBusy = null; sfErr[ci] = 'Recording failed — try again or type it.'; paintTranscript(); return; }
+    if (!alive) return;
+    if (!rec?.blob?.size || (rec.durationSec || 0) < 0.6) { sfBusy = null; sfErr[ci] = 'Too short — say the whole sentence, then tap Done.'; paintTranscript(); return; }
+    let wav = rec.blob, dur = rec.durationSec;
+    try {
+      const pcm = await app.audio.blobToMonoPCM(rec.blob, 16000);
+      wav = app.audio.encodeWav(pcm.samples, pcm.sampleRate);
+      dur = pcm.samples.length / pcm.sampleRate || dur;
+    } catch { sfBusy = null; sfErr[ci] = 'Couldn’t read that recording on this device — type it instead.'; paintTranscript(); return; }
+    await aiCheck(ci, { wavBlob: wav, durationSec: dur });
   }
 
   function body() {
@@ -243,21 +493,8 @@ export async function render(root, app, id) {
       status = html`<div class="card nudge"><p>Not analyzed yet${app.online ? '' : ' (you’re offline)'}.</p><button class="btn btn-primary" data-reanalyze ${app.online ? '' : 'disabled'}>Analyze now</button></div>`;
     }
 
-    const transcript = a?.transcript?.length ? html`<section class="card">
-      <h2 class="card-title">Transcript & corrections <span lang="ja" class="muted">書き起こし</span></h2>
-      ${sevSummary(a.corrections)}
-      <ol class="transcript">${a.transcript.map((s, i) => {
-        const cs = (a.corrections || []).filter((c) => Number(c.sentenceIndex) === i);
-        return html`<li class="sentence">${seekBtn(s.start)}<div class="sentence-body"><p lang="ja" class="sentence-text">${s.text}</p>
-          ${cs.map((c) => html`<div class="correction corr-${inferSeverity(c)}">${diffView(c.original, c.corrected)}
-            <p class="explain"><span class="tag tag-${c.type}">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${corrFoot(c, s.text)}${repeatSlot(c)}</div>`)}
-        </div></li>`;
-      })}</ol>
-      ${(() => {
-        const orphan = (a.corrections || []).filter((c) => !(Number(c.sentenceIndex) >= 0 && Number(c.sentenceIndex) < a.transcript.length));
-        return orphan.length ? html`<div class="orphans">${orphan.map((c) => html`<div class="correction corr-${inferSeverity(c)}">${diffView(c.original, c.corrected)}<p class="explain"><span class="tag">${TYPE_LABEL[c.type] || c.type}</span> ${c.explanation}</p>${corrFoot(c, '')}${repeatSlot(c)}</div>`)}</div>` : '';
-      })()}
-    </section>` : '';
+    const P = a ? plan(a) : null;
+    const transcript = a?.transcript?.length ? transcriptSection(a, P) : '';
 
     const rewrite = a && (a.naturalRewrite || a.translation) ? html`<section class="card">
       <details open><summary class="card-title">Natural version <span lang="ja" class="muted">自然な言い方</span></summary>
@@ -266,22 +503,29 @@ export async function render(root, app, id) {
     </section>` : '';
 
     // v7: ranked — sounds that can change the word, and sounds that came up more than once, first; top 3 shown.
-    const ranked = rankPronunciation(a?.pronunciation);
+    const flags = entry.noteFlags || {};
+    const pronSplit = splitFlagged('pron', a?.pronunciation, flags);
+    const pitchSplit = splitFlagged('pitch', a?.pitchAccent, flags);
+    const flaggedNote = (kind, list) => (list.length ? html`<div class="flagged-notes small"><button type="button" class="link-btn small" data-showflagged="${kind}">${showFlagged[kind] ? 'Hide' : 'Show'} ${list.length} note${list.length === 1 ? '' : 's'} you marked wrong</button>
+      ${showFlagged[kind] ? html`<ul class="notes flagged-list">${list.map((p) => html`<li class="note muted"><b lang="ja">${p.word}</b> — ${kind === 'pitch' ? `${p.expected} / ${p.heard}` : p.issue} <button type="button" class="link-btn small" data-noteunflag="${noteKey(kind, p)}">Undo</button></li>`)}</ul>` : ''}</div>` : '');
+    const ranked = rankPronunciation(pronSplit.kept);
     const pronLi = (p) => html`<li class="note pron-note"><span class="pron-rank" aria-label="Priority ${p.rank}">${p.rank}</span>${snippetBtn(p.time)}<div>
         <p><b lang="ja">${p.word}</b>${p.reading ? html` <span lang="ja" class="muted">（${p.reading}）</span>` : ''} <span class="tag">${PRON_LABEL[p.category] || p.category}</span>${p.repeats > 1 ? html` <span class="small muted">×${p.repeats} in this entry</span>` : ''}</p>
-        <p>${p.issue}</p>${p.tip ? html`<p class="tip">Tip: ${p.tip}</p>` : ''}${p.rank <= 3 && p.why ? html`<p class="small muted pron-why">Why it matters: ${p.why}</p>` : ''}${soundLink(contrastForNote(p))}</div></li>`;
-    const pron = ranked.length ? html`<section class="card"><h2 class="card-title">Pronunciation <span lang="ja" class="muted">発音</span></h2>
+        <p>${p.issue}</p>${p.tip ? html`<p class="tip">Tip: ${p.tip}</p>` : ''}${p.rank <= 3 && p.why ? html`<p class="small muted pron-why">Why it matters: ${p.why}</p>` : ''}${soundLink(contrastForNote(p))}${aiGuess('pron', p)}</div></li>`;
+    const pron = ranked.length || pronSplit.flagged.length ? html`<section class="card"><h2 class="card-title">Pronunciation <span lang="ja" class="muted">発音</span></h2>
       ${ranked.length > 1 ? html`<p class="small muted">Most important first.</p>` : ''}
       <ol class="notes pron-ranked">${ranked.slice(0, 3).map(pronLi)}</ol>
       ${ranked.length > 3 ? html`<details class="pron-more"><summary class="small">${ranked.length - 3} more note${ranked.length - 3 === 1 ? '' : 's'}</summary><ol class="notes pron-ranked">${ranked.slice(3).map(pronLi)}</ol></details>` : ''}
+      ${flaggedNote('pron', pronSplit.flagged)}
       </section>` : '';
 
-    const pitch = a?.pitchAccent?.length ? html`<section class="card"><h2 class="card-title">Pitch accent <span lang="ja" class="muted">アクセント</span></h2>
-      <ul class="notes">${a.pitchAccent.map((p) => html`<li class="note">${snippetBtn(p.time)}<div>
+    const pitch = pitchSplit.kept.length || pitchSplit.flagged.length ? html`<section class="card"><h2 class="card-title">Pitch accent <span lang="ja" class="muted">アクセント</span></h2>
+      <p class="small muted">Judging pitch accent from a phone recording is hard — treat these as hints and trust your ears (and a teacher).</p>
+      <ul class="notes">${pitchSplit.kept.map((p) => html`<li class="note">${snippetBtn(p.time)}<div>
         <p><b lang="ja">${p.word}</b>${p.reading ? html` <span lang="ja" class="muted">（${p.reading}）</span>` : ''}</p>
         <div class="patterns"><span class="pat"><span class="pat-label">expected</span>${moraPattern(p.expected)}</span>
           <span class="pat"><span class="pat-label">you said</span>${moraPattern(p.heard)}</span></div>
-        ${p.tip ? html`<p class="tip">${p.tip}</p>` : ''}${soundLink('pitch')}</div></li>`)}</ul></section>` : '';
+        ${p.tip ? html`<p class="tip">${p.tip}</p>` : ''}${soundLink('pitch')}${aiGuess('pitch', p)}</div></li>`)}</ul>${flaggedNote('pitch', pitchSplit.flagged)}</section>` : '';
 
     const fillers = a?.fluency?.fillers?.length ? html`<div class="fillers"><span class="muted">Fillers:</span> ${a.fluency.fillers.map((f) => html`<button class="chip" data-snip="${Number(f.time) || 0}"><span lang="ja">${f.text}</span> <small>${ts(f.time)}</small></button>`)}</div>` : '';
 
@@ -303,15 +547,16 @@ export async function render(root, app, id) {
         <div class="chart-wrap contour-wrap"><canvas data-contour role="img" aria-label="Pitch and volume over time. Tap to play from that point."></canvas></div>
         <div class="legend"><span><i class="lg-pitch"></i>Pitch (semitones vs your average)</span><span><i class="lg-vol"></i>Volume</span><span><i class="lg-pause"></i>Pauses</span></div>` : ''}
     </section>
-    ${a ? html`<section class="card">${scoreBars(a.scores)}
+    ${a ? html`<section class="card">${scoreBars(a.scores, { showPitch: feedbackPrefs(app.settings).showPitch })}
       ${a.summary ? html`<p class="summary">${a.summary}</p>` : ''}
       ${a.strengths?.length ? html`<ul class="strengths">${a.strengths.map((s) => html`<li>${raw(icons.check)}<span>${s}</span></li>`)}</ul>` : ''}
       ${a.focusNext ? html`<div class="focus"><span class="label">Tomorrow, focus on</span><p>${a.focusNext}</p></div>` : ''}
     </section>` : ''}
     ${targetSection(entry, a, app)}
     ${transcript}
-    ${a ? compareSection(a) : ''}
-    ${rewrite}
+    ${P?.pending.size ? html`<section class="card tf-locked" data-tflocked><p><b>The natural version is waiting.</b> It shows the fixes, so it opens once you’ve tried
+      ${P.pending.size === 1 ? 'the last highlighted error' : `the ${P.pending.size} highlighted errors`} above.</p>
+      <button class="btn btn-secondary btn-small" data-tfreveal>Show all fixes</button></section>` : html`${a ? compareSection(a) : ''}${rewrite}`}
     ${pron}
     ${pitch}
     ${m || a?.fluency ? html`<section class="card"><h2 class="card-title">Fluency <span lang="ja" class="muted">流暢さ</span></h2>
@@ -388,12 +633,34 @@ export async function render(root, app, id) {
 
   // A repeat control is about to play or record: pause the entry's own recording.
   root.addEventListener('repeat:active', () => { const el = root.querySelector('[data-audio]'); if (el && !el.paused) el.pause(); stopAt = null; });
-  root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('[data-rptgroup]')) rewriteOpen = ev.target.open; }, true);
+  root.addEventListener('toggle', (ev) => { if (ev.target.matches?.('[data-rptgroup]')) rewriteOpen = ev.target.open; if (ev.target.matches?.('[data-fbprefs]')) prefsOpen = ev.target.open; }, true);
 
   root.addEventListener('click', async (ev) => {
     if (tutor.handle(ev)) return;
     const t = ev.target.closest('button, a');
     if (!t) return;
+    // v8 Pedagogy
+    if (t.dataset.tfcheck != null) { await checkTyped(Number(t.dataset.tfcheck)); return; }
+    if (t.dataset.tfrec != null) { const ci = Number(t.dataset.tfrec); if (sfBusy?.phase === 'recording' && sfBusy.ci === ci) finishSfRec(ci); else startSfRec(ci); return; }
+    if (t.dataset.tfgiveup != null) { const ci = Number(t.dataset.tfgiveup); await applyVerdict(ci, { verdict: 'wrong', mode: 'skip', note: '' }); return; }
+    if (t.dataset.tfself != null) { const ci = Number(t.dataset.ci); await applyVerdict(ci, { verdict: t.dataset.tfself, attempt: sfSelf[ci] || '', mode: 'text', note: 'You compared it yourself.' }); return; }
+    if (t.matches('[data-tfreveal]')) {
+      stopSfRec(true); sfBusy = null;
+      const next = await app.patchEntry(entry.id, { selfFix: { ...(entry.selfFix || {}), revealAll: true } });
+      if (next) entry = next; else paint();
+      return;
+    }
+    if (t.matches('[data-narrowtoggle]')) { showNarrowHidden = !showNarrowHidden; paintTranscript(); return; }
+    if (t.dataset.noteflag != null || t.dataset.noteunflag != null) {
+      const k = t.dataset.noteflag ?? t.dataset.noteunflag;
+      const noteFlags = { ...(entry.noteFlags || {}) };
+      if (t.dataset.noteflag != null) noteFlags[k] = { at: Date.now() }; else delete noteFlags[k];
+      const next = await app.patchEntry(entry.id, { noteFlags });
+      if (next) entry = next; else paint();
+      if (t.dataset.noteflag != null) app.toast('Hidden — thanks for flagging it. Undo is at the bottom of the card.');
+      return;
+    }
+    if (t.dataset.showflagged) { showFlagged[t.dataset.showflagged] = !showFlagged[t.dataset.showflagged]; paint(); return; }
     if (t.dataset.chg != null) { const n = Number(t.dataset.chg); selChange = selChange === n ? -1 : n; paintCompare(); return; }
     if (t.dataset.chgstep != null) { selChange = Math.max(0, selChange + Number(t.dataset.chgstep)); paintCompare(); return; }
     if (t.matches('[data-chgclose]')) { selChange = -1; paintCompare(); return; }
@@ -428,6 +695,14 @@ export async function render(root, app, id) {
     }
   });
 
+  root.addEventListener('input', (ev) => { const t = ev.target; if (t?.dataset?.tfinput != null) { sfDraft[t.dataset.tfinput] = t.value; } });
+  root.addEventListener('keydown', (ev) => {
+    const t = ev.target;
+    if (t?.dataset?.tfinput != null && ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); checkTyped(Number(t.dataset.tfinput)); }
+  });
+  offs.push(bindPrefs(root, app, () => paint()));
+  let alive = true;
+  offs.push(() => { alive = false; stopSfRec(true); });
   offs.push(app.on('entry', (e) => { if (e?.id === entry.id) { entry = e; paint(); } }));
   offs.push(app.on('targets', () => { if (!app.inFlight.has(entry.id)) paint(); }));
   // Live elapsed time + which model is being tried, while a request runs.

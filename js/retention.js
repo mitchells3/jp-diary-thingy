@@ -16,6 +16,7 @@ import {
 } from './lessons-engine.js';
 import { targetKey } from './targets.js';
 import { addDays, collectMistakes } from './util.js';
+import { isWatch } from './views/listen-core.js';
 
 export const WINDOW_DAYS = 21;
 export const NEW_DAYS = 5;
@@ -340,7 +341,7 @@ export function weekNumbers({ entries = [], sessions = [], progress = [], cards 
     const aMs = new Date(...a.split('-').map((v, i) => (i === 1 ? Number(v) - 1 : Number(v)))).getTime();
     const bMs = new Date(...b.split('-').map((v, i) => (i === 1 ? Number(v) - 1 : Number(v)))).getTime() + DAY;
     const reviewed = arr(cards).filter((c) => Number(c.lastReviewed) >= aMs && Number(c.lastReviewed) < bMs).length;
-    const clips = arr(listenLog).filter((r) => inRange(r.date || (r.at ? dateOf(r.at) : ''), a, b)).length;
+    const clips = arr(listenLog).filter((r) => !isWatch(r) && inRange(r.date || (r.at ? dateOf(r.at) : ''), a, b)).length;
     return { entries: es.length, sessions: ss.length, minutes: Math.round(sec / 6) / 10, lessons: grammarLessons + wordDays.size,
       grammarLessons, wordSets: wordDays.size, reviewed, clips,
       activeDays: new Set([...es.map((e) => e.date), ...ss.map((x) => x.date)]).size };
@@ -384,6 +385,15 @@ export function retentionFor(app, points, { mistakes, now = Date.now() } = {}) {
 export function comebackFor({ rows, progress, date, now = Date.now() }) {
   if (comebackDoneToday(progress, date)) return null;
   return comebackItem(pickComeback(comebackCandidates(rows, { now }), date));
+}
+
+/** Same pick, plus the other candidates in rotation order after it — for grammarQueue, which skips ones already queued. */
+export function comebackListFor({ rows, progress, date, now = Date.now() }) {
+  if (comebackDoneToday(progress, date)) return [];
+  const c = comebackCandidates(rows, { now });
+  if (!c.length) return [];
+  const start = date ? dayNumber(date) % c.length : 0;
+  return [...c.slice(start), ...c.slice(0, start)].map(comebackItem).filter(Boolean);
 }
 
 /**

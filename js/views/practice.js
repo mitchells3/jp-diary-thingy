@@ -80,6 +80,8 @@ export async function render(root, app) {
         <a class="btn btn-primary" href="#/settings">Add API key in Settings</a></section>` : ''}
       ${!loadErr ? html`
       <p class="muted small practice-intro">Longer sessions, your pace: talk or type as many turns as you like, then tap <b>End</b> for a summary. ${app.practiceMinTurns}+ turns count for your streak.</p>
+      <a class="card fl-entry" href="#/practice/fluency" data-fluency><span class="grow"><span class="ls-card-title"><span lang="ja">流暢さ</span> · 4/3/2 fluency drill</span><br>
+        <span class="small muted">Tell one story 3 times in 90 / 60 / 45 s — see your pace go up. No key needed.</span></span><span class="btn btn-secondary btn-small">Start</span></a>
       <h2 class="section-title"><span lang="ja">会話</span> · Conversations</h2>
       <ul class="scn-grid">${conv.map(scenarioCard)}</ul>
       <h2 class="section-title"><span lang="ja">ドリル</span> · Drills</h2>

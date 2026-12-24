@@ -205,6 +205,13 @@ export async function prefetchSpeechQueued(text, opts = {}) {
     return e?.code === 'rate_limit' || e?.status === 429 ? 'rate_limit' : 'error';
   }
 }
+/** v8 "Get ready for offline": is this line's Gemini-voice audio saved on this device? (memory or disk; no generation) */
+export async function isSpeechSaved(text, opts = {}) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  const key = voiceKey(t, opts);
+  return audioCache.has(key) || diskHas(key);
+}
 /** True when every Gemini voice model is cooling down (quota) — prefetch should not even start. */
 export async function ttsCoolingDown() {
   try { gem = gem || await import('./gemini-tts.js'); return !!gem.allTTSCoolingDown(); } catch { return false; }

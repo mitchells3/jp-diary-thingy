@@ -85,7 +85,7 @@ function hash(s) {
 export function suggestClip({ videos = [], channels = [], log = [], level = 'N3', goals = [], date = localDateStr(), skip = [], exclude = [],
   durations = null, maxSec = MAX_SUGGEST_SEC } = {}) {
   const chById = new Map((channels || []).map((c) => [c.id, c]));
-  const done = new Set((log || []).map((r) => r?.videoId).filter(Boolean));
+  const done = new Set((log || []).filter((r) => !isWatch(r)).map((r) => r?.videoId).filter(Boolean)); // just-watch ≠ studied
   const skipSet = new Set([...(skip || []), ...(exclude || [])]);
   const me = lv(level);
   const open = (videos || []).filter((v) => v && typeof v.id === 'string' && !done.has(v.id) && !skipSet.has(v.id));
@@ -136,13 +136,15 @@ export function nextWindow(clip, duration = 0) {
 }
 
 const arr = (x) => (Array.isArray(x) ? x : []);
+/** v8 just-watch records in listenLog: { kind:'watch', mode:'watch', videoId, seconds, … } */
+export const isWatch = (r) => r?.kind === 'watch' || r?.mode === 'watch';
 
 /**
  * Trends: -> { total, weeks:[{ week, count }] (last `nWeeks` incl. this one), avgDictation:number|null,
  *              recentAvg:number|null (last 5), missed:[{ kind, label, count }] (desc), gistRate:number|null }
  */
 export function listenStats(log, today = localDateStr(), nWeeks = 12) {
-  const list = arr(log).filter((r) => r && r.videoId);
+  const list = arr(log).filter((r) => r && r.videoId && !isWatch(r)); // v8: just-watch records are counted by weeklyListening()
   const thisWeek = weekKey(today);
   const weeks = Array.from({ length: nWeeks }, (_, i) => addDays(thisWeek, -7 * (nWeeks - 1 - i)));
   const per = new Map(weeks.map((w) => [w, 0]));
@@ -175,10 +177,14 @@ export function listenStats(log, today = localDateStr(), nWeeks = 12) {
 /** Finished clips qualify their day for the streak (fed to the pure computeStreaks with other pseudo-entries). */
 export function listenPseudoEntries(log, minSeconds = 60) {
   const dates = new Set();
+  const watched = new Map(); // date → seconds of just-watch (a day counts from WATCH_STREAK_MIN minutes)
   for (const r of arr(log)) {
     const d = r?.date || (Number(r?.at) ? localDateStr(new Date(Number(r.at))) : '');
-    if (d) dates.add(d);
+    if (!d) continue;
+    if (isWatch(r)) watched.set(d, (watched.get(d) || 0) + (Number(r.seconds) || 0));
+    else dates.add(d);
   }
+  for (const [d, sec] of watched) if (sec >= WATCH_STREAK_MIN * 60) dates.add(d);
   return [...dates].sort().map((date) => ({ id: `listen-${date}`, date, createdAt: 0, durationSec: Number(minSeconds) || 60, pseudo: 'listen' }));
 }
 
@@ -246,4 +252,116 @@ export function listenCardSpec(word, clip, line) {
   const back = `${w}${reading && reading !== w ? `（${reading}）` : ''}${ja ? ` — ${ja}` : ''}`;
   const title = String(clip?.title || '').trim();
   return { front, back, answer: w, note: title ? `Heard in: ${title}` : 'Heard in a listening clip', kind: 'listen' };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// v8 just-watch (extensive listening): minutes of real playback, captions off, no quiz. listenLog records
+//   { id:'w-<startedAt>', kind:'watch', mode:'watch', videoId, title, at, date, seconds, rate }
+// ---------------------------------------------------------------------------------------------------------------
+export const WATCH_GOAL_DEFAULT = 60;     // minutes per week
+export const WATCH_GOALS = [30, 60, 90, 120, 180, 300];
+export const WATCH_STREAK_MIN = 5;        // minutes of just-watch in a day that count it for the streak
+export const WATCH_MIN_SAVE_SEC = 10;     // shorter sessions aren't logged
+const WATCH_MAX_GAP_MS = 5000;            // a tick later than this (tab asleep) only adds this much
+
+/** Fresh accumulator. */
+export function watchStart() { return { ms: 0, last: null }; }
+/**
+ * Advance the accumulator. Time counts only between two ticks that were BOTH while the player was playing
+ * (state 1); a gap longer than maxGapMs (phone asleep, tab hidden) adds at most maxGapMs. -> new accumulator.
+ */
+export function watchTick(acc, { playing, now, maxGapMs = WATCH_MAX_GAP_MS } = {}) {
+  const a = acc && typeof acc === 'object' ? acc : watchStart();
+  const t = Number(now) || 0;
+  let ms = Number(a.ms) || 0;
+  if (playing && a.last != null && t > a.last) ms += Math.min(t - a.last, maxGapMs);
+  return { ms, last: playing ? t : null };
+}
+export const watchSeconds = (acc) => Math.floor((Number(acc?.ms) || 0) / 1000);
+
+export const normWatchGoal = (g) => { const n = Math.round(Number(g) || 0); return n >= 5 && n <= 1000 ? n : WATCH_GOAL_DEFAULT; };
+
+/**
+ * Weekly just-watch minutes. -> { goalMin, thisWeek (min), pct (0-100+), left (min), sessions (this week),
+ *   weeks:[{ week, minutes }] (last nWeeks incl. this one), total (min, all time), met:boolean }
+ * Trends hook: weeklyListening(app.langListenLog(), localDateStr(), { goalMin: app.settings.watchGoalMin }).
+ */
+export function weeklyListening(log, today = localDateStr(), { goalMin = WATCH_GOAL_DEFAULT, nWeeks = 8 } = {}) {
+  const goal = normWatchGoal(goalMin);
+  const thisWeek = weekKey(today);
+  const weeks = Array.from({ length: nWeeks }, (_, i) => addDays(thisWeek, -7 * (nWeeks - 1 - i)));
+  const per = new Map(weeks.map((w) => [w, 0]));
+  let total = 0, sessions = 0;
+  for (const r of arr(log)) {
+    if (!isWatch(r)) continue;
+    const sec = Math.max(0, Number(r.seconds) || 0);
+    total += sec;
+    const d = r.date || (Number(r.at) ? localDateStr(new Date(Number(r.at))) : '');
+    if (!d) continue;
+    const k = weekKey(d);
+    if (per.has(k)) per.set(k, per.get(k) + sec);
+    if (k === thisWeek) sessions++;
+  }
+  const min = (s) => Math.floor(s / 60);
+  const cur = min(per.get(thisWeek) || 0);
+  return {
+    goalMin: goal, thisWeek: cur, pct: Math.round((100 * cur) / goal), left: Math.max(0, goal - cur), met: cur >= goal,
+    sessions, total: min(total), weeks: weeks.map((w) => ({ week: w, minutes: min(per.get(w) || 0) })),
+  };
+}
+
+/** A listenLog record for a just-watch session. null when too short to keep. */
+export function watchRecord({ startedAt, videoId, title = '', seconds = 0, rate = 1, date } = {}) {
+  const sec = Math.floor(Number(seconds) || 0);
+  if (!/^[A-Za-z0-9_-]{11}$/.test(String(videoId || '')) || sec < WATCH_MIN_SAVE_SEC) return null;
+  const at = Number(startedAt) || Date.now();
+  return { id: `w-${at}`, kind: 'watch', mode: 'watch', videoId, title: String(title || '').slice(0, 200), at,
+    date: date || localDateStr(new Date(at)), seconds: sec, rate: Number(rate) || 1 };
+}
+
+// ---------- "Continue watching" (per device, localStorage map { videoId: { t, title, at } }) ----------
+const WATCH_RESUME_MAX = 20;
+/** Remember where a video was left (drops it when near the end). -> new map */
+export function putWatchResume(map, videoId, { t = 0, title = '', at = Date.now(), duration = 0 } = {}) {
+  const next = { ...(map && typeof map === 'object' ? map : {}) };
+  delete next[videoId];
+  const pos = Math.floor(Number(t) || 0);
+  const d = Number(duration) || 0;
+  if (pos >= 15 && !(d > 0 && pos >= d - 20)) next[videoId] = { t: pos, title: String(title || ''), at };
+  const keys = Object.keys(next).sort((a, b) => (next[a].at || 0) - (next[b].at || 0));
+  for (const k of keys.slice(0, Math.max(0, keys.length - WATCH_RESUME_MAX))) delete next[k];
+  return next;
+}
+/** Newest first: [{ videoId, t, title, at }] */
+export function watchResumeList(map) {
+  return Object.entries(map && typeof map === 'object' ? map : {})
+    .filter(([id, v]) => /^[A-Za-z0-9_-]{11}$/.test(id) && v && Number(v.t) > 0)
+    .map(([videoId, v]) => ({ videoId, t: Math.floor(Number(v.t)), title: String(v.title || ''), at: Number(v.at) || 0 }))
+    .sort((a, b) => b.at - a.at);
+}
+
+// ---------- mine a line (clip transcript → listening card) ----------
+export const MINE_FRONT = '🔊 Listen — what did they say? / what does it mean?';
+/** https://youtu.be/<id>?t=<s> */
+export const ytLink = (videoId, t = 0) => `https://youtu.be/${videoId}?t=${Math.max(0, Math.floor(Number(t) || 0))}`;
+/**
+ * Card spec for one transcript line (kind 'listen'). The front never shows the Japanese (Review plays the clip
+ * segment, or the line by TTS); the back = the line, its reading, the English. The note carries the YouTube link
+ * with ?t= so the Anki copy can jump to the moment (no audio is extracted). The line is real native speech, so
+ * its register is what natives say; the clip's register label is kept in the note.
+ * -> { front, back, answer, audioText, note, kind:'listen', line:{ t, end } } | null
+ */
+export function lineCardSpec(line, { videoId = '', title = '', register = '' } = {}) {
+  const ja = String(line?.ja || '').trim();
+  if (!ja || !/[\u3040-\u30ff\u3400-\u9fff]/.test(ja)) return null;
+  const t = Math.max(0, Number(line?.t) || 0);
+  const end = Math.max(t + 0.5, Number(line?.end) || t + 4);
+  const reading = String(line?.reading || '').trim();
+  const en = String(line?.en || '').trim();
+  const name = String(title || '').trim();
+  const front = `${MINE_FRONT}\n${name ? `${name.slice(0, 80)} · ` : ''}${fmtTime(t)}`;
+  const back = [ja, reading && reading !== ja ? `（${reading}）` : '', en].filter(Boolean).join('\n');
+  const reg = { polite: 'polite', casual: 'casual', mixed: 'mixed register' }[register] || '';
+  const note = [videoId ? `▶ ${ytLink(videoId, t)}` : '', name ? `Heard in: ${name}` : 'Heard in a listening clip', reg ? `(${reg} — real native speech)` : ''].filter(Boolean).join(' · ');
+  return { front, back, answer: ja, audioText: ja, note, kind: 'listen', line: { t, end } };
 }

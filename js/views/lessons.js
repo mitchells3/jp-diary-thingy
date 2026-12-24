@@ -73,7 +73,7 @@ export async function lessonData(app, { rebuild = false } = {}) {
   let comeback = null, retention = [];
   try { // v7: one learned point that isn't sticking comes back (after weak points, before new ones; max one a day)
     retention = R.grammarRetention({ points: content.points, progress, entries: app.langEntries(), sessions: app.langSessions(), mistakes });
-    comeback = R.comebackFor({ rows: retention, progress, date: today });
+    comeback = R.comebackListFor ? R.comebackListFor({ rows: retention, progress, date: today }) : R.comebackFor({ rows: retention, progress, date: today });
   } catch (e) { console.warn('retention skipped', e); }
   const gq = E.grammarQueue({ points: content.points, progress, mistakes, targets: app.langTargets(), sentences,
     avoided: E.avoidedPatterns(app.langSessions()), comeback, level: app.settings.level || 'N3' });

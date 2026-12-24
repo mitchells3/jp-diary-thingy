@@ -1,9 +1,36 @@
 // trends.js — progress charts over time.
-import { html, formatDateShort, weekKey, addDays, localDateStr, round } from '../util.js';
+import { html, raw, formatDateShort, weekKey, addDays, localDateStr, round } from '../util.js';
 import { lineChart, barChart } from '../charts.js';
 import { emptyState } from './common.js';
-import { listenStats, MISSED_TIP } from './listen-core.js';
+import { listenStats, MISSED_TIP, weeklyListening } from './listen-core.js';
 import { pickDrills, statsSummary, PRON_STATS_KEY } from '../pron.js';
+import { rollingMedian, trendOf, speechMeasures, accuracySeries, benchmarkStatus, SMOOTH_WINDOW } from '../progress.js';
+import { feedbackPrefs } from '../feedback.js';
+import { prefsPanel, bindPrefs } from './feedback-prefs.js';
+
+/** v8: one small band chart — trailing median (line) inside its 25–75 % band (shaded), raw points faint. */
+export function bandSvg(smoothed, { yMin = 0, yMax = 100, w = 300, h = 84, label = '' } = {}) {
+  const pts = smoothed.map((p, i) => ({ ...p, i })).filter((p) => Number.isFinite(p.median));
+  const n = smoothed.length;
+  if (!pts.length) return '';
+  const pad = 4;
+  const X = (i) => pad + (n <= 1 ? (w - 2 * pad) / 2 : (i / (n - 1)) * (w - 2 * pad));
+  const Y = (v) => pad + (h - 2 * pad) * (1 - (Math.min(yMax, Math.max(yMin, v)) - yMin) / ((yMax - yMin) || 1));
+  const f = (v) => Math.round(v * 10) / 10;
+  const band = [...pts.map((p) => `${f(X(p.i))},${f(Y(p.hi))}`), ...pts.slice().reverse().map((p) => `${f(X(p.i))},${f(Y(p.lo))}`)].join(' ');
+  const line = pts.map((p) => `${f(X(p.i))},${f(Y(p.median))}`).join(' ');
+  const dots = smoothed.map((p, i) => (Number.isFinite(p.value) ? `<circle cx="${f(X(i))}" cy="${f(Y(p.value))}" r="2.2" class="band-raw"></circle>` : '')).join('');
+  return `<svg class="band-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="${String(label).replace(/"/g, '')}">
+    <polygon class="band-area" points="${band}"></polygon>${dots}<polyline class="band-line" points="${line}"></polyline></svg>`;
+}
+/** Zoom a 0–100 band chart to the data (±10), so a real change is visible without exaggerating noise. */
+function scoreRange(sm) {
+  const v = sm.flatMap((p) => [p.value, p.lo, p.hi]).filter((x) => Number.isFinite(x));
+  if (!v.length) return { yMin: 0, yMax: 100 };
+  const lo = Math.max(0, Math.floor((Math.min(...v) - 10) / 10) * 10), hi = Math.min(100, Math.ceil((Math.max(...v) + 10) / 10) * 10);
+  return { yMin: lo, yMax: Math.max(hi, lo + 30) };
+}
+const TREND_WORD = { up: '↗ rising', down: '↘ falling', flat: '→ steady', early: 'too early to tell' };
 
 const SCORE_SERIES = [
   ['grammar', 'Grammar'], ['vocabulary', 'Vocabulary'], ['fluency', 'Fluency'],
@@ -11,6 +38,13 @@ const SCORE_SERIES = [
 ];
 
 export async function render(root, app) {
+  let cleanup = null, alive = true;
+  const go = async () => { const prev = cleanup; cleanup = null; prev?.(); const c = await renderInner(root, app, () => { if (alive) go(); }); if (alive) cleanup = c; else c?.(); };
+  await go();
+  return () => { alive = false; cleanup?.(); };
+}
+
+async function renderInner(root, app, rerender) {
   const charts = [];
   const entries = [...app.langEntries()].sort((a, b) => a.createdAt - b.createdAt);
   const withA = entries.filter((e) => e.analysis?.scores);
@@ -49,7 +83,22 @@ export async function render(root, app) {
           <span class="lsn-bar-track"><i style="width:${Math.max(4, Math.round((100 * m.count) / maxMiss))}%"></i></span><span class="lsn-bar-n">${m.count}</span></li>`)}</ul>
         ${MISSED_TIP[ls.missed[0].kind] ? html`<p class="small muted">Tip: ${MISSED_TIP[ls.missed[0].kind]}</p>` : ''}` : ''}
     </section>` : '';
+  // v8 (Input-fluency): just-watch minutes per week vs the weekly goal
+  const wl = weeklyListening(app.langListenLog ? app.langListenLog() : [], localDateStr(), { goalMin: app.settings.watchGoalMin });
+  const watchCard = wl.total ? html`<section class="card lsn-watch-trends" data-watch-trends>
+      <h2 class="card-title"><span lang="ja">多聴</span> Listening minutes</h2>
+      <div class="lsn-stats">
+        <div><b>${wl.thisWeek}</b><span class="small muted">min this week</span></div>
+        <div><b>${wl.goalMin}</b><span class="small muted">weekly goal</span></div>
+        <div><b>${wl.met ? '✓' : `${Math.min(100, wl.pct)}%`}</b><span class="small muted">${wl.met ? 'goal met' : 'of goal'}</span></div>
+        <div><b>${wl.total}</b><span class="small muted">min in total</span></div>
+      </div>
+      <p class="muted small">Minutes of just-watching per week (no subtitles, no tasks)</p>
+      <div class="chart-wrap"><canvas data-chart="watch" role="img" aria-label="Listening minutes per week"></canvas></div>
+    </section>` : '';
   const drawListen = () => {
+    const w = root.querySelector('[data-chart="watch"]');
+    if (w) charts.push(barChart(w, { labels: wl.weeks.map((x) => formatDateShort(x.week)), values: wl.weeks.map((x) => x.minutes), format: (v) => `${Math.round(v)}m` }));
     const c = root.querySelector('[data-chart="listen"]');
     if (c) charts.push(barChart(c, { labels: ls.weeks.map((w) => formatDateShort(w.week)), values: ls.weeks.map((w) => w.count), format: (v) => `${Math.round(v)}` }));
   };
@@ -73,23 +122,87 @@ export async function render(root, app) {
 
   if (!entries.length) {
     root.innerHTML = String(html`<header class="page-head"><div><p class="eyebrow">Trends</p><h1 lang="ja">成長</h1></div><a class="btn btn-secondary btn-small" href="#/report" data-report-link>This week</a></header>
-      ${ls.total ? emptyState('No diary entries yet', 'Speaking charts appear here once you record.') : emptyState('No entries yet', 'Your progress charts will grow here as you record.')}${listenCard}${soundsCard}`);
+      ${ls.total ? emptyState('No diary entries yet', 'Speaking charts appear here once you record.') : emptyState('No entries yet', 'Your progress charts will grow here as you record.')}${watchCard}${listenCard}${soundsCard}`);
     drawListen();
     return () => charts.forEach((c) => c.destroy());
   }
 
+  // ---------- v8 honest progress ----------
+  const prefs = feedbackPrefs(app.settings);
+  const scoreKeys = SCORE_SERIES.filter(([k]) => prefs.showPitch || k !== 'pitchAccent');
+  const spoken = withM.map((e) => ({ e, m: speechMeasures(e) })).filter((x) => x.m);
+  const med = (vals) => rollingMedian(vals, SMOOTH_WINDOW);
+  const latest = (sm) => { const p = [...sm].reverse().find((x) => Number.isFinite(x.median)); return p ? round(p.median, 1) : '–'; };
+  const rateS = med(spoken.map((x) => x.m.rate));
+  const lpS = med(spoken.map((x) => x.m.longPausesPerMin));
+  const fpmS = med(spoken.map((x) => x.m.fillersPerMin));
+  const runS = med(spoken.map((x) => x.m.longestRun));
+  let points = null;
+  try { const C = await import('../content/index.js'); points = C.grammarFor(app.settings.language || 'ja'); } catch { points = null; }
+  const acc = accuracySeries(entries.filter((e) => e.analysis), points);
+  const errS = med(acc.map((x) => x.per100));
+  const majS = med(acc.map((x) => x.major));
+  const gramS = med(acc.map((x) => x.grammar));
+  const bm = benchmarkStatus(entries, { today: localDateStr(), level: app.settings.level || 'N3', snoozeUntil: app.settings.benchmarkSnooze || '' });
+  const stat = (v, label, sub = '') => html`<div><b>${v}</b><span class="small muted">${label}</span>${sub ? html`<span class="small muted trend-word">${sub}</span>` : ''}</div>`;
+
+  const deviceCard = spoken.length ? html`<section class="card pg-device" data-device-trends>
+      <h2 class="card-title">Measured on your phone <span lang="ja" class="muted">実測</span></h2>
+      <p class="small muted">Counted from your recordings — not AI opinions. Typical of your last ${SMOOTH_WINDOW} entries (median).</p>
+      <div class="lsn-stats pg-stats">
+        ${stat(latest(rateS), 'syllables / s', TREND_WORD[trendOf(rateS, { minDelta: 0.3 })])}
+        ${stat(latest(lpS), 'long pauses / min', TREND_WORD[trendOf(lpS, { minDelta: 0.5 })])}
+        ${stat(latest(fpmS), 'fillers / min')}
+        ${stat(latest(runS) === '–' ? '–' : `${latest(runS)}s`, 'longest unbroken run')}
+      </div>
+      <p class="muted small">Pace (syllables per second) — line = median of 5, shaded = usual range</p>
+      <div class="chart-wrap"><canvas data-chart="rate" role="img" aria-label="Pace over time"></canvas></div>
+      <p class="muted small">Long pauses (over 1.2 s) and fillers per minute</p>
+      <div class="chart-wrap"><canvas data-chart="pauses" role="img" aria-label="Long pauses and fillers per minute"></canvas></div>
+      <div class="legend"><span><i style="background:var(--series-1)"></i>Long pauses / min</span><span><i style="background:var(--series-2)"></i>Fillers / min</span></div>
+    </section>` : '';
+  const accCard = acc.length ? html`<section class="card pg-accuracy" data-accuracy-trends>
+      <h2 class="card-title">Accuracy <span lang="ja" class="muted">正確さ</span></h2>
+      <div class="lsn-stats pg-stats">
+        ${stat(latest(errS), 'errors / 100 characters', TREND_WORD[trendOf(errS, { minDelta: 0.3 })].replace('rising', 'rising (worse)').replace('falling', 'falling (better)'))}
+        ${stat(latest(majS), '“fix first” / 100 chars')}
+        ${points ? stat(latest(gramS), 'grammar points used right / entry') : ''}
+      </div>
+      <p class="muted small">Errors per 100 characters you said (style suggestions don’t count) — fewer is better</p>
+      <div class="chart-wrap"><canvas data-chart="errors" role="img" aria-label="Errors per 100 characters over time"></canvas></div>
+      <div class="legend"><span><i style="background:var(--series-1)"></i>All errors (median of 5)</span><span><i style="background:var(--series-2)"></i>Fix first</span></div>
+      ${points ? html`<p class="muted small">Different grammar points you used correctly, per entry</p>
+      <div class="chart-wrap"><canvas data-chart="grammar" role="img" aria-label="Grammar points used correctly per entry"></canvas></div>` : ''}
+    </section>` : '';
+  const bmCard = html`<section class="card pg-bench" data-bench-card>
+      <h2 class="card-title">Monthly benchmark <span lang="ja" class="muted">定点観測</span></h2>
+      <p class="small">${bm.count ? html`${bm.count} recorded · ${bm.due ? html`<b>a new one is due</b>` : `next in ${bm.daysLeft} day${bm.daysLeft === 1 ? '' : 's'}`}` : 'Same prompt every 30 days, so you can hear and see the difference.'}</p>
+      <a class="btn ${bm.due ? 'btn-primary' : 'btn-secondary'} btn-small" href="#/benchmark" data-bench-link>${bm.due ? 'Record this month’s' : bm.count > 1 ? 'Compare recordings' : 'Open benchmark'}</a>
+    </section>`;
+  const scoreSm = scoreKeys.map(([k, n]) => [k, n, med(withA.map((e) => (e.typed && (k === 'pronunciation' || k === 'pitchAccent') ? null : Number(e.analysis.scores[k]))))]);
+  const scoresCard = withA.length ? html`<section class="card pg-scores">
+      <h2 class="card-title">AI scores <span class="ai-guess-tag">AI estimate</span></h2>
+      <p class="muted small">Gemini’s 0–100 scores swing a lot from one entry to the next, so this shows the median of your last ${SMOOTH_WINDOW} (line) and the usual range (shaded); faint dots are single entries. Read the direction, not one number.${prefs.showPitch ? '' : ' Pitch-accent scores are hidden (unreliable from a phone recording).'}</p>
+      <div class="band-grid" data-chart="scores">${scoreSm.map(([k, n, sm]) => html`<div class="band-cell" data-band="${k}">
+        <p class="band-head"><b>${n}</b> <span class="small muted">${latest(sm)} · ${TREND_WORD[trendOf(sm)]}</span></p>
+        ${raw(bandSvg(sm, { label: `${n} score, smoothed`, ...scoreRange(sm) }))}</div>`)}</div>
+      ${few(withA.length)}
+    </section>` : '';
+
   root.innerHTML = String(html`
     <header class="page-head"><div><p class="eyebrow">Trends</p><h1 lang="ja">成長</h1></div><a class="btn btn-secondary btn-small" href="#/report" data-report-link>This week</a></header>
     ${chartCard('minutes', 'Speaking minutes per week', 'Last 12 weeks')}
-    ${withA.length ? html`${chartCard('scores', 'Scores', 'From Gemini feedback, 0–100', SCORE_SERIES.map(([, n], i) => [n, i + 1]))}${few(withA.length)}` : ''}
+    ${deviceCard}
+    ${accCard}
+    ${bmCard}
+    ${scoresCard}
     ${withM.length ? html`
-      ${chartCard('rate', 'Pace', 'Estimated syllables per second (higher = faster)')}
       ${chartCard('hesconf', 'Hesitation & confidence', '0–100 from local audio analysis', [['Hesitation (lower is better)', 1], ['Confidence', 2]])}
       ${chartCard('range', 'Pitch range', 'Semitones — under ~4 sounds flat')}` : ''}
-    ${withA.length ? chartCard('fillers', 'Fillers per entry', 'ええと, あの, なんか…') : ''}
-    ${!withA.length ? html`<div class="card nudge"><p>Score and filler trends need Gemini feedback. <a href="#/settings">Add your API key</a>.</p></div>` : ''}
-    ${listenCard}
-    ${soundsCard}`);
+    ${!withA.length ? html`<div class="card nudge"><p>Accuracy and score trends need Gemini feedback. <a href="#/settings">Add your API key</a>.</p></div>` : ''}
+    ${watchCard}${listenCard}
+    ${soundsCard}
+    <div class="card">${prefsPanel(app, { show: ['pitch'], title: 'Score options' })}</div>`);
   drawListen();
 
   const cv = (id) => root.querySelector(`[data-chart="${id}"]`);
@@ -97,24 +210,29 @@ export async function render(root, app) {
     labels: weeks.map((w) => formatDateShort(w)), values: weeks.map((w) => round(perWeek.get(w), 1)),
     format: (v) => `${round(v, 1)}m`,
   }));
-  if (withA.length) {
-    charts.push(lineChart(cv('scores'), {
-      labels: withA.map(lbl), yMin: 0, yMax: 100,
-      series: SCORE_SERIES.map(([k, n]) => ({ name: n, values: withA.map((e) => Number(e.analysis.scores[k])) })),
-    }));
-    charts.push(lineChart(cv('fillers'), {
-      labels: withA.map(lbl), yMin: 0,
-      series: [{ name: 'Fillers', values: withA.map((e) => Number(e.analysis.fluency?.fillerCount ?? e.analysis.fluency?.fillers?.length ?? 0)) }],
-    }));
+  const sl = spoken.map((x) => lbl(x.e));
+  if (spoken.length) {
+    charts.push(lineChart(cv('rate'), { labels: sl, format: (v) => round(v, 1).toString(),
+      series: [{ name: 'Median of 5', values: rateS.map((p) => p.median) }, { name: 'Usual low', values: rateS.map((p) => p.lo), color: 'rgba(127,127,127,.35)' },
+        { name: 'Usual high', values: rateS.map((p) => p.hi), color: 'rgba(127,127,127,.35)' }, { name: 'This entry', values: rateS.map((p) => p.value), color: 'rgba(127,127,127,.6)' }] }));
+    charts.push(lineChart(cv('pauses'), { labels: sl, yMin: 0, format: (v) => round(v, 1).toString(),
+      series: [{ name: 'Long pauses / min', values: lpS.map((p) => p.median) }, { name: 'Fillers / min', values: fpmS.map((p) => p.median) }] }));
+  }
+  if (acc.length) {
+    const al = acc.map((x) => formatDateShort(x.date));
+    charts.push(lineChart(cv('errors'), { labels: al, yMin: 0, format: (v) => round(v, 1).toString(),
+      series: [{ name: 'Errors / 100 chars', values: errS.map((p) => p.median) }, { name: 'Fix first / 100 chars', values: majS.map((p) => p.median) },
+        { name: 'This entry', values: errS.map((p) => p.value), color: 'rgba(127,127,127,.5)' }] }));
+    if (points && cv('grammar')) charts.push(lineChart(cv('grammar'), { labels: al, yMin: 0,
+      series: [{ name: 'Median of 5', values: gramS.map((p) => p.median) }, { name: 'This entry', values: gramS.map((p) => p.value), color: 'rgba(127,127,127,.5)' }] }));
   }
   if (withM.length) {
-    charts.push(lineChart(cv('rate'), { labels: withM.map(lbl), format: (v) => round(v, 1).toString(),
-      series: [{ name: 'Syllables/s', values: withM.map((e) => e.metrics.syllableRate) }] }));
     charts.push(lineChart(cv('hesconf'), { labels: withM.map(lbl), yMin: 0, yMax: 100,
       series: [{ name: 'Hesitation', values: withM.map((e) => e.metrics.hesitationScore) },
         { name: 'Confidence', values: withM.map((e) => e.metrics.confidenceScore) }] }));
     charts.push(lineChart(cv('range'), { labels: withM.map(lbl), yMin: 0, format: (v) => round(v, 1).toString(),
       series: [{ name: 'Range (st)', values: withM.map((e) => e.metrics.pitch?.rangeSemitones) }] }));
   }
-  return () => charts.forEach((c) => c.destroy());
+  const offPrefs = bindPrefs(root, app, () => rerender());
+  return () => { offPrefs(); charts.forEach((c) => c.destroy()); };
 }

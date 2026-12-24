@@ -2,6 +2,7 @@
 //   #/listen                      → home: today's clip, paste a link, library by kind/channel, history (this file)
 //   #/listen/v/<videoId>/<start>  → clip player (5 steps)                   js/views/listen-player.js
 //   #/listen/history              → full history
+//   #/listen/watch[/<id>[/<s>]]   → v8 多聴 Just watch: captions off, no quiz, minutes logged   js/views/listen-watch.js
 //   #/listen/read[/…]             → 多読 graded reading (home, reader)                  js/views/read.js (lazy)
 //   #/listen/songs[/…]            → 歌 song vocabulary (no lyrics) + Catch the word      js/views/songs.js (lazy)
 //   #/listen/pictures[/…]         → 写真で話そう describe a photo aloud                  js/views/pictures.js (lazy)
@@ -10,6 +11,7 @@ import { html, raw, formatDateShort } from '../util.js';
 import { parseYouTubeUrl } from '../yt.js';
 import * as L from './listen-core.js';
 import { renderClip, loadLibrary, unfinishedClips } from './listen-player.js';
+import { renderWatch, weeklyCard, continueWatching, watchHref } from './listen-watch.js';
 
 const thumb = (id) => `https://i.ytimg.com/vi/${encodeURIComponent(id)}/mqdefault.jpg`;
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -48,6 +50,7 @@ export async function render(root, app, param) {
   const m = p.match(/^v\/([A-Za-z0-9_-]{11})(?:\/(\d+))?$/);
   if (m) return renderClip(root, app, m[1], Number(m[2]) || 0);
   if (p === 'history') return renderHistory(root, app);
+  if (p === 'watch' || p.startsWith('watch/')) return renderWatch(root, app, p.slice(6));
   if (p === 'read' || p.startsWith('read/')) {
     let mod;
     try { mod = await import('./read.js'); } catch (e) {
@@ -76,8 +79,9 @@ export async function render(root, app, param) {
   if (!alive) return undefined;
 
   function paint() {
-    const log = app.langListenLog().slice().sort((a, b) => b.at - a.at);
+    const log = app.langListenLog().filter((r) => !L.isWatch(r)).sort((a, b) => b.at - a.at);
     const noKey = !app.settings.apiKey;
+    const contWatch = (() => { try { return continueWatching()[0] || null; } catch { return null; } })(); // v8: just-watch position
     const offline = isOffline();
     const cont = (() => { try { return unfinishedClips()[0] || null; } catch { return null; } })(); // v8: resume mid-clip
     const pick = L.suggestClip({ videos: lib.videos, channels: lib.channels, log, level: app.settings.level || 'N3',
@@ -98,6 +102,9 @@ export async function render(root, app, param) {
       ${cont ? html`<a class="card lsn-continue" data-continue href="${clipHref(cont.videoId, cont.windowStart)}">
           <span class="grow"><span class="ls-card-title">Continue</span> <span class="small muted">step ${cont.step} of 5</span><br>
             <span class="lsn-feature-title">${cont.title || 'Your unfinished clip'}</span></span>${raw(PLAY)}</a>` : ''}
+      ${contWatch ? html`<a class="card lsn-continue" data-continuewatch href="${watchHref(contWatch.videoId, contWatch.t)}">
+          <span class="grow"><span class="ls-card-title">Continue watching</span> <span class="small muted">from ${L.fmtTime(contWatch.t)}</span><br>
+            <span class="lsn-feature-title">${contWatch.title || 'YouTube video'}</span></span>${raw(PLAY)}</a>` : ''}
       ${pick ? html`<section class="card lsn-today" aria-labelledby="lsn-today-h">
           <span id="lsn-today-h" class="ls-card-title">Today’s clip</span>
           <a class="lsn-feature" href="${clipHref(pick.video.id, pick.video.start)}" data-today>
@@ -109,6 +116,7 @@ export async function render(root, app, param) {
           <a class="btn btn-primary btn-wide" href="${clipHref(pick.video.id, pick.video.start)}" data-starttoday ${noKey || offline ? raw('aria-disabled="true"') : ''}>${raw(PLAY)} Start</a>
         </section>`
         : lib.videos.length ? html`<section class="card"><p class="ls-card-title">You’ve listened to every clip in the library.</p><p class="small muted">Paste any Japanese YouTube link below — or open a past clip and tap “Next clip from this video”.</p></section>` : ''}
+      ${weeklyCard(app)}
       <section class="card lsn-paste" aria-labelledby="lsn-paste-h">
         <label id="lsn-paste-h" class="ls-card-title" for="lsn-url">Paste a YouTube link</label>
         <p class="small muted">Any public Japanese video. Add <code>&amp;t=90</code> (or share “at current time”) to start from a moment.</p>
@@ -161,14 +169,14 @@ export async function render(root, app, param) {
   });
   root.addEventListener('change', (ev) => { if (ev.target.matches('[data-channel]')) { ui.channel = ev.target.value; paint(); } });
   const repaint = () => { if (alive) paint(); };
-  offs.push(app.on('listen', repaint), app.on('online', repaint), app.on('settings', ({ key } = {}) => { if (['apiKey', 'level', 'lessonGoals', 'listenSkip'].includes(key)) repaint(); }));
+  offs.push(app.on('listen', repaint), app.on('online', repaint), app.on('settings', ({ key } = {}) => { if (['apiKey', 'level', 'lessonGoals', 'listenSkip', 'watchGoalMin'].includes(key)) repaint(); }));
   paint();
   return () => { alive = false; offs.forEach((f) => f()); };
 }
 
 function renderHistory(root, app) {
   const paint = () => {
-    const log = app.langListenLog().slice().sort((a, b) => b.at - a.at);
+    const log = app.langListenLog().filter((r) => !L.isWatch(r)).sort((a, b) => b.at - a.at);
     root.innerHTML = String(html`${head('History')}<p><a class="lp-link" href="#/listen">← Back to Listen</a></p>
       <section class="card">${log.length ? html`<ul class="lsn-hist-list">${log.map(historyItem)}</ul>` : html`<p class="muted">No clips yet.</p>`}</section>`);
   };

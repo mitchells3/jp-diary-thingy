@@ -277,6 +277,8 @@ export const TURN_SCHEMA = {
         corrected: S('The learner\'s sentence minimally fixed; "" if not needed.'),
         note: S('One short English sentence.'),
         type: { type: 'string', enum: TURN_CORRECTION_TYPES },
+        severity: { type: 'string', enum: ['major', 'minor', 'style'], description: 'major = changes the meaning or clearly ungrammatical; minor = understandable slip; style = correct but unnatural.' },
+        recast: S('The exact words of reply.ja that model the corrected form (a natural recast); "" if the reply has no recast.'),
       },
       required: ['needed', 'corrected', 'note', 'type'],
     },
@@ -464,7 +466,14 @@ export async function prepareSession({ apiKey, model, scenario, level = 'N3', ac
 // practiceTurn
 // ---------------------------------------------------------------------------------------------------------------
 
-export function buildTurnPrompt({ scenario, level = 'N3', prep, history = [], input = {} }) {
+/** v8 Pedagogy: how the partner reacts to an error. 'recast' / 'notes' → weave the fix into the reply; 'explicit' → plain reply. */
+export const FEEDBACK_STYLES = ['recast', 'notes', 'explicit'];
+export function recastRule(feedbackStyle = 'notes') {
+  if (feedbackStyle === 'explicit') return '- Corrections are shown to the learner separately, so the reply does not need to repeat the fix. correction.recast = "".';
+  return `- RECAST: when correction.needed is true, your reply must naturally reuse the corrected form the way a friendly native would when echoing back what someone said (e.g. learner 「公園を行きました」 → reply 「へえ、公園に行ったんですね！何をしたんですか？」). Keep it a natural part of the conversation: never say "you should say", never explain grammar or mention the mistake in the reply, never recast style-only issues. Match the scenario register. correction.recast = the exact words from reply.ja that carry the corrected form ("" if none).`;
+}
+
+export function buildTurnPrompt({ scenario, level = 'N3', prep, history = [], input = {}, feedbackStyle = 'notes' }) {
   const sc = resolveScenario(scenario);
   const voice = !!input?.wavBlob;
   const hist = trimHistory(history);
@@ -474,6 +483,8 @@ export function buildTurnPrompt({ scenario, level = 'N3', prep, history = [], in
 Return one JSON object matching the schema. English for notes; Japanese for Japanese.
 - heard: ${voice ? 'transcribe the attached audio VERBATIM in Japanese (keep mistakes, fillers, self-corrections; normal kanji/kana). If silent, unclear or not speech: heard = "", reply asks them to say it again, correction.needed=false, patternsUsed=[]. Never invent a transcript.' : 'copy the learner\'s typed text.'}
 - correction: needed=true only for a REAL error (grammar, particle, conjugation, word choice, wrong register for this scenario) — not style nitpicks or casual-but-correct speech. corrected = their sentence minimally fixed; note = ONE short English sentence; type from the enum ("none" if not needed). If they used English or romaji, reply gently in Japanese and put the Japanese for what they meant in corrected (type "vocab").
+- correction.severity: major (changes the meaning or is clearly ungrammatical: wrong particle, conjugation or word), minor (an understandable slip) or style.
+${recastRule(feedbackStyle)}
 - pronunciation: ${voice ? '0-2 items, only clear issues you actually hear (long vowels, っ, ん, r, つ/す, vowel quality). Empty if fine.' : 'always [] (typed turn).'}
 - patternsUsed: only key patterns listed below that this turn actually attempted (ja exactly as listed), with correct and a very short note. [] if none.
 - reply: ${drill
@@ -510,8 +521,9 @@ export function normaliseTurn(raw, { scenario, prep, input = {}, history = [] } 
   const c = isObj(raw.correction) ? raw.correction : {};
   let corrected = clip(c.corrected, 400);
   let needed = bool(c.needed) && !!heard && !!corrected && targetKey(corrected) !== targetKey(heard);
+  const sev = enumOr(c.severity, ['major', 'minor', 'style'], '');
   const correction = needed
-    ? { needed: true, corrected, note: clip(c.note, 240), type: enumOr(c.type, CORRECTION_TYPES, 'other') }
+    ? { needed: true, corrected, note: clip(c.note, 240), type: enumOr(c.type, CORRECTION_TYPES, 'other'), ...(sev ? { severity: sev } : {}) }
     : { needed: false, corrected: '', note: heard ? clip(c.note, 240) : '', type: 'none' };
 
   const pronunciation = voice && heard
@@ -543,6 +555,11 @@ export function normaliseTurn(raw, { scenario, prep, input = {}, history = [] } 
   }
   if (isTranslate(sc) && !reply.en) reply.en = asText(lastAi?.en);
   reply.showEn = isTranslate(sc) && !!reply.en;
+  // v8: the recast must really be in the reply (it's underlined there); else drop it
+  if (correction.needed) {
+    const rc = clip(c.recast, 120).trim();
+    if (rc && targetKey(rc).length >= 2 && reply.ja.includes(rc)) correction.recast = rc;
+  }
 
   const s = isObj(raw.suggestion) ? raw.suggestion : {};
   const suggestion = { ja: clip(s.ja, 300), en: clip(s.en, 300) };
@@ -551,12 +568,12 @@ export function normaliseTurn(raw, { scenario, prep, input = {}, history = [] } 
 }
 
 /** @returns {Promise<TurnResult>} */
-export async function practiceTurn({ apiKey, model, scenario, level = 'N3', prep, history = [], input = {}, signal, onProgress } = {}) {
+export async function practiceTurn({ apiKey, model, scenario, level = 'N3', prep, history = [], input = {}, feedbackStyle = 'notes', signal, onProgress } = {}) {
   const voice = !!input?.wavBlob;
   if (!voice && !asText(input?.text)) throw new AIError('bad_response', 'Nothing to send — type or record something first');
   if (voice && !(input.wavBlob.size > 0)) throw new AIError('bad_response', 'No audio to send');
   if (!apiKey || !String(apiKey).trim()) throw new AIError('auth', 'No Gemini API key set');
-  const { system, user, sc } = buildTurnPrompt({ scenario, level, prep, history, input });
+  const { system, user, sc } = buildTurnPrompt({ scenario, level, prep, history, input, feedbackStyle });
   const parts = [];
   if (voice) {
     if (estimateInlineBytes(input.wavBlob.size, 8000) >= INLINE_LIMIT_BYTES) {
@@ -819,4 +836,72 @@ async function run(opts) {
     if (opts.signal?.aborted || err?.name === 'AbortError') throw new AIError('aborted', 'Aborted', { cause: err });
     throw new AIError('bad_response', String(err?.message || err), { cause: err });
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// checkSelfFix — v8 Pedagogy "Can you fix this one?": the learner re-says / types their own sentence with the error
+// fixed, BEFORE seeing the fix. Cheap call (short timeout, ≤2 models); inline WAV like checkRepeat.
+// ---------------------------------------------------------------------------------------------------------------
+
+export const SELF_FIX_VERDICTS = ['right', 'close', 'wrong'];
+export const SELF_FIX_SCHEMA = {
+  type: 'object',
+  properties: {
+    heard: S('What the learner said (audio: transcribed exactly as heard, NOT corrected) or typed. "" if silent/unclear.'),
+    verdict: { type: 'string', enum: SELF_FIX_VERDICTS, description: 'right = the error is fixed (the reference fix or any other correct, natural fix); close = partly fixed or a new small slip; wrong = not fixed, unchanged, or unclear.' },
+    note: S('ONE short, kind English sentence: what they got right, or a hint about what is still off (do not just reveal the answer).'),
+  },
+  required: ['heard', 'verdict', 'note'],
+};
+
+export function buildSelfFixPrompt({ sentence = '', original = '', corrected = '', explanation = '', type = '', level = 'N3', voice = false, attempt = '' } = {}) {
+  const system = `You are a Japanese teacher checking a self-correction exercise. An adult JLPT ${level} learner said a sentence with an error; they were shown which part was wrong (not the fix) and asked to say or type the sentence again, fixed. Return one JSON object matching the schema; English for the note.
+- heard: ${voice ? 'transcribe EXACTLY what the learner said in the attached audio, keeping their mistakes. Do not tidy it towards the fix. Silent/unclear/not Japanese → heard = "", verdict = "wrong", note asks them to try again closer to the mic.' : 'copy the typed answer.'}
+- verdict: "right" if the error is fixed — the reference fix OR any other grammatical, natural fix of the same error (a different but correct particle choice, plain vs polite form matching the sentence, small wording changes elsewhere are all fine). "close" if they fixed part of it or fixed it but introduced a new small slip. "wrong" if the error is still there, they said the original again, or it's a different sentence.
+- note: one short sentence. If right: say briefly what they fixed. If close/wrong: a hint pointing at what to look at again (e.g. "Think about which particle marks where you go."), without writing the corrected words.`;
+  const user = [
+    `Their original sentence: ${clip(sentence || original, 300)}`,
+    `The wrong part: ${clip(original, 120)}`,
+    `Reference fix (hidden from the learner): ${clip(corrected, 160)}`,
+    explanation ? `Why: ${clip(explanation, 240)}` : '',
+    type ? `Error type: ${type}` : '',
+    voice ? 'The learner\'s fixed version is the attached audio.' : `The learner typed: ${clip(attempt, 300)}`,
+  ].filter(Boolean).join('\n');
+  return { system, user };
+}
+
+/** Pure. -> { heard, verdict, note } */
+export function normaliseSelfFix(raw, { typed = '' } = {}) {
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = {}; } }
+  if (!isObj(raw)) raw = {};
+  const heard = typed ? clip(typed, 300) : clip(raw.heard, 300).trim();
+  if (!heard || !targetKey(heard)) return { heard: '', verdict: 'wrong', note: 'I couldn’t hear that clearly — try again a little closer to the mic.' };
+  const verdict = enumOr(raw.verdict, SELF_FIX_VERDICTS, 'wrong');
+  const dflt = { right: 'Fixed — nice work.', close: 'Nearly — look at the highlighted part once more.', wrong: 'Not quite — look at the highlighted part again.' };
+  return { heard, verdict, note: clip(raw.note, 240).trim() || dflt[verdict] };
+}
+
+/**
+ * @param attempt { text } | { wavBlob, durationSec }
+ * @returns {Promise<{heard:string, verdict:'right'|'close'|'wrong', note:string}>}
+ */
+export async function checkSelfFix({ apiKey, model, sentence = '', original, corrected, explanation = '', type = '', attempt = {}, level = 'N3', signal, onProgress } = {}) {
+  if (!asText(original) || !asText(corrected)) throw new AIError('bad_response', 'Nothing to check');
+  const voice = !!attempt?.wavBlob;
+  if (!voice && !asText(attempt?.text)) throw new AIError('bad_response', 'Type or say your fixed version first');
+  if (voice && !(attempt.wavBlob.size > 0)) throw new AIError('bad_response', 'No audio to check');
+  if (!apiKey || !String(apiKey).trim()) throw new AIError('auth', 'No Gemini API key set');
+  if (voice && (Number(attempt.durationSec) > practiceConfig.repeatMaxSec || estimateInlineBytes(attempt.wavBlob.size, 4000) >= INLINE_LIMIT_BYTES)) {
+    throw new AIError('too_large', 'That recording is too long — just say the one sentence.');
+  }
+  const { system, user } = buildSelfFixPrompt({ sentence, original, corrected, explanation, type, level, voice, attempt: attempt?.text });
+  const parts = [];
+  if (voice) parts.push({ inlineData: { mimeType: attempt.wavBlob.type || 'audio/wav', data: await blobToBase64(attempt.wavBlob) } });
+  parts.push({ text: user });
+  const { data } = await run({
+    apiKey, model, signal, onProgress, systemInstruction: system, parts, schema: SELF_FIX_SCHEMA,
+    timeoutMs: practiceConfig.repeatTimeoutMs, maxOutputTokens: practiceConfig.repeatMaxTokens,
+    maxModels: practiceConfig.repeatMaxModels, what: 'a self-correction check',
+  });
+  return normaliseSelfFix(data, { typed: voice ? '' : asText(attempt.text) });
 }

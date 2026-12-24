@@ -286,8 +286,9 @@ export function grammarQueue({ points = [], progress = [], mistakes = [], target
   }
   // v7 "comes back" (retention.js comebackFor): ONE learned point the learner isn't using / is shaky on — after the true
   // weak points, before new curriculum points. Ignored if it's already queued as a weak point.
-  const cb = Array.isArray(comeback) ? comeback[0] : comeback;
-  if (cb?.id && !used.has(cb.id)) {
+  // A list = today's rotation order: the first one not already queued as a weak point wins (so the slot isn't lost).
+  const cb = (Array.isArray(comeback) ? comeback : [comeback]).find((c) => c?.id && !used.has(c.id));
+  if (cb) {
     const p = sorted.find((x) => x.id === cb.id) || cb.point;
     if (p) {
       used.add(p.id);

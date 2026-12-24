@@ -51,6 +51,12 @@ export const DEFAULT_SETTINGS = {
   reviewInAnki: false,  // v8: cards already in Anki leave the in-app Review
   diaryRegister: 'polite', // v8: diary prompts 'polite' | 'casual' (to a friend)
   promptPack: 'everyday',  // v8: 'everyday' | 'school'
+  // v8 Pedagogy (js/feedback.js feedbackPrefs, js/progress.js benchmark)
+  tryFirst: true,          // diary corrections you can fix yourself start hidden ("Can you fix this one?")
+  narrowFocus: false,      // only flag today's target + major errors (the rest behind a tap)
+  feedbackStyle: 'notes',  // practice partner: 'recast' | 'notes' (recast + note behind a tap) | 'explicit'
+  showPitchScores: false,  // pitch-accent scores hidden by default (unreliable from phone audio)
+  benchmarkSnooze: '',     // 'YYYY-MM-DD': monthly-benchmark nudge hidden until then
   lastExportAt: null,
   targetsEnabled: true,
   cardsRecallFixed: false,
@@ -93,13 +99,17 @@ export const DEFAULT_SETTINGS = {
   dyslexiaFont: false,          // wider letter/word/line spacing
   readSpaces: false,            // 分かち書き gaps between words in Read
   soundAsked: false,            // first-run "Sound effects on?" answered
+  // v8 Everyday-2
+  handsFreeGap: 4,              // hands-free review: seconds to answer before the voice reads the answer (3–8)
+  offlineAutoWifi: false,       // "Get ready for offline" by itself once a day on Wi-Fi (Android Chrome reports Wi-Fi)
 };
 
 /**
  * Settings keys written by later features without a default (so they aren't in DEFAULT_SETTINGS) that a backup
  * must still restore: sound-drill progress, saved song playlists, learned clip lengths, today's prompt/checklist.
  */
-export const IMPORT_EXTRA_KEYS = ['todayPrompt', 'pronStats', 'songPlaylists', 'listenDurations', 'picScene', 'dailySkip', 'dailyCelebrated', 'onboardedAt', 'welcomeBackDismissed', 'reviewInAnkiAsked', 'quietMode'];
+export const IMPORT_EXTRA_KEYS = ['todayPrompt', 'pronStats', 'songPlaylists', 'listenDurations', 'picScene', 'dailySkip', 'dailyCelebrated', 'onboardedAt', 'welcomeBackDismissed', 'reviewInAnkiAsked', 'quietMode', 'dayBudget', 'lastSyncAt', 'lastSyncFrom', 'offlineReadyAt',
+  'fluencyLog', 'fluencyVariant', 'watchGoalMin']; // v8 Input-fluency: 4/3/2 drill history, round lengths, weekly listening goal
 
 export class StorageError extends Error {
   constructor(message, code = 'storage', cause) { super(message); this.code = code; this.cause = cause; }
@@ -158,12 +168,16 @@ async function tx(stores, mode, fn) {
 }
 
 const store = (t, name) => t.objectStore(name);
+/** v8 sync: every normal save stamps `updatedAt` (a copy — the caller's object is untouched). Imports keep their stamps. */
+export const stamp = (r, now = Date.now()) => (r && typeof r === 'object' ? { ...r, updatedAt: now } : r);
+/** Write records exactly as given (sync / backup import: their updatedAt must survive). Never deletes. */
+export const putRaw = (name, list) => tx([name], 'readwrite', (t) => { (list || []).forEach((r) => store(t, name).put(r)); });
 
 // ---------- entries ----------
 export const getAllEntries = () => tx(['entries'], 'readonly', (t) => reqP(store(t, 'entries').getAll()))
   .then((list) => list.sort((a, b) => a.createdAt - b.createdAt));
 export const getEntry = (id) => tx(['entries'], 'readonly', (t) => reqP(store(t, 'entries').get(id)));
-export const putEntry = (e) => tx(['entries'], 'readwrite', (t) => reqP(store(t, 'entries').put(e)));
+export const putEntry = (e) => tx(['entries'], 'readwrite', (t) => reqP(store(t, 'entries').put(stamp(e))));
 export async function getEntriesByDate(date) {
   return tx(['entries'], 'readonly', (t) => reqP(store(t, 'entries').index('date').getAll(date)))
     .then((l) => l.sort((a, b) => a.createdAt - b.createdAt));
@@ -172,7 +186,7 @@ export async function getEntriesByDate(date) {
 /** Save a new entry and its audio atomically. */
 export const saveEntryWithAudio = (entry, audio) => tx(['entries', 'audio'], 'readwrite', (t) => {
   store(t, 'audio').put(audio);
-  return reqP(store(t, 'entries').put(entry));
+  return reqP(store(t, 'entries').put(stamp(entry)));
 });
 
 /** Merge a patch into a stored entry (read-modify-write in one transaction). */
@@ -180,7 +194,7 @@ export const updateEntry = (id, patch) => tx(['entries'], 'readwrite', async (t)
   const s = store(t, 'entries');
   const cur = await reqP(s.get(id));
   if (!cur) return null;
-  const next = { ...cur, ...patch };
+  const next = { ...cur, ...patch, updatedAt: Date.now() };
   s.put(next);
   return next;
 });
@@ -199,11 +213,11 @@ export const putAudio = (a) => tx(['audio'], 'readwrite', (t) => reqP(store(t, '
 export const getAllSessions = () => tx(['sessions'], 'readonly', (t) => reqP(store(t, 'sessions').getAll()))
   .then((list) => list.sort((a, b) => a.createdAt - b.createdAt));
 export const getSession = (id) => tx(['sessions'], 'readonly', (t) => reqP(store(t, 'sessions').get(id)));
-export const putSession = (s) => tx(['sessions'], 'readwrite', (t) => reqP(store(t, 'sessions').put(s)));
+export const putSession = (s) => tx(['sessions'], 'readwrite', (t) => reqP(store(t, 'sessions').put(stamp(s))));
 /** Save a session and (optionally) one audio record atomically — used for voice turns. */
 export const putSessionWithAudio = (s, audio) => tx(['sessions', 'audio'], 'readwrite', (t) => {
   if (audio) store(t, 'audio').put(audio);
-  return reqP(store(t, 'sessions').put(s));
+  return reqP(store(t, 'sessions').put(stamp(s)));
 });
 /** Audio ids referenced by a session's voice turns. */
 export const sessionAudioIds = (s) => (s?.turns || []).map((t) => t.audioId).filter(Boolean);
@@ -216,8 +230,8 @@ export const deleteAudio = (id) => tx(['audio'], 'readwrite', (t) => reqP(store(
 
 // ---------- lesson progress (v3) ----------
 export const getAllProgress = () => tx(['progress'], 'readonly', (t) => reqP(store(t, 'progress').getAll()));
-export const putProgress = (p) => tx(['progress'], 'readwrite', (t) => reqP(store(t, 'progress').put(p)));
-export const putProgressMany = (list) => tx(['progress'], 'readwrite', (t) => { list.forEach((p) => store(t, 'progress').put(p)); });
+export const putProgress = (p) => tx(['progress'], 'readwrite', (t) => reqP(store(t, 'progress').put(stamp(p))));
+export const putProgressMany = (list) => tx(['progress'], 'readwrite', (t) => { list.forEach((p) => store(t, 'progress').put(stamp(p))); });
 export const deleteProgress = (id) => tx(['progress'], 'readwrite', (t) => reqP(store(t, 'progress').delete(id)));
 
 // ---------- 聴解 listening (v4) ----------
@@ -227,14 +241,14 @@ export const putClip = (c) => tx(['clips'], 'readwrite', (t) => reqP(store(t, 'c
 export const getAllClips = () => tx(['clips'], 'readonly', (t) => reqP(store(t, 'clips').getAll()));
 export const getListenLog = () => tx(['listenLog'], 'readonly', (t) => reqP(store(t, 'listenLog').getAll()))
   .then((list) => list.sort((a, b) => a.at - b.at));
-export const putListenLog = (r) => tx(['listenLog'], 'readwrite', (t) => reqP(store(t, 'listenLog').put(r)));
+export const putListenLog = (r) => tx(['listenLog'], 'readwrite', (t) => reqP(store(t, 'listenLog').put(stamp(r))));
 export const deleteListenLog = (id) => tx(['listenLog'], 'readwrite', (t) => reqP(store(t, 'listenLog').delete(id)));
 
 // ---------- 多読 graded reading (v5) ----------
 export const getAllReadings = () => tx(['readings'], 'readonly', (t) => reqP(store(t, 'readings').getAll()))
   .then((list) => list.sort((a, b) => a.createdAt - b.createdAt));
 export const getReading = (id) => tx(['readings'], 'readonly', (t) => reqP(store(t, 'readings').get(id)));
-export const putReading = (r) => tx(['readings'], 'readwrite', (t) => reqP(store(t, 'readings').put(r)));
+export const putReading = (r) => tx(['readings'], 'readwrite', (t) => reqP(store(t, 'readings').put(stamp(r))));
 export const deleteReading = (id) => tx(['readings'], 'readwrite', (t) => reqP(store(t, 'readings').delete(id)));
 /** Pure. Is this a storable reading record? (import validation) */
 export const isReadingRecord = (r) => !!r && typeof r.id === 'string' && !!r.id && Number.isFinite(Number(r.createdAt))
@@ -242,8 +256,8 @@ export const isReadingRecord = (r) => !!r && typeof r.id === 'string' && !!r.id 
 
 // ---------- cards ----------
 export const getAllCards = () => tx(['cards'], 'readonly', (t) => reqP(store(t, 'cards').getAll()));
-export const putCard = (c) => tx(['cards'], 'readwrite', (t) => reqP(store(t, 'cards').put(c)));
-export const putCards = (cs) => tx(['cards'], 'readwrite', (t) => { cs.forEach((c) => store(t, 'cards').put(c)); });
+export const putCard = (c) => tx(['cards'], 'readwrite', (t) => reqP(store(t, 'cards').put(stamp(c))));
+export const putCards = (cs) => tx(['cards'], 'readwrite', (t) => { cs.forEach((c) => store(t, 'cards').put(stamp(c))); });
 export const deleteCard = (id) => tx(['cards'], 'readwrite', (t) => reqP(store(t, 'cards').delete(id)));
 
 // ---------- v3 language migration ----------
@@ -279,7 +293,16 @@ export async function getSetting(key) {
   const r = await tx(['settings'], 'readonly', (t) => reqP(store(t, 'settings').get(key)));
   return r ? r.value : DEFAULT_SETTINGS[key];
 }
-export const setSetting = (key, value) => tx(['settings'], 'readwrite', (t) => reqP(store(t, 'settings').put({ key, value })));
+export const setSetting = (key, value) => tx(['settings'], 'readwrite', (t) => reqP(store(t, 'settings').put({ key, value, updatedAt: Date.now() })));
+/** v8 sync: when each setting was last changed on this device ({ key: ms }; 0/absent = never or before v8). */
+export async function getSettingStamps() {
+  const rows = await tx(['settings'], 'readonly', (t) => reqP(store(t, 'settings').getAll()));
+  return Object.fromEntries(rows.map((r) => [r.key, Number(r.updatedAt) || 0]));
+}
+/** v8 sync import: write settings with the stamps they had on the other device. */
+export const putSettingsRaw = (patch, stamps = {}) => tx(['settings'], 'readwrite', (t) => {
+  for (const [key, value] of Object.entries(patch || {})) store(t, 'settings').put({ key, value, updatedAt: Number(stamps[key]) || Date.now() });
+});
 
 // ---------- export / import ----------
 function blobToBase64(blob) {
@@ -337,15 +360,15 @@ export async function importAll(data) {
   }
   for (const e of data.entries) {
     if (!e?.id || !e.date) continue;
-    await putEntry(e); entries++;
+    await putRaw('entries', [e]); entries++;
   }
   for (const s of Array.isArray(data.sessions) ? data.sessions : []) {
     if (!s?.id || !s.date || !Array.isArray(s.turns)) continue;
-    await putSession(s); sessions++;
+    await putRaw('sessions', [s]); sessions++;
   }
   if (Array.isArray(data.progress)) {
     const valid = data.progress.filter((p) => p && typeof p.id === 'string' && p.id && (p.kind === 'grammar' || p.kind === 'vocab'));
-    if (valid.length) await putProgressMany(valid);
+    if (valid.length) await putRaw('progress', valid);
     progress = valid.length;
   }
   if (Array.isArray(data.clips)) {
@@ -365,7 +388,7 @@ export async function importAll(data) {
   }
   if (Array.isArray(data.cards)) {
     const valid = data.cards.filter((c) => c?.id && c.front);
-    if (valid.length) await putCards(valid);
+    if (valid.length) await putRaw('cards', valid);
     cards = valid.length;
   }
   if (data.settings && typeof data.settings === 'object') {

@@ -202,3 +202,106 @@ export async function folderPermission() {
   if (!dir) return null;
   return permissionOf(dir, false);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// v8 light sync file (phone ↔ Mac): text only, merge by id + updatedAt (js/sync.js has the rules)
+// ---------------------------------------------------------------------------------------------------------------
+
+async function syncMod() { return import('./sync.js'); }
+const deviceName = async () => (await syncMod()).deviceLabel(navigator.userAgent, navigator.platform, navigator.maxTouchPoints || 0);
+
+/** The sync file as a Blob (no audio, no API key). */
+export async function exportSyncBlob(app) {
+  const S = await syncMod();
+  const db = app.db;
+  const [entries, cards, sessions, progress, readings, listenLog, settings, settingsStamps] = await Promise.all([
+    db.getAllEntries(), db.getAllCards(), db.getAllSessions(), db.getAllProgress().catch(() => []), db.getAllReadings().catch(() => []),
+    db.getListenLog().catch(() => []), db.getSettings(), db.getSettingStamps ? db.getSettingStamps().catch(() => ({})) : {}]);
+  const payload = S.buildSyncPayload({ entries, cards, sessions, progress, readings, listenLog, settings, settingsStamps, device: await deviceName() });
+  return new Blob([JSON.stringify(payload)], { type: 'application/json' });
+}
+
+/** Download (iPhone: share sheet → AirDrop / Save to Files) the sync file. -> { name, size, sizeText } */
+export async function downloadSyncFile(app) {
+  const S = await syncMod();
+  const blob = await exportSyncBlob(app);
+  const name = S.syncFileName(localDateStr());
+  const file = typeof File === 'function' ? new File([blob], name, { type: 'application/json' }) : null;
+  const touch = /iP(hone|ad|od)|Android/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let shared = false;
+  if (touch && file && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Hanashi Nikki sync file' }); shared = true; } catch (e) {
+      if (e?.name === 'AbortError') return { name, size: blob.size, cancelled: true };
+    }
+  }
+  if (!shared) {
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+  await app.setSetting('lastSyncAt', Date.now());
+  return { name, size: blob.size, sizeText: formatBytes(blob.size) };
+}
+
+/**
+ * Merge a parsed sync file into this device (newer wins, nothing deleted), then reload the app's data.
+ * -> { summary, text }
+ */
+export async function importSyncData(app, data) {
+  const S = await syncMod();
+  const db = app.db;
+  const [entries, cards, sessions, progress, readings, listenLog, settings, settingsStamps] = await Promise.all([
+    db.getAllEntries(), db.getAllCards(), db.getAllSessions(), db.getAllProgress().catch(() => []), db.getAllReadings().catch(() => []),
+    db.getListenLog().catch(() => []), db.getSettings(), db.getSettingStamps ? db.getSettingStamps().catch(() => ({})) : {}]);
+  const audioIds = new Set();
+  for (const id of new Set(entries.map((e) => e.audioId).filter(Boolean))) { try { if ((await db.getAudio(id))?.blob) audioIds.add(id); } catch { /* */ } }
+  const plan = S.planSyncImport({ entries, cards, sessions, progress, readings, listenLog, settings, settingsStamps, audioIds }, data);
+  for (const name of S.SYNC_STORES) { const put = plan.stores[name].put; if (put.length) await db.putRaw(name, put); }
+  const patch = { ...plan.settings.patch }, stamps = { ...plan.settings.stamps };
+  if (plan.targets.added || plan.targets.updated) { patch.targets = plan.targets.list; stamps.targets = Date.now(); }
+  if (Object.keys(patch).length) await db.putSettingsRaw(patch, stamps);
+  await db.setSetting('lastSyncFrom', { device: plan.summary.from, exportedAt: plan.summary.exportedAt, at: Date.now() });
+  await app.reloadAll();
+  try { app.emit('settings', { key: 'lastSyncFrom' }); } catch { /* */ }
+  return { summary: plan.summary, text: S.syncSummaryText(plan.summary) };
+}
+
+/** Read a File the learner picked and merge it. Throws a friendly Error for the wrong kind of file. */
+export async function importSyncFile(app, file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { throw new Error('That file isn’t readable JSON.'); }
+  const S = await syncMod();
+  if (!S.isSyncFile(data)) {
+    throw new Error(data?.app === 'hanashi-nikki' ? 'That’s a full backup, not a sync file — use “Import a backup file” for it.' : 'That isn’t a Hanashi Nikki sync file.');
+  }
+  return importSyncData(app, data);
+}
+
+/** Folder sync (desktop Chrome/Edge with a backup folder, e.g. in iCloud Drive / Dropbox): write hanashi-nikki-sync.json. */
+export async function syncToFolder(app, { interactive = true } = {}) {
+  if (!supportsFolderBackup()) return { ok: false, reason: 'unsupported' };
+  const dir = await getBackupDirHandle();
+  if (!dir) return { ok: false, reason: 'no_folder' };
+  if (await permissionOf(dir, interactive) !== 'granted') return { ok: false, reason: 'permission' };
+  const S = await syncMod();
+  const blob = await exportSyncBlob(app);
+  const fh = await dir.getFileHandle(S.SYNC_FILE, { create: true });
+  const w = await fh.createWritable();
+  try { await w.write(blob); await w.close(); } catch (e) { try { await w.abort(); } catch { /* */ } throw e; }
+  await app.setSetting('lastSyncAt', Date.now());
+  return { ok: true, name: S.SYNC_FILE, size: blob.size };
+}
+/** Merge hanashi-nikki-sync.json from the backup folder, if it's there. */
+export async function syncFromFolder(app, { interactive = true } = {}) {
+  if (!supportsFolderBackup()) return { ok: false, reason: 'unsupported' };
+  const dir = await getBackupDirHandle();
+  if (!dir) return { ok: false, reason: 'no_folder' };
+  if (await permissionOf(dir, interactive) !== 'granted') return { ok: false, reason: 'permission' };
+  const S = await syncMod();
+  let fh;
+  try { fh = await dir.getFileHandle(S.SYNC_FILE); } catch { return { ok: false, reason: 'no_file' }; }
+  const file = await fh.getFile();
+  const r = await importSyncFile(app, file);
+  return { ok: true, ...r };
+}

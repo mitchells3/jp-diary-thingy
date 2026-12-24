@@ -1,0 +1,80 @@
+/* css/pedagogy.css — v8 Pedagogy: try it first, recasts, narrow focus, AI-guess labels, smoothed trends, benchmark.
+   Uses the theme variables from styles.css. */
+
+/* ---------- try it first ---------- */
+.tf-mark { background: var(--warn-soft); color: inherit; border-bottom: 2px solid var(--warn); border-radius: 3px; padding: 0 1px; }
+.tf-n { font-size: 0.65em; font-weight: 800; color: var(--warn); margin-left: 1px; }
+.tf-n-label { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; border-radius: 9px; font-size: 0.72rem; font-weight: 800; background: var(--warn-soft); color: var(--warn); }
+.tf-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin: -2px 0 8px; padding: 6px 10px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--line); }
+.tf-head p { margin: 0; }
+.tf-item { border-left: 3px solid var(--warn); padding-left: 9px; }
+.tf-q { margin: 2px 0 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.tf-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 4px; }
+.tf-input { flex: 1 1 180px; min-width: 0; min-height: 40px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: inherit; font: inherit; font-size: 1rem; }
+.tf-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tf-mic.rec { background: var(--bad-soft); color: var(--bad); border-color: var(--bad); }
+.tf-status { margin: 4px 0; display: flex; align-items: center; gap: 6px; }
+.tf-live::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); animation: tf-pulse 1s ease-in-out infinite; }
+@keyframes tf-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .tf-live::before { animation: none; } }
+.tf-giveup { margin-top: 2px; }
+.tf-verdict { margin: 2px 0 6px; padding: 6px 10px; border-radius: 10px; }
+.tf-verdict.tf-right { background: var(--good-soft, var(--accent-soft)); color: var(--good); }
+.tf-verdict.tf-close { background: var(--warn-soft); color: var(--warn); }
+.tf-verdict.tf-wrong { background: var(--card-2); color: inherit; border: 1px solid var(--line); }
+.tf-verdict .small { color: var(--text, inherit); }
+.tf-locked { border-style: dashed; }
+.tf-locked p { margin: 0 0 8px; }
+.link-btn { background: none; border: none; padding: 2px 0; color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; min-height: 28px; }
+.link-btn:disabled { opacity: 0.5; cursor: default; }
+.narrow-note { margin: 0 0 8px; }
+.spinner.tiny { width: 14px; height: 14px; border-width: 2px; display: inline-block; vertical-align: -2px; }
+
+/* ---------- AI guess labels + flagging ---------- */
+.ai-guess { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 4px 0 0; }
+.ai-guess-tag { display: inline-block; font-size: 0.7rem; font-weight: 700; padding: 1px 8px; border-radius: 6px; background: var(--card-2); color: var(--muted); border: 1px dashed var(--line); }
+.ai-guess-tag.conf-low { border-color: var(--warn); color: var(--warn); }
+.flagged-notes { margin-top: 6px; }
+.flagged-list { opacity: 0.75; }
+.score-note { margin: 8px 0 0; }
+
+/* ---------- practice: recasts ---------- */
+.recast { text-decoration: underline dotted var(--good); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.fb-chip.fb-recast { background: var(--card-2); color: var(--muted); border: 1px solid var(--line); cursor: default; }
+
+/* ---------- feedback options ---------- */
+.fbp { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
+.fbp > summary { cursor: pointer; color: var(--muted); font-weight: 700; min-height: 32px; display: flex; align-items: center; }
+.fbp-body { display: grid; gap: 8px; padding: 4px 0 2px; }
+.fbp-row, .fbp-radio { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.fbp-row input, .fbp-radio input { margin-top: 4px; width: 18px; height: 18px; flex: none; accent-color: var(--accent); }
+.fbp-style { border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px 8px; margin: 0; display: grid; gap: 6px; }
+.fbp-style legend { padding: 0 4px; }
+
+/* ---------- trends: smoothed bands ---------- */
+.pg-stats { flex-wrap: wrap; }
+.pg-stats > div { min-width: 0; }
+.trend-word { display: block; }
+.band-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 8px; }
+.band-cell { background: var(--card-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px; min-width: 0; }
+.band-head { margin: 0 0 2px; display: flex; flex-wrap: wrap; gap: 0 6px; align-items: baseline; }
+.band-svg { width: 100%; height: 72px; display: block; }
+.band-area { fill: var(--series-1); opacity: 0.18; }
+.band-line { fill: none; stroke: var(--series-1); stroke-width: 2.2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.band-raw { fill: var(--muted); opacity: 0.45; }
+
+/* ---------- benchmark ---------- */
+.bench-prompt { font-size: 1.15rem; font-family: var(--font-serif); line-height: 1.7; margin: 4px 0; }
+.bench-live { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.bench-picks select { font: inherit; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; }
+.bench-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 0.92rem; }
+.bench-table th, .bench-table td { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: right; }
+.bench-table th[scope="row"] { text-align: left; font-weight: 600; }
+.bench-table thead th { font-size: 0.78rem; color: var(--muted); }
+.bench-table .bv-better td:last-child { color: var(--good); font-weight: 800; }
+.bench-table .bv-worse td:last-child { color: var(--bad); font-weight: 800; }
+.bench-cols { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 720px) { .bench-cols { grid-template-columns: 1fr 1fr; } }
+.bench-col { background: var(--card-2); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; min-width: 0; }
+.bench-transcript { font-family: var(--font-serif); line-height: 1.8; overflow-wrap: anywhere; }
+.bench-audio { width: 100%; margin: 6px 0; }

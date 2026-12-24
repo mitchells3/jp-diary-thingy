@@ -352,6 +352,7 @@ async function saveRecording({ blob, mimeType, durationSec }, prompt, onStep = (
     target: target ? { id: target.id, ja: target.ja, meaning: target.meaning || '' } : null,
     metrics: null, analysis: null, status: 'saved', error: null, lang: currentLang(app),
     ...(extra?.register ? { register: extra.register } : {}),
+    ...(extra?.benchmark ? { benchmark: extra.benchmark } : {}), // v8: monthly benchmark recording
   };
   onStep('save', 'active');
   await db.saveEntryWithAudio(entry, { id, blob, mimeType: mimeType || blob.type });
@@ -594,7 +595,8 @@ const NO_KEY_MSG = 'Add a free Gemini API key in Settings to practise — feedba
 async function practiceBase() {
   const [P, ai] = await Promise.all([loadPractice(), loadAI().catch(() => null)]);
   const { apiKey, model, level } = app.settings;
-  return { P, base: { apiKey, model: model || ai?.DEFAULT_MODEL || undefined, level: level || 'N3' } };
+  // v8 Pedagogy: feedbackStyle → practiceTurn recasts (other calls ignore it)
+  return { P, base: { apiKey, model: model || ai?.DEFAULT_MODEL || undefined, level: level || 'N3', feedbackStyle: app.settings.feedbackStyle || 'notes' } };
 }
 function recentMistakesAll() {
   return [...collectRecentMistakes(app.entries, 10), ...collectSessionMistakes(app.sessions, 5)];
@@ -901,7 +903,7 @@ async function runQueue() {
   clearTimeout(queueTimer);
   try {
     const pending = app.entries
-      .filter((e) => !e.analysis && ['saved', 'error', 'analyzing'].includes(e.status) && !app.inFlight.has(e.id))
+      .filter((e) => !e.analysis && !e.remoteAudio && ['saved', 'error', 'analyzing'].includes(e.status) && !app.inFlight.has(e.id)) // remoteAudio: synced from another device (audio stays there)
       .filter((e) => (sessionFailures.get(e.id) || 0) < 1)
       .sort((a, b) => a.createdAt - b.createdAt);
     const doneIds = [];
@@ -998,7 +1000,8 @@ const HUBS = {
   learn: { label: '学習', en: 'Learn' },
 };
 // #/practice → menu, #/practice/<sessionId> → live chat / summary
-const practiceRouter = { render: (root, a, param) => (param ? sessionView : practiceView).render(root, a, param) };
+const practiceRouter = { render: (root, a, param) => (param === 'fluency' ? import('./views/fluency.js') // v8: 4/3/2 fluency drill
+  : Promise.resolve(param ? sessionView : practiceView)).then((v) => v.render(root, a, param)) };
 // #/setup → js/views/setup.js (Tools agent). Loaded on demand so a missing/broken module can't stop boot.
 const setupRouter = {
   async render(root, a, param) {
@@ -1021,6 +1024,8 @@ const VIEWS = {
   sounds: { render: (root, a, param) => import('./views/sounds.js').then((m) => m.render(root, a, param)) },
   // v7: #/report → weekly "does it stick" report (js/views/report.js), loaded on demand
   report: { async render(root, a, param) { return (await import('./views/report.js')).render(root, a, param); } },
+  // v8: #/benchmark → monthly benchmark (record + side-by-side comparison), js/views/benchmark.js, on demand
+  benchmark: { async render(root, a, param) { return (await import('./views/benchmark.js')).render(root, a, param); } },
   // first-run welcome, help (what each part is for) and search across everything (js/views/guide.js), on demand
   welcome: { async render(root, a) { return (await import('./views/guide.js')).renderWelcome(root, a); } },
   help: { async render(root, a) { return (await import('./views/guide.js')).renderHelp(root, a); } },
