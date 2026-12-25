@@ -108,8 +108,9 @@ export const DEFAULT_SETTINGS = {
  * Settings keys written by later features without a default (so they aren't in DEFAULT_SETTINGS) that a backup
  * must still restore: sound-drill progress, saved song playlists, learned clip lengths, today's prompt/checklist.
  */
-export const IMPORT_EXTRA_KEYS = ['todayPrompt', 'pronStats', 'songPlaylists', 'listenDurations', 'picScene', 'dailySkip', 'dailyCelebrated', 'onboardedAt', 'welcomeBackDismissed', 'reviewInAnkiAsked', 'quietMode', 'dayBudget', 'lastSyncAt', 'lastSyncFrom', 'offlineReadyAt',
-  'fluencyLog', 'fluencyVariant', 'watchGoalMin']; // v8 Input-fluency: 4/3/2 drill history, round lengths, weekly listening goal
+export const IMPORT_EXTRA_KEYS = ['examHistory', 'examLevel', 'examSection', 'examLength', 'examTimer', 'todayPrompt', 'pronStats', 'songPlaylists', 'listenDurations', 'picScene', 'dailySkip', 'dailyCelebrated', 'onboardedAt', 'welcomeBackDismissed', 'reviewInAnkiAsked', 'quietMode', 'dayBudget', 'lastSyncAt', 'lastSyncFrom', 'offlineReadyAt',
+  'fluencyLog', 'fluencyVariant', 'watchGoalMin', // v8 Input-fluency: 4/3/2 drill history, round lengths, weekly listening goal
+  'hangulProgress']; // v8 Korean: Hangul trainer best scores per set
 
 export class StorageError extends Error {
   constructor(message, code = 'storage', cause) { super(message); this.code = code; this.cause = cause; }

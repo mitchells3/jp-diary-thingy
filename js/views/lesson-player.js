@@ -104,7 +104,7 @@ function makeKit(root, app, { repaint }) {
   };
 
   // ---------- answer box (say / type) ----------
-  kit.answerBox = (slot, { say = 'Tap to answer', type = 'or type it', placeholder = '日本語で…', allowSay = true } = {}) => {
+  kit.answerBox = (slot, { say = 'Tap to answer', type = 'or type it', placeholder = app.lang?.() === 'ko' ? '한국어로…' : '日本語で…', allowSay = true } = {}) => {
     const u = kit.ui[slot] || (kit.ui[slot] = { typing: !allowSay, text: '' });
     const recHere = kit.rec.slot === slot && kit.rec.phase !== 'idle';
     const recording = recHere && kit.rec.phase === 'recording';
@@ -114,7 +114,7 @@ function makeKit(root, app, { repaint }) {
           ${recHere && kit.rec.phase === 'starting' ? 'disabled' : ''}>${raw(recording ? STOP : MIC)}<span>${recording ? 'Done' : recHere ? 'Starting mic…' : say}</span></button>
         <span class="ans-live" data-ans-live ${recording ? '' : 'hidden'}><span class="ans-meter" aria-hidden="true"><i data-ans-lvl></i></span><span class="ans-time" data-ans-time>0:00</span></span>` : ''}
       ${u.typing ? html`<form class="ans-form" data-ans-form="${slot}">
-          <textarea class="input ans-text" data-ans-text="${slot}" rows="2" lang="ja" placeholder="${placeholder}" aria-label="Type your answer">${u.text}</textarea>
+          <textarea class="input ans-text" data-ans-text="${slot}" rows="2" lang="${app.lang?.() === 'ko' ? 'ko' : 'ja'}" placeholder="${placeholder}" aria-label="Type your answer">${u.text}</textarea>
           <button class="btn btn-secondary btn-small" type="submit">Check</button></form>`
         : html`<button type="button" class="ans-type" data-ans-type="${slot}">${type}</button>`}
       ${u.err ? html`<p class="ans-err small" role="alert">${u.err}</p>` : ''}
@@ -436,7 +436,7 @@ export async function renderGrammar(root, app, id) {
   function stepPretest() {
     const p = st.pre || {};
     const cue = point.pretest?.en || (point.examples?.[0]?.en ?? '');
-    return html`<section class="card lp-card"><span class="lp-card-label">Say it in Japanese</span>
+    return html`<section class="card lp-card"><span class="lp-card-label">Say it in ${lang === 'ko' ? 'Korean' : 'Japanese'}</span>
         <span class="lp-q">“${cue}”</span>
         ${p.done ? '' : html`${kit.answerBox('pre', { say: 'Tap to answer' })}
           <button type="button" class="lp-link" data-preskip>I don’t know yet — skip</button>`}</section>
@@ -1050,7 +1050,7 @@ export async function renderWords(root, app) {
         cur.correct = kit.match(input.text, accept) || accept.some((a) => n.includes(E.normaliseAnswer(a)));
       } else {
         try {
-          const r = await kit.ai('checkUseWords', { words: [it], scenario: { ja: '', en: `Say the Japanese for: ${it.meaning}` }, wavBlob: input.wavBlob, durationSec: input.durationSec });
+          const r = await kit.ai('checkUseWords', { words: [it], scenario: { ja: '', en: `Say the ${lang === 'ko' ? 'Korean' : 'Japanese'} for: ${it.meaning}` }, wavBlob: input.wavBlob, durationSec: input.durationSec });
           cur.said = String(r?.heard || '');
           cur.correct = !!r?.used?.[it.id] || accept.some((a) => E.normaliseAnswer(cur.said).includes(E.normaliseAnswer(a)));
         } catch (e) {
@@ -1231,7 +1231,7 @@ export async function renderWords(root, app) {
       const ws = useWords().map((x) => data.content.byId.get(x));
       const sc = scene();
       head = { en: sc ? `Role-play: ${sc.title}` : 'Use them', ja: sc ? 'ロールプレイ' : '使ってみよう',
-        sub: html`${sc ? 'Reply in Japanese. ' : ''}Use ${ws.map((w, k) => html`${k ? ' and ' : ''}<b lang="${lang}">${w.word}</b>`)}.` };
+        sub: html`${sc ? `Reply in ${lang === 'ko' ? 'Korean' : 'Japanese'}. ` : ''}Use ${ws.map((w, k) => html`${k ? ' and ' : ''}<b lang="${lang}">${w.word}</b>`)}.` };
       body = stepUse();
       next = st.lock ? 'Finish' : st.use?.result ? 'Finish' : 'Skip and finish';
     }

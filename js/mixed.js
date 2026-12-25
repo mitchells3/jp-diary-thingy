@@ -260,9 +260,13 @@ export function buildSession({ points = [], progress = [], now = Date.now(), see
     const upcoming = all.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .filter((p) => !chosen.includes(p.id) && (!prog.get(p.id) || prog.get(p.id).status === 'new')
         && arr(p.checks).some((c) => c?.type === 'mcq' && validCheck(c)));
+    // v8 Tracks: "next" = after the earliest learned point (so an N3 learner isn't previewed the N5 starter points)
+    const firstOrder = Math.min(...chosen.map((id) => byId.get(id)?.order ?? 0));
+    const after = upcoming.filter((p) => (p.order ?? 0) > firstOrder);
+    const pool = after.length ? after : upcoming;
     // prefer upcoming points that are confusable with what's learned
-    const near = upcoming.filter((p) => chosen.some((id) => linked(id, p.id)));
-    for (const p of [...near, ...upcoming]) {
+    const near = pool.filter((p) => chosen.some((id) => linked(id, p.id)));
+    for (const p of [...near, ...pool]) {
       if (chosen.length + previews.length >= 3) break;
       if (!previews.includes(p.id)) previews.push(p.id);
     }

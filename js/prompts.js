@@ -1,5 +1,6 @@
 // prompts.js — daily diary prompts, N3-appropriate. PURE.
 import { daysBetween } from './util.js';
+import { KO_PROMPTS, KO_CASUAL_PROMPTS } from './content/ko-prompts.js'; // v8 Korean track
 
 export const PROMPTS = [
   { ja: '今日一番楽しかったことは何ですか。', en: 'What was the most fun thing today?' },
@@ -204,8 +205,9 @@ export const normRegister = (r) => (r === 'casual' ? 'casual' : 'polite');
 export const normPack = (p) => (p === 'school' ? 'school' : 'everyday');
 
 /** The prompt list for a pack + register → [{ ja, en }]. */
-export function promptList({ pack = 'everyday', register = 'polite' } = {}) {
+export function promptList({ pack = 'everyday', register = 'polite', lang = 'ja' } = {}) {
   const casual = normRegister(register) === 'casual';
+  if (lang === 'ko') return casual ? KO_CASUAL_PROMPTS : KO_PROMPTS; // v8 Korean: one beginner pack
   if (normPack(pack) === 'school') return SCHOOL_PROMPTS.map((p) => ({ ja: casual ? p.casual : p.ja, en: p.en }));
   return casual ? CASUAL_PROMPTS : PROMPTS;
 }
@@ -224,11 +226,11 @@ export function indexForDate(dateStr, n) {
  * todayPrompt = settings.todayPrompt ({ date, index, pack?, register? } from a shuffle) — kept only for the same day/pack.
  * Switching register keeps the same topic in school (each prompt has both forms); everyday lists differ, so it re-picks.
  */
-export function promptForDay(dateStr, { pack = 'everyday', register = 'polite', todayPrompt = null } = {}) {
+export function promptForDay(dateStr, { pack = 'everyday', register = 'polite', todayPrompt = null, lang = 'ja' } = {}) {
   pack = normPack(pack); register = normRegister(register);
-  const list = promptList({ pack, register });
+  const list = promptList({ pack, register, lang });
   const tp = todayPrompt;
-  const samePack = tp && tp.date === dateStr && normPack(tp.pack) === pack;
+  const samePack = tp && tp.date === dateStr && normPack(tp.pack) === pack && (tp.lang || 'ja') === lang;
   const sameList = samePack && (pack === 'school' || normRegister(tp.register) === register);
   const index = sameList && list[tp.index] ? tp.index : indexForDate(dateStr, list.length);
   return { prompt: list[index], index, pack, register };

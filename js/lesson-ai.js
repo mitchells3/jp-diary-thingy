@@ -562,6 +562,7 @@ export function wordForms(item) {
     const stem = base.replace(/(する|います|ます|[うくぐすつぬぶむるい])$/, '');
     if (stem && stem !== base && (stem.length >= 2 || /[\u4e00-\u9fff]/.test(stem))) forms.add(stem);
   }
+  for (const f of asArray(item?.forms)) if (asText(f)) forms.add(asText(f)); // v8 Korean: conjugated spellings from ko-vocab
   return [...forms];
 }
 
@@ -715,7 +716,7 @@ export async function writeUseScenario({ apiKey, model, words = [], goal = '', l
   const role = clip(d?.role, 40).trim();
   const ja = clip(d?.ja, 160).trim();
   const en = clip(d?.en, 240).trim();
-  if (!role || !ja || !en || !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(ja)) throw bad('writeUseScenario: invalid');
+  if (!role || !ja || !en || !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}\p{Script=Hangul}]/u.test(ja)) throw bad('writeUseScenario: invalid'); // v8: + Hangul
   if (ws.some((w) => ja.includes(w.word))) throw bad('writeUseScenario: gives the word away');
   return { role, ja, en };
 }

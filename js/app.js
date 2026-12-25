@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { localDateStr, computeStreaks, collectRecentMistakes, nextPaint, escapeHtml, html, sleep,
   sessionPseudoEntries, sessionHistory, summaryTurns, completedUserTurns, collectSessionMistakes, round,
   HUB_TABS, hubForView, tabForView, hubTarget, rememberTab } from './util.js';
-import { currentLang, byLang, ensureLang, tagLang } from './lang.js';
+import { currentLang, byLang, ensureLang, tagLang, bindActiveLang } from './lang.js';
 import { cardsFromAnalysis } from './srs.js';
 import * as T from './targets.js';
 import { lessonPseudoEntries, syncMastery, normaliseProgress, targetFromPoint } from './lessons-engine.js';
@@ -48,7 +48,9 @@ export function loadAI() {
 /** js/practice-ai.js (練習 tab). Loaded on demand so a broken module can never stop the app from booting. */
 export function loadPractice() {
   if (!practiceP) {
-    practiceP = import('./practice-ai.js').then((m) => {
+    practiceP = Promise.all([import('./practice-ai.js'), import('./content/ko-prompts.js').catch(() => null)]).then(([mod, ko]) => {
+      // v8 Korean: in Korean mode SCENARIOS are the Korea-set versions (js/content/ko-prompts.js); Japanese unchanged
+      const m = ko ? Object.defineProperty({ ...mod }, 'SCENARIOS', { get: () => (currentLang(app) === 'ko' ? ko.koScenarios(mod.SCENARIOS) : mod.SCENARIOS), enumerable: true }) : mod;
       app.practice = m;
       const n = Number(m.PRACTICE_MIN_TURNS);
       if (n > 0 && n !== app.practiceMinTurns) { app.practiceMinTurns = n; app.emit('streak'); }
@@ -1030,6 +1032,13 @@ const VIEWS = {
   welcome: { async render(root, a) { return (await import('./views/guide.js')).renderWelcome(root, a); } },
   help: { async render(root, a) { return (await import('./views/guide.js')).renderHelp(root, a); } },
   search: { async render(root, a, param) { return (await import('./views/guide.js')).renderSearch(root, a, param); } },
+  // v8 Wave 3: #/exam → 模試 JLPT-style exam practice (js/views/exam.js), on demand
+  exam: { async render(root, a, param) { return (await import('./views/exam.js')).render(root, a, param); } },
+  // v8 Tracks: #/howsay (+ /keigo, /email) — “How do I say…?”, keigo drill, email & chat phrases; #/share/<entryId> — teacher sharing
+  howsay: { async render(root, a, param) { return (await import('./views/howsay.js')).render(root, a, param); } },
+  share: { async render(root, a, param) { return (await import('./views/share.js')).render(root, a, param); } },
+  // v8 Korean: #/hangul (Hangul trainer: letters, batchim, sound rules), js/views/hangul.js, on demand
+  hangul: { async render(root, a, param) { return (await import('./views/hangul.js')).render(root, a, param); } },
 };
 
 // Last-used tab per hub (+ last hub), kept in localStorage — per device, not exported.
@@ -1159,6 +1168,8 @@ function updateReviewBadge() {
 let cleanup = null;
 let routeSeq = 0;
 let prevView = null; // v8: for a11y.afterRoute (first-run sound question after the welcome)
+const JA_ONLY_VIEWS = new Set(['listen', 'sounds', 'exam']); // listen covers #/listen/read, songs, pictures, watch
+
 async function route() {
   const hash = location.hash || '#/today';
   const [, name = 'today', param] = hash.match(/^#\/([a-z]+)(?:\/(.+))?/) || [];
@@ -1182,6 +1193,10 @@ async function route() {
     const c = await VIEWS[view].render(main, app, param ? decodeURIComponent(param) : undefined);
     if (seq !== routeSeq) { if (typeof c === 'function') c(); return; }
     cleanup = c;
+    // v8 wave 3: screens whose material is still Japanese-only say so while studying Korean
+    if (currentLang(app) === 'ko' && JA_ONLY_VIEWS.has(view) && !main.querySelector('[data-jaonly]')) {
+      main.insertAdjacentHTML('afterbegin', '<p class="card small muted ja-only-note" data-jaonly role="note">This section is Japanese only for now: its material is Japanese even while you study Korean.</p>');
+    }
   } catch (e) {
     console.error(e);
     main.innerHTML = `<div class="card error-card"><h2>Something went wrong</h2><p>${escapeHtml(e?.message || e)}</p></div>`;
@@ -1303,6 +1318,7 @@ async function fixThinCards() {
 function scheduleCueFix(ms = 6000) { clearTimeout(cueFixTimer); cueFixTimer = setTimeout(() => fixThinCards().catch((e) => console.warn('card cue fix failed', e)), ms); }
 
 async function boot() {
+  bindActiveLang(() => currentLang(app)); // v8 Korean: ai.js / tts ask the study language
   renderShell();
   try { a11y.initA11y(app); } catch (e) { console.warn('a11y init failed', e); } // v8: skip link, live region, prefs, lang tags
   let ttsFallbackToldAt = 0;

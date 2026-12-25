@@ -12,6 +12,7 @@ import { currentLang } from '../lang.js';
 import { inputModes } from './listen.js';
 import {
   READING_KINDS, READING_LENGTHS, KIND_INFO, LENGTH_INFO, sentencesOf, isWordToken, showFurigana, readingChars, rubyParts,
+  DAILY_KINDS, QUESTION_TYPE_INFO, pasteProblem, buildPasteText, pageText, spliceSentenceTokens, pasteConfig,
 } from '../reading-ai.js';
 import { levelProfile, levelRank } from '../level.js';
 
@@ -22,6 +23,9 @@ const FURI = [['all', 'All'], ['new', 'New words'], ['off', 'Off']];
 const WRITTEN_LABEL = '(written / formal — not for chat)';
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 const readHref = (id) => `#/listen/read/${encodeURIComponent(id)}`;
+/** v8 Wave 3: pasted texts share the readings store (kind 'paste'), opened by the paste reader. */
+const PASTE_INFO = { ja: '貼付', en: 'Pasted text' };
+const kindInfo = (k) => (k === 'paste' ? PASTE_INFO : KIND_INFO[k] || KIND_INFO.story);
 /** Token with furigana over its kanji only. */
 const ruby = (t) => rubyParts(t.text, t.reading).map((x) => (x.rt ? html`<ruby>${x.text}<rt>${x.rt}</rt></ruby>` : html`${x.text}`));
 
@@ -38,7 +42,7 @@ function sfx(name) {
 /** Genre for the day's read: rotates through the genres by local date. */
 export function dailyKind(date = localDateStr()) {
   const day = Math.floor(Date.parse(`${date}T00:00:00Z`) / 86400000) || 0;
-  return READING_KINDS[((day % READING_KINDS.length) + READING_KINDS.length) % READING_KINDS.length];
+  return DAILY_KINDS[((day % DAILY_KINDS.length) + DAILY_KINDS.length) % DAILY_KINDS.length];
 }
 
 /**
@@ -85,14 +89,14 @@ export function starterWords(vocab = [], level = 'N3') {
 }
 
 /** Review card for a tapped word (active recall: the front never shows the word). */
-export function readCardSpec({ token, sentence, meaning, title = '', kind = 'story' }) {
+export function readCardSpec({ token, sentence, meaning, title = '', kind = 'story', register: reg = '' }) {
   const text = String(token?.text || '').trim();
   if (!text) return null;
   const base = String(token?.base || '').trim() || text;
   const s = String(sentence || '').trim();
   const ctx = s && s.includes(text) ? s.split(text).join('＿＿') : '';
   const m = String(meaning || '').trim();
-  const written = !!token?.written || kind === 'notice';
+  const written = !!token?.written || kind === 'notice' || kind === 'news' || kind === 'editorial' || reg === 'written' || reg === 'formal';
   const front = m ? `“${m}” → 日本語?${ctx ? ` · 「${ctx}」` : ''}` : ctx ? `Fill the gap: 「${ctx}」` : '';
   if (!front) return null;
   const reading = token?.reading && token.reading !== text ? `（${token.reading}）` : '';
@@ -100,7 +104,24 @@ export function readCardSpec({ token, sentence, meaning, title = '', kind = 'sto
   const register = written ? ` ${WRITTEN_LABEL}` : kind === 'message' ? ' (casual, friends)' : '';
   return {
     front, back: `${text}${reading}${baseNote}${s ? ` — ${s}` : ''}${register}`, answer: text,
-    note: `From a read${title ? `: ${title}` : ''}${written ? ` · ${WRITTEN_LABEL}` : ''}`, kind: 'vocab',
+    note: `${kind === 'paste' ? 'From a text you pasted' : 'From a read'}${title ? `: ${title}` : ''}${written ? ` · ${WRITTEN_LABEL}` : ''}`, kind: 'vocab',
+  };
+}
+
+/**
+ * v8 Wave 3: say-it card for a sentence from a pasted text, from Gemini's natural spoken version (ai.js CARD_RULE:
+ * the front names who you're talking to and the register so only one answer fits; the back gives the register).
+ */
+export function sayItCardSpec({ sayIt, sentence = '', title = '' } = {}) {
+  const ja = String(sayIt?.ja || '').trim(), en = String(sayIt?.en || '').trim();
+  if (!ja || !en) return null;
+  const casual = sayIt.register === 'casual';
+  const to = String(sayIt.to || '').trim() || (casual ? 'a friend' : 'someone you’re polite with');
+  const src = String(sentence || '').trim();
+  return {
+    front: `To ${to} (${casual ? 'casual' : 'polite'}): “${en}” → 日本語?`,
+    back: `${ja} (${casual ? 'casual, friends' : 'polite'})${src && src !== ja ? ` — in the text: ${src}` : ''}`,
+    answer: ja, note: `From a text you pasted${title ? `: ${title}` : ''}`, kind: 'vocab',
   };
 }
 
@@ -174,14 +195,14 @@ async function renderHome(root, app) {
   const ui = {
     kind: READING_KINDS.includes(app.settings.readKind) ? app.settings.readKind : 'story',
     length: READING_LENGTHS.includes(app.settings.readLength) ? app.settings.readLength : 'short',
-    busy: null /* 'daily' | 'custom' */, error: null, all: false,
+    busy: null /* 'daily' | 'custom' */, error: null, all: false, pasteText: '', pasteTitle: '',
   };
   const today = localDateStr();
   const list = () => app.langReadings().slice().sort((a, b) => b.createdAt - a.createdAt);
 
   function item(r) {
     const n = r.answers?.length ? r.answers.filter((a, i) => a === r.text?.questions?.[i]?.answer).length : null;
-    const info = KIND_INFO[r.kind] || KIND_INFO.story;
+    const info = kindInfo(r.kind);
     return html`<li><a class="rd-hist" href="${readHref(r.id)}">
       <span class="rd-hist-kind" lang="ja" aria-hidden="true">${info.ja.slice(0, 2)}</span>
       <span class="rd-hist-main"><span class="rd-hist-title" lang="ja">${r.text?.title || '—'}</span>
@@ -208,7 +229,7 @@ async function renderHome(root, app) {
         <span id="rd-today-h" class="ls-card-title">Today’s read</span>
         ${daily ? html`<a class="rd-feature" href="${readHref(daily.id)}" data-opendaily>
             <span class="rd-feature-title" lang="ja">${daily.text.title}</span>
-            <span class="small muted">${(KIND_INFO[daily.kind] || KIND_INFO.story).en} · ${readingChars(daily.text)} characters${daily.text.titleEn ? ` · ${daily.text.titleEn}` : ''}</span>
+            <span class="small muted">${kindInfo(daily.kind).en} · ${readingChars(daily.text)} characters${daily.text.titleEn ? ` · ${daily.text.titleEn}` : ''}</span>
             ${daily.finishedAt ? html`<span class="rd-why">${raw(CHECK)} Finished — read it again any time.</span>` : html`<span class="rd-why">Ready — tap to read.</span>`}</a>`
           : busy === 'daily' ? loading('today’s read')
           : html`<p class="small muted">A short <b>${KIND_INFO[dk].en.toLowerCase()}</b> written for you: ~95% words you know, plus your recent words — with furigana and tap-to-look-up.</p>
@@ -222,6 +243,18 @@ async function renderHome(root, app) {
         ${busy === 'custom' ? loading('your text') : html`<button type="button" class="btn btn-secondary btn-wide" data-gencustom ${cantGen || busy ? raw('aria-disabled="true"') : ''}>Write it · ${LENGTH_INFO[ui.length].en} ${KIND_INFO[ui.kind].en.toLowerCase()}</button>`}
         ${ui.error && ui.error.where === 'custom' ? html`<p class="small lsn-err" role="alert">${ui.error.msg}</p>` : ''}
       </section>
+      <section class="card rd-paste" aria-labelledby="rd-paste-h">
+        <span id="rd-paste-h" class="ls-card-title">Paste your own</span>
+        <p class="small muted">An article, a blog post, a message… The text stays on this device: it’s split into sentences here, and only a sentence you tap is sent to Gemini to explain it.</p>
+        <label class="sr-only" for="rd-paste-title">Title (optional)</label>
+        <input id="rd-paste-title" class="input" type="text" maxlength="80" placeholder="Title (optional)" data-paste-title value="${ui.pasteTitle}">
+        <label class="sr-only" for="rd-paste-text">Japanese text</label>
+        <textarea id="rd-paste-text" class="input rd-paste-text" rows="5" lang="ja" placeholder="ここに日本語の文章を貼り付けてください" data-paste-text>${ui.pasteText}</textarea>
+        <button type="button" class="btn btn-secondary btn-wide" data-paste-open>Open in the reader</button>
+        ${ui.error && ui.error.where === 'paste' ? html`<p class="small lsn-err" role="alert">${ui.error.msg}</p>` : ''}
+      </section>
+      <a class="card rt-week-card rd-exam-link" href="#/exam" data-exam-link><span class="ls-card-title"><span lang="ja">模試</span> · Exam practice</span>
+        <span class="small muted">JLPT-style 言語知識 · 読解 · 聴解, timed or untimed</span><span class="rt-week-go" aria-hidden="true">›</span></a>
       <section class="card rd-history" aria-labelledby="rd-hist-h">
         <div class="ls-plan-head"><span id="rd-hist-h" class="ls-card-title">Your reads</span>
           ${recs.length ? html`<span class="small muted">${recs.filter((r) => r.finishedAt).length} finished</span>` : ''}</div>
@@ -262,9 +295,33 @@ async function renderHome(root, app) {
     if (t.matches('[data-gencustom]')) { ev.preventDefault(); generate('custom'); return; }
     if (t.matches('[data-cancel]')) { abort?.abort(); return; }
     if (t.matches('[data-all]')) { ui.all = true; paint(); return; }
+    if (t.matches('[data-paste-open]')) { ev.preventDefault(); openPaste(); return; }
     if (t.dataset.kind) { ui.kind = t.dataset.kind; ui.error = null; paint(); return; }
     if (t.dataset.length) { ui.length = t.dataset.length; ui.error = null; paint(); }
   });
+  // v8 Wave 3: paste your own — split on-device, saved to IndexedDB, opened in the paste reader. No network.
+  root.addEventListener('input', (ev) => {
+    if (ev.target.matches?.('[data-paste-text]')) ui.pasteText = ev.target.value;
+    else if (ev.target.matches?.('[data-paste-title]')) ui.pasteTitle = ev.target.value;
+  });
+  async function openPaste() {
+    const raw = root.querySelector('[data-paste-text]')?.value ?? ui.pasteText;
+    const title = root.querySelector('[data-paste-title]')?.value ?? ui.pasteTitle;
+    const why = pasteProblem(raw);
+    if (why) { ui.error = { where: 'paste', msg: why }; paint(); return; }
+    const text = buildPasteText(raw, { title });
+    const at = Date.now();
+    const rec = {
+      id: `rp-${at}`, lang: currentLang(app), date: localDateStr(new Date(at)), createdAt: at, daily: null, kind: 'paste', length: text.length,
+      text, targets: [], glosses: {}, pageQs: {}, pageAnswers: {}, page: 0,
+      finishedAt: null, finishedDate: null, finishedDates: [], answers: [], cards: 0,
+    };
+    try { await saveReading(app, rec); } catch (e) { ui.error = { where: 'paste', msg: `Couldn’t save the text on this device: ${e?.message || e}` }; paint(); return; }
+    if (text.truncated) app.toast(`That text was long — the first ${pasteConfig.maxChars.toLocaleString()} characters were kept.`);
+    ui.pasteText = ''; ui.pasteTitle = ''; ui.error = null;
+    sfx('step');
+    if (alive) app.navigate(readHref(rec.id));
+  }
   const repaint = () => { if (alive && !ui.busy) paint(); };
   offs.push(app.on('readings', repaint), app.on('online', repaint), app.on('settings', ({ key } = {}) => { if (key === 'apiKey') repaint(); }));
   if (typeof window !== 'undefined') { window.addEventListener('online', repaint); window.addEventListener('offline', repaint); }
@@ -291,6 +348,7 @@ async function renderReader(root, app, id) {
       <a class="btn btn-secondary" href="#/listen/read">Back to Read</a></section>`);
     return undefined;
   }
+  if (rec.kind === 'paste') { host.destroy(); return renderPaste(root, app, rec); }
   const T = rec.text;
   let content = null;
   app.loadContent().then((c) => { content = c; if (alive && st.sel) paint(); }).catch(() => {});
@@ -484,6 +542,323 @@ async function renderReader(root, app, id) {
   paint();
   return () => {
     alive = false; offs.forEach((f) => f()); stopAllRepeats(); host.destroy(); stopSpeaking();
+    if (typeof document !== 'undefined') document.removeEventListener('keydown', onKey);
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// v8 Wave 3 — paste reader (#/listen/read/rp-…): pages of on-device-split text; tap a word → Gemini glosses that
+// sentence once (readings, meanings, grammar at the learner's level, a natural say-it version) and the result is cached
+// on the record, so re-opening is offline; Make a card (word cloze or say-it); questions per page on request.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Pure. Sentence index (within its paragraph) that holds token i, using the reader's sentence splitter. */
+export function sentenceIndexAt(tokens, i) {
+  const ss = sentencesOf(tokens);
+  const k = ss.findIndex((x) => i >= x.start && i < x.end);
+  return k < 0 ? 0 : k;
+}
+/** Pure. Char offset of token i inside its sentence (to re-find the tapped word after Gemini re-tokenises). */
+export function charOffsetIn(tokens, start, i) {
+  let n = 0;
+  for (let k = start; k < i; k++) n += String(tokens[k]?.text || '').length;
+  return n;
+}
+/** Pure. Token index whose span contains char offset `off` (relative to sentence start). */
+export function tokenAtOffset(tokens, start, end, off) {
+  let n = 0;
+  for (let k = start; k < end; k++) {
+    const len = String(tokens[k]?.text || '').length;
+    if (off < n + len) return k;
+    n += len;
+  }
+  return Math.max(start, end - 1);
+}
+
+function pasteErrorMessage(e) {
+  if (e?.code === 'bad_response') return 'Gemini’s answer for this sentence couldn’t be used. Try again.';
+  return readErrorMessage(e).replace('Couldn’t write a text', 'Couldn’t look that up');
+}
+
+async function renderPaste(root, app, recIn) {
+  let rec = recIn;
+  let alive = true, abort = null;
+  const T = () => rec.text;
+  const pages = () => (Array.isArray(T().pages) && T().pages.length ? T().pages : [[0, T().paragraphs.length]]);
+  const level = app.settings.level || 'N3';
+  const st = {
+    page: Math.min(Math.max(0, Number(rec.page) || 0), pages().length - 1),
+    furi: ['all', 'new', 'off'].includes(app.settings.readFurigana) ? app.settings.readFurigana : 'new',
+    sel: null /* {p, i} word */, sent: null /* {p, k} sentence panel */, busy: null /* gloss key | 'qs' */, error: null,
+    added: new Set(), qsError: null,
+  };
+  const glossKey = (p, k) => `${p}:${k}`;
+  const glosses = () => rec.glosses || (rec.glosses = {});
+  const sentencesOfP = (p) => sentencesOf(T().paragraphs[p] || []);
+  const sentenceObj = (p, k) => sentencesOfP(p)[k] || { start: 0, end: (T().paragraphs[p] || []).length, text: (T().paragraphs[p] || []).map((t) => t.text).join('') };
+  const rank = levelRank(level);
+  const furiOn = (t) => !!t.reading && (st.furi === 'all' || (st.furi === 'new' && (t.level === 'beyond' || (t.level && levelRank(t.level) > rank))));
+
+  async function persist() { try { await saveReading(app, rec); } catch (e) { console.warn('saving pasted text failed', e); } }
+
+  function tokenBtn(t, p, i) {
+    if (!isWordToken(t)) return html`${t.text}`;
+    const sel = st.sel && st.sel.p === p && st.sel.i === i;
+    const inner = furiOn(t) ? ruby(t) : html`${t.text}`;
+    return html`<button type="button" class="rd-w${sel ? ' sel' : ''}${t.gloss ? ' glossed' : ''}" data-p="${p}" data-i="${i}">${inner}</button>`;
+  }
+
+  function paraHtml(p) {
+    const toks = T().paragraphs[p] || [];
+    return html`<div class="rd-para"><p class="rd-p">${sentencesOf(toks).map((x, k) => html`<span class="rd-sent${st.sent && st.sent.p === p && st.sent.k === k ? ' sel' : ''}">${toks.slice(x.start, x.end).map((t, j) => tokenBtn(t, p, x.start + j))}<button type="button" class="rd-sent-btn" data-sent="${p}:${k}" aria-label="Explain this sentence">${glosses()[glossKey(p, k)] ? '訳' : '…'}</button></span>`)}</p></div>`;
+  }
+
+  function glossBlock(p, k) {
+    const g = glosses()[glossKey(p, k)];
+    const key = glossKey(p, k);
+    if (st.busy === key) return html`<div class="rd-loading" aria-live="polite"><span class="lsn-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="small muted">Looking it up…</span><button type="button" class="btn btn-ghost btn-small" data-cancel>Cancel</button></div>`;
+    if (!g) {
+      const noKey = !app.settings.apiKey, off = isOffline();
+      return html`${st.error && st.error.key === key ? html`<p class="small lsn-err" role="alert">${st.error.msg}</p>` : ''}
+        ${noKey ? html`<p class="small muted">Explanations need a free Gemini key. <a href="#/settings">Add it in Settings</a>.</p>`
+          : off ? html`<p class="small muted">You’re offline — sentences you’ve already looked up still work.</p>`
+          : html`<button type="button" class="btn btn-secondary btn-small" data-gloss="${key}">Explain this sentence</button>`}`;
+    }
+    return html`<p class="rd-pop-meaning">${g.translation}</p>
+      ${(g.grammar || []).length ? html`<ul class="rd-gram">${g.grammar.map((x) => html`<li><b lang="ja">${x.pattern}</b> — ${x.note}</li>`)}</ul>` : ''}
+      ${!st.sel && (g.register === 'written' || g.register === 'formal') ? html`<div class="rd-tags"><span class="rd-tag written">Written / formal — not for chat</span></div>` : ''}
+      ${g.sayIt && g.sayIt.ja !== sentenceObj(p, k).text ? html`<p class="small rd-sayit"><span class="muted">To say it out loud (${g.sayIt.register === 'casual' ? 'casual' : 'polite'}):</span> <span lang="ja">${g.sayIt.ja}</span></p>` : ''}`;
+  }
+
+  function popover() {
+    if (st.sel) {
+      const { p, i } = st.sel;
+      const toks = T().paragraphs[p] || [];
+      const t = toks[i];
+      if (!t) return '';
+      const k = sentenceIndexAt(toks, i);
+      const g = glosses()[glossKey(p, k)];
+      const key = `w:${p}:${i}`;
+      const written = t.written || g?.register === 'written' || g?.register === 'formal';
+      return html`<div class="rd-pop" role="dialog" aria-label="Word" data-pop>
+        <div class="rd-pop-head"><span class="rd-pop-word" lang="ja">${t.reading ? ruby(t) : t.text}</span>
+          <button type="button" class="rd-pop-x" data-close aria-label="Close">${raw(CROSS)}</button></div>
+        ${t.reading ? html`<p class="rd-pop-reading" lang="ja">${t.reading}${t.base && t.base !== t.text ? html` · <span class="muted">dictionary form</span> ${t.base}` : ''}</p>` : ''}
+        ${t.gloss ? html`<p class="rd-pop-meaning"><b>${t.gloss}</b>${t.level ? html` <span class="rd-tag">${t.level === 'beyond' ? 'beyond N1' : t.level}</span>` : ''}</p>` : ''}
+        ${written ? html`<div class="rd-tags"><span class="rd-tag written">Written / formal — not for chat</span></div>` : ''}
+        <p class="rd-pop-sent small" lang="ja">${sentenceObj(p, k).text}</p>
+        ${glossBlock(p, k)}
+        <div class="rd-pop-actions">
+          <button type="button" class="btn btn-secondary btn-small" data-listen>${raw(SPEAKER)} Listen</button>
+          ${t.gloss ? html`<button type="button" class="btn ${st.added.has(key) ? 'btn-ghost' : 'btn-primary'} btn-small" data-card ${st.added.has(key) ? 'disabled' : ''}>${st.added.has(key) ? raw(`${CHECK} In Review`) : '+ Make a card'}</button>` : ''}
+          ${g?.sayIt ? html`<button type="button" class="btn btn-ghost btn-small" data-saycard ${st.added.has(`s:${p}:${k}`) ? 'disabled' : ''}>${st.added.has(`s:${p}:${k}`) ? raw(`${CHECK} Say-it card made`) : '+ Say-it card'}</button>` : ''}
+        </div></div>`;
+    }
+    if (st.sent) {
+      const { p, k } = st.sent;
+      const g = glosses()[glossKey(p, k)];
+      return html`<div class="rd-pop" role="dialog" aria-label="Sentence" data-pop>
+        <div class="rd-pop-head"><span class="small muted">Sentence</span><button type="button" class="rd-pop-x" data-close aria-label="Close">${raw(CROSS)}</button></div>
+        <p class="rd-pop-sent" lang="ja">${sentenceObj(p, k).text}</p>
+        ${glossBlock(p, k)}
+        <div class="rd-pop-actions"><button type="button" class="btn btn-secondary btn-small" data-listen>${raw(SPEAKER)} Listen</button>
+          ${g?.sayIt ? html`<button type="button" class="btn btn-primary btn-small" data-saycard ${st.added.has(`s:${p}:${k}`) ? 'disabled' : ''}>${st.added.has(`s:${p}:${k}`) ? raw(`${CHECK} Say-it card made`) : '+ Say-it card'}</button>` : ''}</div></div>`;
+    }
+    return '';
+  }
+
+  function questionsHtml() {
+    const qs = (rec.pageQs || {})[st.page];
+    const ans = (rec.pageAnswers || {})[st.page] || [];
+    if (st.busy === 'qs') return html`<section class="card lp-card rd-qs"><div class="rd-loading" aria-live="polite"><span class="lsn-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="small muted">Gemini is writing questions for this page…</span><button type="button" class="btn btn-ghost btn-small" data-cancel>Cancel</button></div></section>`;
+    if (!qs) {
+      const can = app.settings.apiKey && !isOffline() && readingChars({ paragraphs: T().paragraphs.slice(...pages()[st.page]) }) >= 40;
+      return html`<section class="card lp-card rd-qs"><span class="lp-card-label">Check your understanding</span>
+        ${st.qsError ? html`<p class="small lsn-err" role="alert">${st.qsError}</p>` : ''}
+        <button type="button" class="btn btn-secondary btn-wide" data-pageqs ${can ? '' : raw('aria-disabled="true"')}>Questions on this page</button>
+        ${!app.settings.apiKey ? html`<p class="small muted">Needs a Gemini key.</p>` : isOffline() ? html`<p class="small muted">Needs internet.</p>` : ''}</section>`;
+    }
+    const right = qs.filter((q, j) => ans[j] === q.answer).length;
+    return html`<section class="card lp-card rd-qs" aria-labelledby="rd-pq-h"><span id="rd-pq-h" class="lp-card-label">Check your understanding · page ${st.page + 1}</span>
+      ${qs.map((q, j) => {
+        const choice = ans[j] ?? null;
+        return html`<div class="rd-q">${q.type && QUESTION_TYPE_INFO[q.type] ? html`<span class="rd-qtype"><span lang="ja">${QUESTION_TYPE_INFO[q.type].ja}</span> · ${QUESTION_TYPE_INFO[q.type].en}</span>` : ''}
+          <span class="lp-q" lang="${/[\u3040-\u30ff\u4e00-\u9fff]/.test(q.prompt) ? 'ja' : 'en'}">${q.prompt}</span>
+          <div class="mcq" role="group">${q.options.map((o, oi) => {
+            const done = choice != null, picked = choice === oi;
+            const cls = done ? (oi === q.answer ? ' right' : picked ? ' wrong' : ' dim') : '';
+            return html`<button type="button" class="mcq-opt${cls}" data-pq="${j}" data-o="${oi}" ${done ? raw('aria-disabled="true"') : ''}>${done && oi === q.answer ? raw(CHECK) : done && picked ? raw(CROSS) : ''}<span>${o}</span></button>`;
+          })}</div>
+          ${choice != null && q.why ? html`<div class="lp-verdict lp-verdict-${choice === q.answer ? 'ok' : 'bad'}"><span>${q.why}</span></div>` : ''}</div>`;
+      })}
+      ${ans.filter((a) => a != null).length === qs.length ? html`<p class="small muted" data-pscore>${right} of ${qs.length} right.</p>` : ''}</section>`;
+  }
+
+  function paint() {
+    const [a, b] = pages()[st.page];
+    const n = pages().length;
+    root.innerHTML = String(html`${head(PASTE_INFO.en)}
+      <p class="rd-back"><a class="lp-link" href="#/listen/read">← All reads</a></p>
+      <section class="card rd-reader" aria-labelledby="rd-title">
+        <div class="rd-titlebar"><h2 id="rd-title" class="rd-title" lang="ja">${T().title}</h2>
+          <span class="small muted">${readingChars(T())} characters · saved on this device only${n > 1 ? ` · page ${st.page + 1} of ${n}` : ''}</span></div>
+        <div class="rd-furi" role="group" aria-label="Furigana"><span class="small muted">Furigana</span>
+          ${FURI.map(([m, l]) => html`<button type="button" class="rd-seg-btn sm" data-furi="${m}" aria-pressed="${st.furi === m}">${l}</button>`)}</div>
+        <div class="rd-text" lang="ja">${Array.from({ length: b - a }, (_, j) => paraHtml(a + j))}</div>
+        <p class="small muted rd-hint">Tap a word to look it up (Gemini explains its sentence once — then it works offline). Tap … after a sentence for its translation and grammar.</p>
+        ${n > 1 ? html`<div class="rd-pager"><button type="button" class="btn btn-ghost btn-small" data-pg="-1" ${st.page === 0 ? 'disabled' : ''}>‹ Previous</button>
+          <span class="small muted" aria-live="polite">${st.page + 1} / ${n}</span>
+          <button type="button" class="btn btn-ghost btn-small" data-pg="1" ${st.page >= n - 1 ? 'disabled' : ''}>Next ›</button></div>` : ''}
+      </section>
+      ${questionsHtml()}
+      <div class="rd-done-actions">
+        ${st.page >= n - 1 ? html`<button type="button" class="btn btn-primary" data-pdone ${rec.finishedDates?.includes(localDateStr()) ? 'disabled' : ''}>${rec.finishedDates?.includes(localDateStr()) ? raw(`${CHECK} Read today`) : 'Mark as read'}</button>` : ''}
+        <button type="button" class="btn btn-ghost" data-pdelete>Delete this text</button></div>
+      ${popover()}`);
+  }
+
+  async function gloss(p, k, { keepSel = null } = {}) {
+    const key = glossKey(p, k);
+    if (st.busy || glosses()[key]) return;
+    if (!app.settings.apiKey) { app.toast('Add your Gemini key in Settings first.'); return; }
+    if (isOffline()) { app.toast('You’re offline — looking up a sentence needs internet.'); return; }
+    const sObj = sentenceObj(p, k);
+    const ctx = [sentenceObj(p, k - 1)?.text, sObj.text, sentenceObj(p, k + 1)?.text].filter(Boolean).join('');
+    st.busy = key; st.error = null; paint();
+    abort = new AbortController();
+    try {
+      const [R, A] = await Promise.all([import('../reading-ai.js'), import('../ai.js')]);
+      const g = await R.glossSentence({ apiKey: app.settings.apiKey, model: app.settings.model, level, sentence: sObj.text, context: ctx, cardRule: A.CARD_RULE, signal: abort.signal });
+      // swap in Gemini's tokens (readings + meanings) when they rebuild the sentence exactly
+      let sel = keepSel;
+      if (g.tokensOk) {
+        const toks = T().paragraphs[p];
+        const off = keepSel ? charOffsetIn(toks, sObj.start, keepSel.i) : 0;
+        const next = spliceSentenceTokens(toks, sObj.start, sObj.end, g.tokens);
+        if (next) {
+          T().paragraphs[p] = next;
+          if (keepSel) sel = { p, i: tokenAtOffset(next, sObj.start, sObj.start + g.tokens.length, off) };
+        }
+      }
+      glosses()[key] = { translation: g.translation, grammar: g.grammar, register: g.register, sayIt: g.sayIt };
+      await persist();
+      st.busy = null;
+      if (keepSel) st.sel = sel;
+    } catch (e) {
+      st.busy = null;
+      if (e?.code !== 'aborted') { console.warn('gloss failed', e?.code || '', e?.message || e); st.error = { key, msg: pasteErrorMessage(e) }; }
+    } finally { abort = null; }
+    if (alive) paint();
+  }
+
+  async function pageQuestions() {
+    if (st.busy) return;
+    if (!app.settings.apiKey || isOffline()) { app.toast(!app.settings.apiKey ? 'Add your Gemini key in Settings first.' : 'You’re offline.'); return; }
+    st.busy = 'qs'; st.qsError = null; paint();
+    abort = new AbortController();
+    try {
+      const R = await import('../reading-ai.js');
+      const qs = await R.generatePasteQuestions({ apiKey: app.settings.apiKey, model: app.settings.model, level, text: pageText(T(), st.page), signal: abort.signal });
+      rec = { ...rec, pageQs: { ...(rec.pageQs || {}), [st.page]: qs }, pageAnswers: { ...(rec.pageAnswers || {}), [st.page]: [] } };
+      await persist();
+    } catch (e) {
+      if (e?.code !== 'aborted') { console.warn('page questions failed', e?.code || '', e?.message || e); st.qsError = readErrorMessage(e).replace('Couldn’t write a text', 'Couldn’t write questions'); }
+    } finally { st.busy = null; abort = null; }
+    if (alive) paint();
+  }
+
+  async function addCards(specs, key, label) {
+    const ok = specs.filter(Boolean);
+    if (!ok.length) { app.toast('Couldn’t make a card for this.'); return; }
+    try {
+      const made = await app.addLessonCards(ok, `read:${rec.id}`);
+      st.added.add(key);
+      if (made.length) { rec = { ...rec, cards: (rec.cards || 0) + made.length }; await persist(); app.toast(`Added “${label}” to Review.`); sfx('correct'); }
+      else app.toast(`“${label}” is already in Review.`);
+    } catch (e) { app.toast(`Couldn’t add the card: ${e?.message || e}`, { kind: 'error' }); }
+    if (alive) paint();
+  }
+
+  root.addEventListener('click', (ev) => {
+    const b = ev.target.closest('button, a');
+    if (!b || !root.contains(b)) return;
+    if (b.dataset.furi) { st.furi = b.dataset.furi; app.setSetting('readFurigana', st.furi).catch(() => {}); paint(); return; }
+    if (b.matches('.rd-w')) {
+      const p = Number(b.dataset.p), i = Number(b.dataset.i);
+      const same = st.sel && st.sel.p === p && st.sel.i === i;
+      st.sel = same ? null : { p, i }; st.sent = null; st.error = null;
+      if (!same) {
+        sfx('tap');
+        const k = sentenceIndexAt(T().paragraphs[p], i);
+        if (!glosses()[glossKey(p, k)] && app.settings.apiKey && !isOffline()) { gloss(p, k, { keepSel: { p, i } }); return; }
+      }
+      paint(); return;
+    }
+    if (b.dataset.sent) { const [p, k] = b.dataset.sent.split(':').map(Number); st.sent = { p, k }; st.sel = null; st.error = null; paint(); return; }
+    if (b.dataset.gloss) { const [p, k] = b.dataset.gloss.split(':').map(Number); gloss(p, k, { keepSel: st.sel }); return; }
+    if (b.matches('[data-close]')) { st.sel = null; st.sent = null; stopSpeaking(); paint(); return; }
+    if (b.matches('[data-cancel]')) { abort?.abort(); return; }
+    if (b.matches('[data-listen]')) {
+      const p = st.sel ? st.sel.p : st.sent?.p;
+      const k = st.sel ? sentenceIndexAt(T().paragraphs[p], st.sel.i) : st.sent?.k;
+      unlockTTS(); speak(sentenceObj(p, k).text, { rate: Number(app.settings.ttsRate) || 0.95 }).catch(() => {});
+      return;
+    }
+    if (b.matches('[data-card]') && st.sel) {
+      const { p, i } = st.sel;
+      const t = T().paragraphs[p][i];
+      const k = sentenceIndexAt(T().paragraphs[p], i);
+      const g = glosses()[glossKey(p, k)];
+      addCards([readCardSpec({ token: t, sentence: sentenceObj(p, k).text, meaning: t.gloss || '', title: T().title, kind: 'paste', register: g?.register || '' })], `w:${p}:${i}`, t.base || t.text);
+      return;
+    }
+    if (b.matches('[data-saycard]')) {
+      const p = st.sel ? st.sel.p : st.sent?.p;
+      const k = st.sel ? sentenceIndexAt(T().paragraphs[p], st.sel.i) : st.sent?.k;
+      const g = glosses()[glossKey(p, k)];
+      addCards([sayItCardSpec({ sayIt: g?.sayIt, sentence: sentenceObj(p, k).text, title: T().title })], `s:${p}:${k}`, g?.sayIt?.ja || '');
+      return;
+    }
+    if (b.dataset.pg) {
+      st.page = Math.min(pages().length - 1, Math.max(0, st.page + Number(b.dataset.pg)));
+      st.sel = null; st.sent = null; st.qsError = null;
+      rec = { ...rec, page: st.page }; persist(); paint(); root.querySelector('.rd-reader')?.scrollIntoView?.({ block: 'start' }); return;
+    }
+    if (b.matches('[data-pageqs]')) { if (b.getAttribute('aria-disabled') !== 'true') pageQuestions(); return; }
+    if (b.dataset.pq != null && b.dataset.o != null) {
+      const j = Number(b.dataset.pq), o = Number(b.dataset.o);
+      const ans = ((rec.pageAnswers || {})[st.page] || []).slice();
+      if (ans[j] != null) return;
+      ans[j] = o;
+      rec = { ...rec, pageAnswers: { ...(rec.pageAnswers || {}), [st.page]: ans } };
+      sfx(o === rec.pageQs[st.page][j]?.answer ? 'correct' : 'wrong');
+      persist(); paint(); return;
+    }
+    if (b.matches('[data-pdone]')) {
+      const now = Date.now(), date = localDateStr(new Date(now));
+      rec = { ...rec, finishedAt: now, finishedDate: date, finishedDates: [...new Set([...(rec.finishedDates || []), date])].sort() };
+      persist().then(() => app.emit('streak'));
+      sfx('complete'); paint(); return;
+    }
+    if (b.matches('[data-pdelete]')) {
+      (async () => {
+        const ok = typeof window !== 'undefined' && typeof window.confirm === 'function' ? window.confirm('Delete this pasted text from this device?') : true;
+        if (!ok) return;
+        try {
+          await app.db.deleteReading(rec.id);
+          app.readings = (app.readings || []).filter((r) => r.id !== rec.id);
+          app.emit('readings');
+          app.toast('Deleted.');
+          app.navigate('#/listen/read');
+        } catch (e) { app.toast(`Couldn’t delete: ${e?.message || e}`, { kind: 'error' }); }
+      })();
+    }
+  });
+  const onKey = (ev) => { if (ev.key === 'Escape' && (st.sel || st.sent)) { st.sel = null; st.sent = null; paint(); } };
+  if (typeof document !== 'undefined') document.addEventListener('keydown', onKey);
+  paint();
+  return () => {
+    alive = false; abort?.abort(); stopSpeaking();
     if (typeof document !== 'undefined') document.removeEventListener('keydown', onKey);
   };
 }

@@ -3,7 +3,7 @@
 
 export const LANGS = {
   ja: { name: '日本語', en: 'Japanese', ttsLang: 'ja-JP' },
-  ko: { name: '한국어', en: 'Korean', ttsLang: 'ko-KR', comingSoon: true },
+  ko: { name: '한국어', en: 'Korean', ttsLang: 'ko-KR' }, // v8 Korean starter track (Hangul trainer + lessons)
 };
 export const DEFAULT_LANG = 'ja';
 
@@ -42,3 +42,10 @@ export function ensureLang(list, lang = DEFAULT_LANG) {
 export function tagLang(list, lang = DEFAULT_LANG) {
   return ensureLang(list, lang).list;
 }
+
+// v8 Korean: modules without the app object (ai.js transport, tts) ask which language is being studied.
+let activeGetter = () => DEFAULT_LANG;
+/** app.js binds this once: bindActiveLang(() => currentLang(app)). */
+export function bindActiveLang(fn) { if (typeof fn === 'function') activeGetter = fn; }
+/** The study language right now ('ja' until the app binds it — node tests stay Japanese). */
+export function activeLang() { try { const l = activeGetter(); return LANGS[l] ? l : DEFAULT_LANG; } catch { return DEFAULT_LANG; } }

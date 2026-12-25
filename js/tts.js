@@ -331,6 +331,30 @@ export function styleForScenario(sc = {}) {
 
 function isJa(v) { return /^ja([-_]|$)/i.test(v?.lang || ''); }
 
+// v8 Korean: Hangul text (with no kana) is spoken with a Korean voice; everything else as before (Japanese).
+let cachedKoVoice = null;
+export function isKoreanText(t) { return /[\uac00-\ud7a3\u3131-\u318e]/.test(String(t || '')) && !/[\u3040-\u30ff]/.test(String(t || '')); }
+/** Best Korean voice from a list (pure; exported for tests). */
+export function pickKoreanVoice(voices) {
+  const ko = (voices || []).filter((v) => /^ko([-_]|$)/i.test(v?.lang || ''));
+  if (!ko.length) return null;
+  const score = (v) => { const n = `${v.name || ''} ${v.voiceURI || ''}`; return (/yuna|sora|google\s*한국|sunhi|injoon|heami|jimin/i.test(n) ? 50 : 0)
+    + (/premium|enhanced|natural|neural/i.test(n) ? 30 : 0) + (v.localService ? 2 : 0) + (v.default ? 1 : 0); };
+  return ko.slice().sort((a, b) => score(b) - score(a))[0];
+}
+/** Is a Korean voice installed? -> Promise<{ available, voiceName }> */
+export async function koreanVoiceInfo() {
+  await loadVoices();
+  return { available: !!cachedKoVoice, voiceName: cachedKoVoice?.name || '' };
+}
+/** Korean has no 。: split long text at . ! ? (Chrome cuts utterances off after ~15s). */
+function chunkKo(text, max = 120) {
+  const parts = String(text || '').replace(/\s+/g, ' ').trim().match(/[^.!?。！？]+[.!?。！？]*/g) || [];
+  const out = [];
+  for (const p of parts) { const t = p.trim(); if (!t) continue; if (out.length && (out[out.length - 1] + ' ' + t).length <= max) out[out.length - 1] += ' ' + t; else out.push(t); }
+  return out;
+}
+
 /** Best Japanese voice from a list (pure; exported for tests). */
 export function pickJapaneseVoice(voices) {
   const ja = (voices || []).filter(isJa);
@@ -352,7 +376,7 @@ export function pickJapaneseVoice(voices) {
 function lookupNow() {
   const s = synth();
   const list = s?.getVoices?.() || [];
-  if (list.length) cachedVoice = pickJapaneseVoice(list);
+  if (list.length) { cachedVoice = pickJapaneseVoice(list); cachedKoVoice = pickKoreanVoice(list); }
   return list.length > 0;
 }
 
@@ -450,7 +474,8 @@ export function speak(text, opts = {}) {
 
 function deviceSpeak(text, { rate = 0.95, onStart } = {}) {
   if (!deviceAvailable()) return Promise.resolve(false);
-  const chunks = chunkText(text);
+  const ko = isKoreanText(text); // v8 Korean
+  const chunks = ko ? chunkKo(text) : chunkText(text);
   if (!chunks.length) return Promise.resolve(false);
   stopSpeaking();
   return new Promise((resolve) => {
@@ -466,8 +491,8 @@ function deviceSpeak(text, { rate = 0.95, onStart } = {}) {
       let u;
       try {
         u = new window.SpeechSynthesisUtterance(t);
-        u.lang = 'ja-JP';
-        if (cachedVoice) u.voice = cachedVoice;
+        u.lang = ko ? 'ko-KR' : 'ja-JP';
+        if (ko ? cachedKoVoice : cachedVoice) u.voice = ko ? cachedKoVoice : cachedVoice;
         u.rate = r;
         u.onstart = () => { if (!started) { started = true; try { onStart?.(); } catch { /* */ } } };
         u.onend = () => next();

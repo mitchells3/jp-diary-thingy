@@ -13,6 +13,7 @@ import { chunkDiff, attachCorrections, correctionSpans, rankPronunciation, infer
   feedbackPrefs, selectTryFirst, tryFirstActive, selfFixKey, selfFixSummary, localSelfFix, recordSelfFix, selfFixCardSpec,
   findFixCard, strengthenCard, focusKeys, narrowCorrections, noteKey, noteConfidence, splitFlagged } from '../feedback.js';
 import { prefsPanel, bindPrefs } from './feedback-prefs.js';
+import { teacherCommentsSection } from '../share.js'; // v8 Tracks: teacher comments
 
 // Sound effects (lazy; silent if js/sfx.js can't load).
 let SFX = null;
@@ -561,7 +562,9 @@ export async function render(root, app, id) {
     ${pitch}
     ${m || a?.fluency ? html`<section class="card"><h2 class="card-title">Fluency <span lang="ja" class="muted">流暢さ</span></h2>
       ${a?.fluency?.comment ? html`<p>${a.fluency.comment}</p>` : ''}${fillers}${fluencyStats(m, a)}</section>` : ''}
+    ${teacherCommentsSection(entry)}
     <section class="actions">
+      <a class="btn btn-secondary" href="#/share/${encodeURIComponent(entry.id)}" data-share>Share with teacher</a>
       ${a ? html`<button class="btn btn-secondary" data-reanalyze ${busy || !hasKey ? 'disabled' : ''}>${raw(icons.spark)} Re-analyze</button>` : ''}
       <button class="btn btn-danger-ghost" data-delete>${raw(icons.trash)} Delete entry</button>
     </section>

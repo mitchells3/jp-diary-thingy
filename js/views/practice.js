@@ -63,7 +63,11 @@ export async function render(root, app) {
     const sessions = app.langSessions().slice().sort((a, b) => b.createdAt - a.createdAt);
     const active = sessions.find((s) => s.status === 'active');
     const scenarios = Array.isArray(P?.SCENARIOS) ? P.SCENARIOS : [];
-    const conv = scenarios.filter((s) => s.kind !== 'drill');
+    const conv = scenarios.filter((s) => s.kind !== 'drill' && !s.track);
+    // v8 Tracks: Business Japanese + beginner (N5) scenarios get their own sections (beginner first at N5)
+    const biz = scenarios.filter((s) => s.track === 'business');
+    const starter = scenarios.filter((s) => s.track === 'starter');
+    const isN5 = app.settings.level === 'N5';
     const drills = scenarios.filter((s) => s.kind === 'drill');
     const hasKey = !!app.settings.apiKey;
     root.innerHTML = String(html`
@@ -82,10 +86,15 @@ export async function render(root, app) {
       <p class="muted small practice-intro">Longer sessions, your pace: talk or type as many turns as you like, then tap <b>End</b> for a summary. ${app.practiceMinTurns}+ turns count for your streak.</p>
       <a class="card fl-entry" href="#/practice/fluency" data-fluency><span class="grow"><span class="ls-card-title"><span lang="ja">流暢さ</span> · 4/3/2 fluency drill</span><br>
         <span class="small muted">Tell one story 3 times in 90 / 60 / 45 s — see your pace go up. No key needed.</span></span><span class="btn btn-secondary btn-small">Start</span></a>
+      <a class="card fl-entry" href="#/howsay" data-howsay-link><span class="grow"><span class="ls-card-title">How do I say…? <span lang="ja">· 言い方</span></span><br>
+        <span class="small muted">Type English → natural casual and polite ways to say it, with readings. Plus a keigo drill.</span></span><span class="btn btn-secondary btn-small">Open</span></a>
+      ${isN5 && starter.length ? html`<h2 class="section-title"><span lang="ja">はじめて</span> · Beginner (N5)</h2><ul class="scn-grid">${starter.map(scenarioCard)}</ul>` : ''}
       <h2 class="section-title"><span lang="ja">会話</span> · Conversations</h2>
       <ul class="scn-grid">${conv.map(scenarioCard)}</ul>
       <h2 class="section-title"><span lang="ja">ドリル</span> · Drills</h2>
-      <ul class="scn-grid">${drills.map(scenarioCard)}</ul>` : ''}
+      <ul class="scn-grid">${drills.map(scenarioCard)}</ul>
+      ${biz.length ? html`<h2 class="section-title"><span lang="ja">ビジネス</span> · Business Japanese</h2><ul class="scn-grid">${biz.map(scenarioCard)}</ul>` : ''}
+      ${!isN5 && starter.length ? html`<h2 class="section-title"><span lang="ja">はじめて</span> · Beginner (N5)</h2><ul class="scn-grid">${starter.map(scenarioCard)}</ul>` : ''}` : ''}
       <h2 class="section-title">Past sessions</h2>
       ${sessions.length ? html`<ul class="entry-list">${sessions.map((s) => sessionItem(s, app))}</ul>`
         : emptyState('No sessions yet', 'Pick a conversation or drill above.')}`);

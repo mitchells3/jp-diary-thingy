@@ -39,6 +39,7 @@
 //     https://discuss.ai.google.dev/t/429-resource-exhausted-at-0-03-of-quota-reproducible-across-projects-tiers-and-endpoints/177317
 
 import { levelProfile, readingsRule } from './level.js';
+import { adaptBody } from './ko-adapt.js'; // v8 Korean track
 export const API_BASE = 'https://generativelanguage.googleapis.com';
 
 /** Newest free-tier Flash model with audio input (see sources above). Overridable in settings. */
@@ -1034,7 +1035,7 @@ export async function blobToBase64(blob) { return bytesToBase64(await blob.array
  */
 async function generate(apiKey, model, makeBody, signal, state) {
   for (let i = 0; i < 3; i++) {
-    const body = makeBody(state);
+    const body = adaptBody(makeBody(state)); // v8 Korean: identity unless the study language is Korean
     try {
       const { body: resp } = await requestJson(`${modelPath(model)}:generateContent`, {
         method: 'POST',

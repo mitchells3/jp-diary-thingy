@@ -44,6 +44,7 @@ export function tagLanguage(root) {
     const p = n.parentElement;
     if (!p || !n.data.trim() || p.closest(SKIP_SEL)) continue;
     const lang = effLang(p);
+    if (!hasJapanese(n.data) && KO_RE.test(n.data)) { changed += tagKorean(n, p, lang); continue; } // v8 Korean track
     if (hasJapanese(n.data)) {
       if (lang.startsWith('ja')) continue;
       // a small element that is mostly Japanese → mark the element; mixed text → wrap just the Japanese runs
@@ -67,6 +68,32 @@ export function tagLanguage(root) {
     }
   }
   return changed;
+}
+
+// v8 Korean: Hangul gets lang="ko" (also inside containers that views mark lang="ja"), so screen readers and
+// the browser pick a Korean voice / font. Japanese pages never contain Hangul, so their tagging is unchanged.
+const KO_CH = '\\uac00-\\ud7a3\\u3131-\\u318e';
+const KO_RE = new RegExp(`[${KO_CH}]`);
+const KO_RUN = new RegExp(`[${KO_CH}](?:[${KO_CH}\\s\\d,.?!~·…'"’()-]*[${KO_CH}])?[.?!~]*`, 'g');
+function koRatio(t) {
+  let ko = 0, lat = 0;
+  for (const ch of String(t)) { if (KO_RE.test(ch)) ko++; else if (/[A-Za-z]/.test(ch)) lat++; }
+  return ko + lat ? ko / (ko + lat) : 0;
+}
+function tagKorean(n, p, lang) {
+  if (lang.startsWith('ko')) return 0;
+  const own = p.getAttribute('lang');
+  if (!BIG.has(p.tagName) && p.textContent.length < 600 && koRatio(p.textContent) >= 0.6 && (!own || own === 'ja')) { p.setAttribute('lang', 'ko'); return 1; }
+  const s = n.data; let i = 0; const frag = document.createDocumentFragment(); let any = false;
+  for (const m of s.matchAll(KO_RUN)) {
+    if (m.index > i) frag.appendChild(document.createTextNode(s.slice(i, m.index)));
+    const sp = document.createElement('span'); sp.setAttribute('lang', 'ko'); sp.dataset.autoKo = ''; sp.textContent = m[0];
+    frag.appendChild(sp); any = true; i = m.index + m[0].length;
+  }
+  if (!any) return 0;
+  if (i < s.length) frag.appendChild(document.createTextNode(s.slice(i)));
+  n.replaceWith(frag);
+  return 1;
 }
 
 /** A div/span with aria-label but no role: the label is ignored (axe aria-prohibited-attr) → role="img" when it holds no controls. */
@@ -133,7 +160,7 @@ function focusHeading(main) {
 const VIEW_NAMES = {
   today: 'Today', practice: 'Practice', calendar: 'Calendar', entry: 'Diary entry', review: 'Review', targets: 'Targets',
   mistakes: 'Mistakes', trends: 'Trends', lessons: 'Lessons', listen: 'Listen', settings: 'Settings', setup: 'Check my setup',
-  sounds: 'Sounds', report: 'Weekly report', welcome: 'Welcome', help: 'Help', search: 'Search',
+  sounds: 'Sounds', hangul: 'Hangul', report: 'Weekly report', welcome: 'Welcome', help: 'Help', search: 'Search',
 };
 const SUB_NAMES = {
   practice: () => 'Practice session',

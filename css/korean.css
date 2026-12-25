@@ -1,0 +1,61 @@
+/* css/korean.css — v8 Korean track: Hangul trainer (#/hangul) + Korean text font. */
+:lang(ko) { font-family: "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", system-ui, sans-serif; word-break: keep-all; }
+
+.ko-intro p { margin: 0 0 .75rem; line-height: 1.6; }
+.ko-warn { background: var(--warn-soft); color: var(--ink); border-radius: 10px; padding: .6rem .75rem; }
+
+.ko-sets { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: .5rem; }
+.ko-set { display: flex; align-items: center; gap: .75rem; padding: .7rem .85rem; border-radius: 14px; background: var(--card);
+  border: 1px solid var(--line); color: var(--ink); text-decoration: none; min-height: 52px; }
+.ko-set:hover, .ko-set:focus-visible { border-color: var(--accent); }
+.ko-set.next { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.ko-set.done .ko-set-sub { background: var(--good-soft); color: var(--good); }
+.ko-set-sub { flex: none; width: 2.6rem; height: 2.6rem; border-radius: 12px; display: grid; place-items: center; font-size: 1.35rem;
+  background: var(--accent-soft); color: var(--accent); }
+.ko-set-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ko-set-status { flex: none; text-align: right; }
+.ko-set-status.ok { color: var(--good); }
+
+.ko-letters { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: .6rem; }
+.ko-letter { display: flex; gap: .85rem; align-items: flex-start; }
+.ko-big { flex: none; width: 4.2rem; height: 4.2rem; border-radius: 14px; border: 1px solid var(--line); background: var(--card-2);
+  font-size: 2.4rem; line-height: 1; color: var(--ink); cursor: pointer; display: grid; place-items: center; }
+.ko-big:focus-visible, .ko-play:focus-visible, .ko-opt:focus-visible, .ko-block:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.ko-letter-main { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+.ko-sound { font-size: 1.15rem; }
+.ko-ex { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin-top: .2rem; }
+.ko-word { font-size: 1.15rem; }
+.ko-pron { color: var(--accent); font-size: 1.1rem; }
+.ko-play { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: var(--card); color: var(--accent);
+  display: inline-grid; place-items: center; cursor: pointer; flex: none; }
+.ko-rule-words { list-style: none; padding: 0; margin: .5rem 0 0; display: grid; gap: .5rem; }
+.ko-rule-words li { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.ko-actions { margin: 1rem 0; display: grid; gap: .4rem; }
+
+.ko-q-top { display: flex; align-items: center; gap: .75rem; margin-bottom: .5rem; }
+.ko-bar { flex: 1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.ko-bar i { display: block; height: 100%; background: var(--accent); }
+.ko-q-prompt { font-size: 1.1rem; margin: .25rem 0 .75rem; }
+.ko-show { font-size: 4rem; line-height: 1.1; text-align: center; margin: .25rem 0 1rem; }
+.ko-show-word { font-size: 2.6rem; }
+.ko-hear { margin: 0 auto .75rem; display: flex; }
+.ko-opts { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.ko-opt { min-height: 52px; padding: .6rem; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+  font-size: 1.2rem; cursor: pointer; }
+.ko-opt.right { border-color: var(--good); background: var(--good-soft); }
+.ko-opt.wrong { border-color: var(--bad); background: var(--bad-soft); }
+.ko-blocks { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: .4rem 0; }
+.ko-blocks > .small { width: 100%; }
+.ko-block { min-width: 48px; min-height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-size: 1.4rem; cursor: pointer; color: var(--ink); }
+.ko-block.on { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.ko-built { margin: .75rem 0; }
+.ko-built-syl { font-size: 2.4rem; vertical-align: middle; }
+.ko-fb { margin-top: 1rem; padding: .75rem; border-radius: 12px; display: grid; gap: .5rem; }
+.ko-fb.ok { background: var(--good-soft); }
+.ko-fb.bad { background: var(--bad-soft); }
+.ko-fb p { margin: 0; }
+.ko-result .btn-row { margin: .75rem 0; }
+.ko-hangul-link { display: block; text-decoration: none; color: var(--ink); }
+
+@media (max-width: 360px) { .ko-opts { grid-template-columns: 1fr; } }
+.reduce-motion .ko-bar i { transition: none; }

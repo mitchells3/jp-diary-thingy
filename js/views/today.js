@@ -45,7 +45,7 @@ const STEPS = [
 ];
 
 // v8: the prompt follows the chosen register (です・ます / to a friend) and pack (everyday / school)
-const promptOpts = (app) => ({ pack: normPack(app.settings.promptPack), register: normRegister(app.settings.diaryRegister) });
+const promptOpts = (app) => ({ pack: normPack(app.settings.promptPack), register: normRegister(app.settings.diaryRegister), ...(app.lang?.() === 'ko' ? { lang: 'ko' } : {}) }); // v8 Korean: own prompt list
 function currentPrompt(app, today) {
   return promptForDay(today, { ...promptOpts(app), todayPrompt: app.settings.todayPrompt });
 }
@@ -113,6 +113,7 @@ export async function render(root, app) {
       <button class="btn btn-ghost btn-small" data-cancel hidden>Discard recording</button>
       <div class="rec-error" data-recerr role="alert" hidden></div>
     </section>
+    <div data-n5scaffold hidden></div>
 
     <div class="pf-chips" role="group" aria-label="Prompt style: polite or to a friend, everyday or school" data-pchips></div>
     <div class="quiet-row"><button type="button" class="quiet-toggle" data-quiet aria-pressed="false"></button>
@@ -139,7 +140,7 @@ export async function render(root, app) {
       <ul class="entry-list" data-list></ul>
     </section>
     <nav class="today-foot small" aria-label="Help">
-      <a href="#/search">${raw(icons.search)} Search past work</a><a href="#/help">What’s what?</a>
+      <a href="#/search">${raw(icons.search)} Search past work</a><a href="#/howsay" data-howsay-link>How do I say…?</a><a href="#/help">What’s what?</a>
     </nav>`);
 
   const $ = (s) => root.querySelector(s);
@@ -148,12 +149,20 @@ export async function render(root, app) {
   const minbar = $('[data-minbar]');
 
   function paintPrompt() {
+    paintScaffold();
     $('[data-pja]').textContent = prompt.ja;
     $('[data-pen]').textContent = prompt.en;
     const o = promptOpts(app);
     $('[data-pchips]').innerHTML = String(html`${Object.entries(REGISTERS).map(([k, r]) => html`<button type="button" class="pf-chip" data-reg="${k}" aria-pressed="${o.register === k ? 'true' : 'false'}"><span lang="ja">${r.ja}</span>${k === 'casual' ? html` <span class="pf-en">${r.en.toLowerCase()}</span>` : ''}</button>`)}
       <span class="pf-sep" aria-hidden="true"></span>
       <button type="button" class="pf-chip" data-pack="school" aria-pressed="${o.pack === 'school' ? 'true' : 'false'}"><span lang="ja">学校</span> <span class="pf-en">school</span></button>`);
+  }
+  // v8 Tracks: N5 sentence frames + word bank under the record button (js/views/howsay.js), only at level N5
+  function paintScaffold() {
+    const el = $('[data-n5scaffold]');
+    if (!el) return;
+    if (app.settings.level !== 'N5') { el.hidden = true; el.innerHTML = ''; return; }
+    import('./howsay.js').then((m) => { if (el.isConnected) m.mountScaffold(el, app, prompt); }, (e) => console.warn('N5 scaffold unavailable', e?.message || e));
   }
   // ---------- v8 quiet mode: type (or mouth) the entry; counts by characters ----------
   function paintQuiet() {
@@ -200,7 +209,7 @@ export async function render(root, app) {
     if (!target) {
       const show = app.settings.targetsEnabled !== false && !guideMod?.needsWelcome(app.settings, guideData());
       el.hidden = !show;
-      el.innerHTML = show ? String(html`<p class="muted small"><b>今日の目標 · Use this today</b> — after your first analyzed entry, a point from your feedback appears here.</p>`) : '';
+      el.innerHTML = show ? String(html`<p class="muted small target-empty"><b>今日の目標</b> · a point to use today appears here after your first analyzed entry.</p>`) : '';
       return;
     }
     const done = target.correctDates?.length || 0;
@@ -519,7 +528,7 @@ export async function render(root, app) {
   offs.push(() => clearTimeout(prefetchTimer));
   const repaintDaily = () => { if (!ctrl && alive) paintDaily(); };
   offs.push(app.on('lessons', repaintDaily), app.on('cards', repaintDaily), app.on('listen', repaintDaily), app.on('readings', repaintDaily),
-    app.on('online', repaintDaily), app.on('settings', ({ key } = {}) => { if (['dailySkip', 'pronStats', 'apiKey', 'dailyChecklist', 'minSeconds', 'reviewInAnki', 'quietMode', 'level', 'dayBudget', 'lessonMinutes'].includes(key)) repaintDaily(); }));
+    app.on('online', repaintDaily), app.on('settings', ({ key } = {}) => { if (key === 'level') paintScaffold(); if (['dailySkip', 'pronStats', 'apiKey', 'dailyChecklist', 'minSeconds', 'reviewInAnki', 'quietMode', 'level', 'dayBudget', 'lessonMinutes'].includes(key)) repaintDaily(); }));
 
   paintPrompt(); paintStreak(); paintList(); paintBackup(); paintLessonNudge(); paintQuiet();
   offs.push(mountOffline($('[data-offline]'), app, 'today', { onChange: () => { if (alive !== false) paintQuiet(); } }));

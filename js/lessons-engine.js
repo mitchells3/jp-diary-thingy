@@ -296,7 +296,9 @@ export function grammarQueue({ points = [], progress = [], mistakes = [], target
     }
   }
   // New curriculum points in Tae Kim order; with a level, points two or more levels BELOW it go last ("easier review").
-  const easy = (p) => !!level && !!levelRank(p.level) && levelRank(p.level) <= levelRank(normLevel(level)) - 2;
+  // N5 starter points (level 'N5') also go last for anyone above N5 — they're the beginner track, not review material.
+  const easy = (p) => !!level && !!levelRank(p.level) && (levelRank(p.level) <= levelRank(normLevel(level)) - 2
+    || (normLevel(p.level) === 'N5' && normLevel(level) !== 'N5'));
   const later = [];
   for (const p of sorted) {
     if (used.has(p.id) || skip(p)) continue;

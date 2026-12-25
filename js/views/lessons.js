@@ -65,7 +65,7 @@ export async function lessonData(app, { rebuild = false } = {}) {
   const content = await loadLessonContent(app);
   const ls = lessonSettings(app);
   const today = localDateStr();
-  const mode = E.ladderMode(ls.jaLevel, E.masteredCount(app.langProgress(), app.langTargets()));
+  const mode = app.lang() === 'ko' ? 'en' : E.ladderMode(ls.jaLevel, E.masteredCount(app.langProgress(), app.langTargets())); // v8 Korean: beginner → English
   if (!content) return { content: null, ls, today, mode, gq: [], vq: [], plan: null };
   const mistakes = collectMistakes(app.langEntries(), app.langSessions());
   const sentences = E.learnerSentences(app.langEntries(), app.langSessions());
@@ -246,7 +246,7 @@ export async function render(root, app, param) {
           <span class="ls-sub">“${x.point.meaning}”</span>
           ${x.source === 'weak' ? html`<span class="ls-why ls-why-weak">Your weak point · ${x.reason}</span>`
             : x.source === 'comeback' ? html`<span class="ls-why ls-why-back" data-comeback>Comes back · ${x.reason}</span>`
-            : html`<span class="ls-why">${/^Easier/.test(x.reason || '') ? x.reason : html`Next in Tae Kim order${x.point.level ? ` · ${x.point.level}` : ''}`}</span>`}
+            : html`<span class="ls-why">${/^Easier/.test(x.reason || '') ? x.reason : lang === 'ko' ? 'Next on the beginner path' : html`Next in Tae Kim order${x.point.level ? ` · ${x.point.level}` : ''}`}</span>`}
           ${r ? html`<span class="ls-resume small">Paused at step ${r.step} of 7</span>` : ''}
         </div></div>`;
     });
@@ -280,7 +280,9 @@ export async function render(root, app, param) {
     const goalNames = ls.goals.map((g) => d.content.goals[g]?.en || g).map((x) => x.replace(/ &.*$/, ''));
     const noKey = !app.settings.apiKey;
     const levelNote = E.levelNote?.(app.settings.level, d.content.points) || ''; // v8 Levels: honest note when content starts above the level
-    root.innerHTML = String(html`${head}${levelNote ? html`<p class="small muted ls-level-note" role="note" data-level-note>${levelNote}</p>` : ''}
+    const hangulCard = lang === 'ko' ? html`<a class="card ls-card ko-hangul-link" href="#/hangul" data-hangul-link><span class="ls-card-title"><span lang="ko">한글</span> · Hangul trainer</span>
+      <span class="small muted">Letters, final consonants and sound rules — untimed drills with audio.</span></a>` : ''; // v8 Korean
+    root.innerHTML = String(html`${head}${hangulCard}${levelNote ? html`<p class="small muted ls-level-note" role="note" data-level-note>${levelNote}</p>` : ''}
       <section class="card ls-plan" aria-labelledby="ls-plan-h">
         <div class="ls-plan-head"><span id="ls-plan-h" class="ls-card-title">Today’s plan</span><span class="small muted">about ${plan.estMinutes} min</span></div>
         ${plan.grammar.length || plan.words.length ? html`${gRows.map((r, i) => html`${i ? raw('<div class="ls-sep"></div>') : ''}${r}`)}
@@ -300,7 +302,9 @@ export async function render(root, app, param) {
       </section>` : ''}
       ${noKey ? html`<p class="small muted ls-note">No Gemini key: lessons use the built-in examples and checks. Add a key in <a href="#/settings">Settings</a> for personal stories and spoken-answer checks.</p>` : ''}
       <div class="ls-pace"><span>${ls.minutes >= 20 ? '20+' : ls.minutes} min a day · Goals: ${goalNames.join(', ') || 'none'}</span><a href="#/lessons/settings">Change</a></div>
-      ${weekCard(app, d)}`);
+      ${weekCard(app, d)}
+      ${lang === 'ja' ? html`<a class="card rt-week-card" href="#/exam" data-exam-link><span class="ls-card-title"><span lang="ja">模試</span> · Exam practice</span>
+        <span class="small muted">JLPT-style 言語知識 · 読解 · 聴解, timed or untimed</span><span class="rt-week-go" aria-hidden="true">›</span></a>` : ''}`);
   }
   const repaint = () => { paint().catch((e) => { console.error(e); }); };
   root.addEventListener('click', async (ev) => {

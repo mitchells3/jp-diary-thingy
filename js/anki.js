@@ -43,8 +43,8 @@ export function cardSource(card, app) {
   const id = card?.sourceEntryId;
   if (id && /^lesson:/.test(String(id))) return 'lesson';
   // v6/v7 sources: listening clips, graded reads, songs, picture talk (otherwise they'd be tagged "diary")
-  const pre = id ? (String(id).match(/^(listen|read|song|pic):/) || [])[1] : null;
-  if (pre) return { listen: 'listening', read: 'reading', song: 'song', pic: 'pictures' }[pre];
+  const pre = id ? (String(id).match(/^(listen|read|song|pic|howsay):/) || [])[1] : null;
+  if (pre) return { listen: 'listening', read: 'reading', song: 'song', pic: 'pictures', howsay: 'howsay' }[pre];
   if (id && (app?.sessions || []).some((s) => s.id === id)) return 'practice';
   if (id && /^s-|^sess/i.test(String(id))) return 'practice';
   return 'diary';

@@ -138,7 +138,8 @@ export async function render(root, app) {
           <input type="radio" name="lang" value="${id}" data-lang ${id === cur ? 'checked' : ''} ${l.comingSoon ? 'disabled' : ''}>
           <span lang="${id}">${l.name}</span> <span class="muted small">${l.en}${l.comingSoon ? ' · coming soon' : ''}</span></label>`)}
       </div>
-      <p class="muted small">Korean lessons and practice are on the way; everything you’ve made stays tagged with its language.</p>`;
+      ${cur === 'ko' ? html`<p class="small"><a href="#/hangul" data-hangul-link><span lang="ko">한글</span> Hangul trainer →</a> Start here: letters, final consonants and sound rules.</p>` : ''}
+      <p class="muted small">Switching changes lessons, diary prompts and practice to that language; everything you’ve made stays tagged with its language.</p>`;
   }
 
   function paint() {

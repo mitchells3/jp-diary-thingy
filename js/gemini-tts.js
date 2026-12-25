@@ -71,14 +71,16 @@ function pacePhrase(rate) {
   if (r >= 1.15) return 'at a brisk, natural pace';
   return 'at a natural, clear pace';
 }
-export function styleText(style, rate) {
-  return [`Natural standard Tokyo Japanese`, style, pacePhrase(rate)].filter(Boolean).join(', ');
+export function styleText(style, rate, text = '') {
+  // v8 Korean: Hangul lines (and no kana) are read as Seoul Korean
+  const ko = /[\uac00-\ud7a3]/.test(text) && !/[\u3040-\u30ff]/.test(text);
+  return [ko ? 'Natural standard Seoul Korean' : `Natural standard Tokyo Japanese`, style, pacePhrase(rate)].filter(Boolean).join(', ');
 }
 
 export function buildInteractionsBody({ model, text, voice, style, rate }) {
   return {
     model,
-    input: [{ type: 'user_input', content: [{ type: 'text', text, annotations: [{ type: 'speech_metadata', style: styleText(style, rate) }] }] }],
+    input: [{ type: 'user_input', content: [{ type: 'text', text, annotations: [{ type: 'speech_metadata', style: styleText(style, rate, text) }] }] }],
     response_format: { type: 'audio' },
     generation_config: { speech_config: [{ voice }] },
   };
@@ -87,7 +89,7 @@ export function buildInteractionsBody({ model, text, voice, style, rate }) {
 export function buildGenerateContentBody({ text, voice, style, rate }) {
   // Older TTS models take the delivery direction as a "Say …:" prefix (the documented pattern).
   return {
-    contents: [{ parts: [{ text: `Say this in ${styleText(style, rate).toLowerCase()}: ${text}` }] }],
+    contents: [{ parts: [{ text: `Say this in ${styleText(style, rate, text).toLowerCase()}: ${text}` }] }],
     generationConfig: {
       responseModalities: ['AUDIO'],
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },

@@ -1,7 +1,12 @@
 // sw.js — versioned cache-first app shell. Gemini requests are never cached.
-const VERSION = 'v30';
+const VERSION = 'v31';
 const CACHE = `hanashi-nikki-${VERSION}`;
 const SHELL = [
+  './js/content/ja-vocab-n1.js',
+  './js/content/ja-grammar-n1.js',
+  './css/exam.css',
+  './js/views/exam.js',
+  './js/exam.js',
   './',
   './index.html',
   './styles.css',
@@ -112,6 +117,20 @@ const SHELL = [
   './js/content/index.js',
   './js/content/ja-grammar.js',
   './js/content/ja-vocab.js',
+  './js/content/ja-n5.js',
+  './js/content/ja-business.js',
+  './js/share.js',
+  './js/views/share.js',
+  './js/views/howsay.js',
+  './css/tracks.css',
+  // v8 Korean track
+  './js/hangul.js',
+  './js/ko-adapt.js',
+  './js/views/hangul.js',
+  './js/content/ko-grammar.js',
+  './js/content/ko-vocab.js',
+  './js/content/ko-prompts.js',
+  './css/korean.css',
 ];
 
 self.addEventListener('install', (event) => {

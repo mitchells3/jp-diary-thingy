@@ -1015,3 +1015,12 @@ h1[tabindex="-1"]:focus { outline: none; } /* focus moved here by the router (sc
 .tools-toc { max-width: 100%; }
 p > a:not(.btn), li > a:not(.btn) { overflow-wrap: anywhere; } /* long URLs as link text */
 .cal-cell.future { opacity: 1; color: var(--muted); background: transparent; border: 1px dashed var(--line); } /* v8 contrast (was opacity .55) */
+
+/* v8: short phones (e.g. 375×667) — keep the record button on screen even with a long prompt */
+@media (max-height: 760px) {
+  .prompt-card { background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 29px, var(--rule) 29px, var(--rule) 30px); padding-top: 8px; padding-bottom: 8px; }
+  .prompt-ja { font-size: 1.15rem; line-height: 30px; }
+  .prompt-en { font-size: 0.84rem; line-height: 30px; }
+  .target-card:has(.target-empty) { padding-top: 8px; padding-bottom: 8px; }
+  .target-empty { margin: 0; }
+}

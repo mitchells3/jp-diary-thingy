@@ -20,8 +20,17 @@ export const readingConfig = {
   maxGrammar: 3,
 };
 
-export const READING_KINDS = ['story', 'diary', 'dialogue', 'notice', 'message'];
-export const READING_LENGTHS = ['short', 'medium'];
+export const READING_KINDS = ['story', 'diary', 'dialogue', 'notice', 'message', 'news', 'editorial'];
+/** v8 Wave 3: the daily read rotates through the everyday genres only (no editorial for a beginner's daily read). */
+export const DAILY_KINDS = ['story', 'diary', 'dialogue', 'notice', 'message'];
+export const READING_LENGTHS = ['short', 'medium', 'long'];
+/** v8 Wave 3: JLPT 読解 question types (news / editorial / long reads, paste-your-own and exam mode). */
+export const QUESTION_TYPES = ['main', 'claim', 'reference', 'detail', 'reason', 'vocab'];
+export const QUESTION_TYPE_INFO = {
+  main: { ja: '主旨', en: 'Main idea' }, claim: { ja: '筆者の主張', en: 'Writer’s claim' },
+  reference: { ja: '指示語', en: 'Reference word (それ・この…)' }, detail: { ja: '内容理解', en: 'Detail' },
+  reason: { ja: '理由', en: 'Reason' }, vocab: { ja: '語句', en: 'Word in context' },
+};
 
 /** Genre info (UI + prompt). */
 export const KIND_INFO = {
@@ -30,12 +39,19 @@ export const KIND_INFO = {
   dialogue: { ja: '会話', en: 'Conversation', prompt: 'a conversation between two people (friends, or a customer and staff), one turn per paragraph, each turn starting with the speaker\'s name and "：" (e.g. "ゆき：…"); exactly how natives really talk in that relationship — casual contractions between friends, real keigo from staff' },
   notice: { ja: 'お知らせ', en: 'Notice / sign', prompt: 'a real-world written notice: a shop, station, apartment building, school or event announcement (お知らせ) in the polite written style used on real notices, with a heading line' },
   message: { ja: 'メッセージ', en: 'Messages', prompt: 'a LINE chat between two friends, one message per paragraph, each starting with the sender\'s name and "：" — natural casual texting (contractions, dropped particles, よね／じゃん／〜てる), no emoji' },
+  // v8 Wave 3: original news / editorial-style passages (never a real article — invented events, people and places)
+  news: { ja: 'ニュース', en: 'News article', prompt: 'an ORIGINAL news-style article (newspaper / web news style: である／だ or です／ます as real news sites use it, a headline-like title, the key facts first, then background and a quote from an invented person). Invent the event, places, organisations and people — never retell or copy a real article, never use real people\'s names, never state invented numbers as real statistics about a real country (say 「ある調査では」 or use an invented town)' },
+  editorial: { ja: '社説・コラム', en: 'Editorial / column', prompt: 'an ORIGINAL editorial or opinion column (社説／コラム style: plain である／だ form, the writer states a clear position, gives reasons and a counter-argument, and concludes). Original text about a general social topic — never copy or paraphrase a real column, no real people\'s names, no real statistics presented as fact' },
 };
 
 export const LENGTH_INFO = {
   short: { en: 'Short', desc: '≈ 1 min', chars: [120, 520], target: '150–250 Japanese characters', paragraphs: [1, 4], msgParagraphs: [3, 10] },
   medium: { en: 'Medium', desc: '≈ 3 min', chars: [260, 1100], target: '350–550 Japanese characters', paragraphs: [2, 6], msgParagraphs: [5, 16] },
+  long: { en: 'Long', desc: '≈ 6 min · 読解', chars: [520, 2200], target: '700–1000 Japanese characters', paragraphs: [3, 9], msgParagraphs: [8, 24] },
 };
+
+/** Pure. Does this read get JLPT 読解-style questions (main idea, 筆者の主張, reference words)? */
+export const dokkaiStyle = (kind, length) => length === 'long' || kind === 'news' || kind === 'editorial';
 
 const JA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
 const JA_G = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/gu;
@@ -61,6 +77,7 @@ const MCQ = {
     options: { type: 'array', minItems: 3, maxItems: 4, items: S('An English answer option; all distinct and plausible.') },
     answer: { type: 'integer', description: '0-based index of the correct option.' },
     why: S('One short English sentence quoting the Japanese words that give the answer.'),
+    type: { type: 'string', enum: ['main', 'claim', 'reference', 'detail', 'reason', 'vocab'], description: 'Question type: main (main idea / 主旨), claim (筆者の主張 — what the writer argues), reference (what a word like 「それ」「この〜」 points to), detail, reason, vocab (meaning of a word / phrase in context).' },
   },
   required: ['prompt', 'options', 'answer', 'why'],
 };
@@ -97,7 +114,7 @@ export const READING_SCHEMA = {
         required: ['tokens', 'en'],
       },
     },
-    questions: { type: 'array', minItems: 2, maxItems: 3, items: MCQ },
+    questions: { type: 'array', minItems: 2, maxItems: 5, items: MCQ },
     usedGrammar: { type: 'array', items: S('id of a grammar point from the list that the text really uses.') },
   },
   required: ['title', 'titleEn', 'paragraphs', 'questions'],
@@ -118,7 +135,7 @@ Rules:
 4. Use EVERY target word below at least once, naturally (any conjugated form), and set its wordId on that token. Use the grammar points below naturally if they fit (list the ones you used in usedGrammar). Never force something unnatural.
 5. Tokens: split each paragraph into words, in order, so that joining all token.text gives the paragraph text exactly (no spaces between Japanese words). Particles and punctuation are separate tokens. reading: hiragana for every token that contains kanji (whole token, including okurigana, e.g. 食べた → たべた), and ONLY for tokens with kanji. gloss: a short English meaning for content words (nouns, verbs, adjectives, adverbs, set phrases) — always for new words; base: dictionary form for conjugated verbs/adjectives; wordId: the list id when the token is a listed word.
 6. Topic: make it about something useful for the learner's goals/topics below. Never invent facts about the learner — write about other people or typical situations.
-7. questions: 2–3 English multiple-choice comprehension questions (3–4 options, exactly one correct) that need the text to answer — main idea first, then details. why quotes the Japanese that gives the answer.
+7. ${dokkaiStyle(k, length) ? `questions: 3–4 JLPT 読解-style multiple-choice questions (4 options, exactly one correct) that need the text to answer${P.rank >= 3 ? ', written in natural Japanese at the learner\'s level as on the JLPT (e.g. 「筆者の言いたいことは何か。」「それ」とは何を指しているか。」), options in Japanese too' : ', written in simple English (the learner is a beginner)'}: one main-idea question (type main${k === 'editorial' ? ', or claim for what the writer argues' : ''}), at least one reference-word question (type reference: what a word such as 「それ」「この問題」「そうした〜」 in the text points to — quote it), and detail / reason questions. Distractors must be plausible misreadings, not nonsense. why: one short English sentence quoting the Japanese that gives the answer. Set type on every question.` : 'questions: 2–3 English multiple-choice comprehension questions (3–4 options, exactly one correct) that need the text to answer — main idea first, then details. why quotes the Japanese that gives the answer.'}
 8. Each paragraph's en: a natural English translation.`;
   const tw = asArray(targetWords).filter((w) => isObj(w) && w.id && w.word).slice(0, readingConfig.maxTargets);
   const kw = asArray(knownWords).map((w) => (isObj(w) ? w : { word: w })).filter((w) => w.word).slice(0, readingConfig.maxKnownWords);
@@ -178,7 +195,8 @@ export function normaliseQuestion(q) {
   if (!prompt || options.length < 2 || options.length > 5 || options.some((o) => !o)) return null;
   if (new Set(options.map((o) => o.toLowerCase())).size !== options.length) return null;
   if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return null;
-  return { prompt, options, answer, why: clip(q.why, 400) };
+  const type = QUESTION_TYPES.includes(q.type) ? q.type : null;
+  return { prompt, options, answer, why: clip(q.why, 400), ...(type ? { type } : {}) };
 }
 
 function grammarUsed(point, text) {
@@ -264,7 +282,7 @@ export function validateReading(raw, { kind = 'story', length = 'short', targetW
     if (hit) hit.wordId = String(w.id);
   }
   const usedGrammar = asArray(grammarPoints).filter((g) => isObj(g) && g.id && grammarUsed(g, fullText)).map((g) => String(g.id));
-  const questions = asArray(raw.questions).map(normaliseQuestion).filter(Boolean).slice(0, 3);
+  const questions = asArray(raw.questions).map(normaliseQuestion).filter(Boolean).slice(0, dokkaiStyle(k, length) ? 5 : 3);
   if (questions.length < 2) throw bad('Reading: fewer than 2 valid questions');
   const title = clip(raw.title, 60);
   if (!hasJa(title)) throw bad('Reading: no Japanese title');
@@ -273,7 +291,7 @@ export function validateReading(raw, { kind = 'story', length = 'short', targetW
   if (!en || jaCount(en) > en.length * 0.3) throw bad('Reading: translation missing');
   const newWords = flat.filter((t) => t.isNew).length;
   return {
-    title, titleEn: clip(raw.titleEn, 100), kind: k, length: L === LENGTH_INFO.medium ? 'medium' : 'short',
+    title, titleEn: clip(raw.titleEn, 100), kind: k, length: L === LENGTH_INFO.long ? 'long' : L === LENGTH_INFO.medium ? 'medium' : 'short',
     paragraphs, paragraphsEn, en, questions,
     used: { words: usedWords, grammar: usedGrammar },
     stats: { chars, tokens: tokenCount, newWords, coverage: jaTokenCount ? Math.round((1 - newWords / jaTokenCount) * 100) : 100 },
@@ -301,7 +319,8 @@ export async function generateReading({
   try {
     ({ data, model: used } = await generateJson({
       apiKey, model, signal, onProgress, systemInstruction: system, parts: [{ text: user }], schema: READING_SCHEMA,
-      timeoutMs: readingConfig.timeoutMs, maxOutputTokens: readingConfig.maxTokens, maxModels: readingConfig.maxModels,
+      timeoutMs: len === 'long' ? readingConfig.timeoutMs * 1.6 : readingConfig.timeoutMs,
+      maxOutputTokens: len === 'long' ? readingConfig.maxTokens * 2 : readingConfig.maxTokens, maxModels: readingConfig.maxModels,
       what: 'a tokenised Japanese graded-reading text with questions',
     }));
   } catch (err) {
@@ -370,3 +389,308 @@ export function showFurigana(t, mode, targetIds = []) {
 
 /** Pure. Japanese char count of a reading (for history display). */
 export const readingChars = (r) => jaCount(asArray(r?.paragraphs).map((p) => asArray(p).map((t) => t?.text || '').join('')).join(''));
+
+// ---------------------------------------------------------------------------------------------------------------
+// v8 Wave 3 — paste your own text (articles, blog posts, messages)
+// The text is split ON-DEVICE (sentences, then words via Intl.Segmenter, with a script-run fallback) and stored only in
+// IndexedDB. Only the sentence the learner taps (plus a little context) and, on request, one page for questions are
+// sent — to Gemini and nowhere else. Sentence glosses come back tokenised (readings, meanings, a grammar note at the
+// learner's level, a natural "say it" version under ai.js CARD_RULE) and are cached on the record.
+// ---------------------------------------------------------------------------------------------------------------
+
+export const pasteConfig = {
+  maxChars: 30000,       // longer pastes are cut (the learner is told)
+  pageChars: 900,        // ≈ one screen-and-a-bit per page; questions are asked per page
+  maxSentenceChars: 220, // longer "sentences" (no 。) are cut at 、 or spaces
+  glossTimeoutMs: 45000, glossMaxTokens: 4096,
+  questionTimeoutMs: 60000, questionMaxTokens: 6144,
+  contextChars: 240,
+};
+
+const SENT_END = /[。！？!?]/;
+const CLOSERS = /[」』）)】〉》"’”]/;
+
+/** Pure. Normalise pasted text: unify newlines, drop control chars / zero-width chars, collapse runs of blank lines. */
+export function normalisePaste(raw) {
+  return String(raw ?? '').replace(/\r\n?/g, '\n').replace(/[\u200b-\u200d\ufeff]/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/[ \t\u3000]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Pure. One paragraph → sentences (keeps closing quotes with their sentence; cuts very long runs at 、 / spaces). */
+export function splitSentences(paragraph, max = pasteConfig.maxSentenceChars) {
+  const p = String(paragraph ?? '').replace(/\s*\n\s*/g, '').trim();
+  const out = [];
+  let cur = '', depth = 0;
+  const OPEN = /[「『（(【〈《]/, CLOSE = /[」』）)】〉》]/;
+  for (let i = 0; i < p.length; i++) {
+    const ch = p[i];
+    cur += ch;
+    if (OPEN.test(ch)) depth++;
+    else if (CLOSE.test(ch)) depth = Math.max(0, depth - 1);
+    if (SENT_END.test(ch) && depth === 0) {
+      while (i + 1 < p.length && (SENT_END.test(p[i + 1]) || CLOSERS.test(p[i + 1]))) cur += p[++i];
+      out.push(cur.trim()); cur = '';
+    }
+  }
+  if (cur.trim()) out.push(cur.trim());
+  // Cut over-long sentences (lists, tweets without 。) at the last 、 / space before the limit.
+  const res = [];
+  for (let s of out) {
+    while (s.length > max) {
+      let cut = Math.max(s.lastIndexOf('、', max), s.lastIndexOf(' ', max), s.lastIndexOf('，', max));
+      if (cut < max * 0.4) cut = max - 1;
+      res.push(s.slice(0, cut + 1).trim()); s = s.slice(cut + 1).trim();
+    }
+    if (s) res.push(s);
+  }
+  return res.filter(Boolean);
+}
+
+const SCRIPT = (ch) => (/\p{Script=Han}|々/u.test(ch) ? 'H' : /\p{Script=Hiragana}/u.test(ch) ? 'h' : /[\p{Script=Katakana}ー]/u.test(ch) ? 'k'
+  : /[A-Za-z0-9Ａ-Ｚａ-ｚ０-９]/.test(ch) ? 'a' : /\s/.test(ch) ? 's' : 'p');
+
+/** Pure fallback word split by script runs: kanji + trailing okurigana together, katakana runs, latin runs, punctuation alone. */
+export function scriptRuns(sentence) {
+  const s = String(sentence ?? '');
+  const out = [];
+  let cur = '', prev = '';
+  for (const ch of s) {
+    const t = SCRIPT(ch);
+    const join = cur && (t === prev && t !== 'p' && t !== 's' || (prev === 'H' && t === 'h' && cur.length < 6));
+    if (join) cur += ch; else { if (cur) out.push(cur); cur = ch; }
+    prev = t === 'h' && prev === 'H' ? 'h' : t;
+  }
+  if (cur) out.push(cur);
+  // keep hiragana runs short-ish: split long kana runs at common particles so they stay tappable
+  return out.flatMap((w) => (/^\p{Script=Hiragana}{7,}$/u.test(w) ? w.split(/(?<=[はがをにでとも])/u) : [w])).filter((w) => w !== '');
+}
+
+let SEG = null;
+function defaultSegmenter() {
+  if (SEG !== null) return SEG;
+  try { SEG = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('ja', { granularity: 'word' }) : false; } catch { SEG = false; }
+  return SEG;
+}
+
+/**
+ * Pure (given a segmenter). Sentence → word tokens [{ text }]. Uses Intl.Segmenter('ja') when available, merging
+ * okurigana / verb endings that it splits off (行|われる → 行われる) so a tap shows the whole word; else scriptRuns.
+ */
+export function segmentWords(sentence, segmenter = defaultSegmenter()) {
+  const s = String(sentence ?? '');
+  if (!s) return [];
+  let parts;
+  if (segmenter && typeof segmenter.segment === 'function') {
+    try { parts = [...segmenter.segment(s)].map((x) => x.segment); } catch { parts = null; }
+  }
+  if (!parts) parts = scriptRuns(s);
+  const out = [];
+  for (const w of parts) {
+    if (!w) continue;
+    const last = out[out.length - 1];
+    // 行|われる, 食べ|ました, 高|かった: a kanji-final token followed by an inflection-looking kana chunk
+    if (last && /\p{Script=Han}$/u.test(last.text) && /^(?:[わいうえおかきくけこがぎぐげごさしすせそたちつてとっなにぬねのばびぶべぼまみむめもらりるれろんゃゅょ]{1,4})$/u.test(w)
+      && /^(?:われ|れ|る|り|っ|い|う|く|け|か|き|さ|し|す|せ|ま|み|む|め|た|て|ち|つ|ん|ら|ろ|え|げ|ぎ|ぐ|ご|ば|べ|び|ぶ|ぼ|な|ね|わ|お|こ|そ)/u.test(w) && !/^(?:は|が|を|に|で|と|の|も|へ|や|か|から|まで|より)$/u.test(w)) {
+      last.text += w; continue;
+    }
+    out.push({ text: w });
+  }
+  return out;
+}
+
+/**
+ * Pure. Pasted text → a reading `text` object the reader understands (paragraphs of word tokens), plus `pages`
+ * ([firstParagraph, endParagraph) ranges of ≈ pageChars each) and `sentenceStarts` per paragraph.
+ * -> { title, titleEn:'', kind:'paste', length, paragraphs, paragraphsEn:[], en:'', questions:[], used, stats, pages, truncated }
+ */
+export function buildPasteText(raw, { title = '', segmenter } = {}) {
+  let text = normalisePaste(raw);
+  const truncated = text.length > pasteConfig.maxChars;
+  if (truncated) text = text.slice(0, pasteConfig.maxChars);
+  const paras = text.split(/\n+/).map((x) => x.trim()).filter(Boolean);
+  const paragraphs = [];
+  for (const para of paras) {
+    const sentences = splitSentences(para);
+    // very long paragraphs (no line breaks) become several paragraphs of ≤ 4 sentences so pages stay balanced
+    for (let i = 0; i < sentences.length; i += 4) {
+      const toks = sentences.slice(i, i + 4).flatMap((s) => segmentWords(s, segmenter));
+      if (toks.length) paragraphs.push(toks);
+    }
+  }
+  const chars = paragraphs.map((p) => jaCount(p.map((t) => t.text).join('')));
+  const pages = [];
+  let start = 0, acc = 0;
+  chars.forEach((n, i) => {
+    acc += Math.max(n, 1);
+    if (acc >= pasteConfig.pageChars || i === chars.length - 1) { pages.push([start, i + 1]); start = i + 1; acc = 0; }
+  });
+  const first = paragraphs[0] ? paragraphs[0].map((t) => t.text).join('') : '';
+  const t = clip(title, 80) || clip(splitSentences(first)[0] || first, 40) || '貼り付けた文章';
+  const total = chars.reduce((a, b) => a + b, 0);
+  return {
+    title: t, titleEn: '', kind: 'paste', length: total > 1100 ? 'long' : total > 400 ? 'medium' : 'short',
+    paragraphs, paragraphsEn: [], en: '', questions: [], used: { words: [], grammar: [] },
+    stats: { chars: total, tokens: paragraphs.reduce((n, p) => n + p.length, 0), newWords: 0, coverage: 0 },
+    pages: pages.length ? pages : [[0, paragraphs.length]], truncated,
+  };
+}
+
+/** Pure. Is the pasted text usable (has enough Japanese)? -> '' | reason */
+export function pasteProblem(raw) {
+  const t = normalisePaste(raw);
+  if (!t) return 'Paste some Japanese text first.';
+  const ja = jaCount(t);
+  if (ja < 10) return 'That doesn’t look like Japanese — paste a Japanese text (at least a sentence or two).';
+  if (ja < t.replace(/\s/g, '').length * 0.3) return 'That text is mostly not Japanese. Paste a Japanese text.';
+  return '';
+}
+
+export const SENTENCE_SCHEMA = {
+  type: 'object',
+  properties: {
+    translation: S('Natural English translation of the sentence.'),
+    tokens: {
+      type: 'array',
+      description: 'The sentence split into words, in order; joining every text must give the sentence exactly. Punctuation is its own token.',
+      items: {
+        type: 'object',
+        properties: {
+          text: S('One word exactly as written.'),
+          reading: S('Hiragana reading — ONLY for tokens with kanji.'),
+          base: S('Dictionary form for conjugated verbs / adjectives.'),
+          gloss: S('Short English meaning in THIS sentence (≤ 6 words) for content words and set phrases.'),
+          level: { type: 'string', enum: ['N5', 'N4', 'N3', 'N2', 'N1', 'beyond'], description: 'Rough JLPT level of the word.' },
+          written: { type: 'boolean', description: 'true if mainly written / formal (not for casual talk).' },
+        },
+        required: ['text'],
+      },
+    },
+    grammar: {
+      type: 'array', maxItems: 3,
+      items: { type: 'object', properties: { pattern: S('The grammar pattern as it appears, e.g. 〜にもかかわらず.'), note: S('One or two sentences explaining it for this learner.') }, required: ['pattern', 'note'] },
+    },
+    register: { type: 'string', enum: ['casual', 'polite', 'formal', 'written'], description: 'Register of the sentence.' },
+    sayIt: {
+      type: 'object',
+      description: 'How a native would naturally SAY the same idea out loud in conversation (may equal the sentence if it is already natural speech).',
+      properties: { ja: S('Natural spoken Japanese.'), en: S('Its English meaning.'), register: { type: 'string', enum: ['casual', 'polite'] }, to: S('Who you would say it to, e.g. "a friend", "your manager".') },
+      required: ['ja', 'en', 'register'],
+    },
+  },
+  required: ['translation', 'tokens'],
+};
+
+/** Pure. { system, user } for one sentence gloss. */
+export function buildSentencePrompt({ sentence, context = '', level = 'N3', cardRule = '' } = {}) {
+  const P = levelProfile(level);
+  const system = `You explain Japanese sentences from real texts (articles, blogs, messages) to an adult native English speaker learning Japanese at JLPT ${P.level} (${P.label}). Return ONE JSON object matching the schema.
+Rules:
+1. translation: a natural English translation of THIS sentence only (use the context just to understand it).
+2. tokens: split the sentence into words, in order, so joining every text gives the sentence EXACTLY (no spaces added or removed). Particles and punctuation are separate tokens. reading: hiragana for every token containing kanji (whole token, okurigana included), and ONLY for those. gloss: meaning in this sentence for content words and set phrases. base: dictionary form for conjugated verbs / adjectives. level: rough JLPT level. written: true for words mainly used in writing / formal speech.
+3. grammar: up to 3 grammar patterns in the sentence that a ${P.level} learner may not know (skip basics below ${P.level}), each with a short, accurate note in ${P.explainJa === 'easy' ? 'clear English' : 'clear English (Japanese terms are fine)'}. Never invent a pattern that isn't there.
+4. register: the sentence's register.
+5. sayIt: how a native would actually SAY this idea out loud to the person named in "to" (same meaning). If the sentence is written / formal (news, essays, notices), give the natural spoken version a person would use in conversation; if it is already natural speech, repeat it. ${cardRule ? `This follows the app's card rule: ${cardRule.split('SOUND NATIVE:')[1] || cardRule}` : 'It must sound native — no textbook stiffness, casual speech uses real contractions.'}`;
+  const ctx = clip(context, pasteConfig.contextChars);
+  const user = `${ctx ? `Context (the text around the sentence):\n${ctx}\n\n` : ''}Sentence to explain:\n${clip(sentence, 600)}`;
+  return { system, user };
+}
+
+/** Pure. Validates a sentence gloss. Tokens are kept only when they rebuild the sentence exactly. Throws on garbage. */
+export function validateSentenceGloss(raw, sentence) {
+  if (!isObj(raw)) throw bad('Gloss: not an object');
+  const translation = clip(raw.translation, 1200);
+  if (!translation || jaCount(translation) > translation.length * 0.3) throw bad('Gloss: no translation');
+  const want = String(sentence ?? '').replace(/\s/g, '');
+  let tokens = [];
+  for (const t of asArray(raw.tokens)) {
+    if (!isObj(t)) continue;
+    const text = String(t.text ?? '').replace(/[\r\n]+/g, '');
+    if (!text) continue;
+    const out = { text };
+    const reading = asText(t.reading);
+    if (validReading(text, reading)) out.reading = reading;
+    const gloss = clip(t.gloss, 80);
+    if (gloss && !hasJa(gloss)) out.gloss = gloss;
+    const base = clip(t.base, 30);
+    if (base && base !== text && hasJa(base)) out.base = base;
+    if (['N5', 'N4', 'N3', 'N2', 'N1', 'beyond'].includes(t.level)) out.level = t.level;
+    if (bool(t.written)) out.written = true;
+    tokens.push(out);
+  }
+  const joined = tokens.map((t) => t.text).join('').replace(/\s/g, '');
+  const tokensOk = !!tokens.length && joined === want;
+  if (!tokensOk) tokens = [];
+  const grammar = asArray(raw.grammar).filter(isObj).map((g) => ({ pattern: clip(g.pattern, 40), note: clip(g.note, 400) }))
+    .filter((g) => g.pattern && hasJa(g.pattern) && g.note).slice(0, 3);
+  const register = ['casual', 'polite', 'formal', 'written'].includes(raw.register) ? raw.register : '';
+  let sayIt = null;
+  if (isObj(raw.sayIt)) {
+    const ja = clip(raw.sayIt.ja, 300), en = clip(raw.sayIt.en, 300);
+    if (ja && hasJa(ja) && en && !hasJa(en)) sayIt = { ja, en, register: raw.sayIt.register === 'casual' ? 'casual' : 'polite', to: clip(raw.sayIt.to, 40) };
+  }
+  return { translation, tokens, tokensOk, grammar, register, sayIt };
+}
+
+/** One text-only call per tapped sentence (cached by the caller). */
+export async function glossSentence({ apiKey, model, level = 'N3', sentence, context = '', cardRule = '', signal, onProgress } = {}) {
+  if (!hasJa(sentence)) throw bad('Gloss: no Japanese sentence');
+  const { system, user } = buildSentencePrompt({ sentence, context, level, cardRule });
+  let data, used;
+  try {
+    ({ data, model: used } = await generateJson({
+      apiKey, model, signal, onProgress, systemInstruction: system, parts: [{ text: user }], schema: SENTENCE_SCHEMA,
+      timeoutMs: pasteConfig.glossTimeoutMs, maxOutputTokens: pasteConfig.glossMaxTokens, maxModels: readingConfig.maxModels,
+      what: 'a tokenised gloss of one Japanese sentence',
+    }));
+  } catch (err) {
+    if (err instanceof AIError) throw err;
+    if (signal?.aborted || err?.name === 'AbortError') throw new AIError('aborted', 'Aborted', { cause: err });
+    throw new AIError('bad_response', String(err?.message || err), { cause: err });
+  }
+  return { ...validateSentenceGloss(data, sentence), model: used };
+}
+
+const QUESTIONS_SCHEMA = { type: 'object', properties: { questions: { type: 'array', minItems: 2, maxItems: 4, items: MCQ } }, required: ['questions'] };
+
+/** Pure. { system, user } for comprehension questions on one page of a pasted text. */
+export function buildPasteQuestionsPrompt({ text, level = 'N3' } = {}) {
+  const P = levelProfile(level);
+  const system = `You write JLPT 読解-style comprehension questions about a Japanese text the learner (adult native English speaker, JLPT ${P.level}, ${P.label}) pasted in. Return ONE JSON object matching the schema.
+Rules: 3–4 multiple-choice questions (4 options, exactly one correct) answerable ONLY from the text${P.rank >= 3 ? ', written in natural Japanese at the learner’s level as on the JLPT, options in Japanese' : ', written in simple English'}. Include one main-idea question (type main, or claim if the writer argues a point) and, if the text has one, a reference-word question (type reference: what 「それ」「この〜」 etc. point to — quote the word). Others: detail / reason / vocab. Distractors must be plausible misreadings. why: one short English sentence quoting the Japanese that gives the answer. Never quote more than one short sentence of the text in a question.`;
+  return { system, user: `Text:\n${clip(text, 4000)}` };
+}
+
+export async function generatePasteQuestions({ apiKey, model, level = 'N3', text, signal, onProgress } = {}) {
+  if (jaCount(text) < 40) throw bad('Questions: the page is too short');
+  const { system, user } = buildPasteQuestionsPrompt({ text, level });
+  let data;
+  try {
+    ({ data } = await generateJson({
+      apiKey, model, signal, onProgress, systemInstruction: system, parts: [{ text: user }], schema: QUESTIONS_SCHEMA,
+      timeoutMs: pasteConfig.questionTimeoutMs, maxOutputTokens: pasteConfig.questionMaxTokens, maxModels: readingConfig.maxModels,
+      what: 'reading comprehension questions',
+    }));
+  } catch (err) {
+    if (err instanceof AIError) throw err;
+    if (signal?.aborted || err?.name === 'AbortError') throw new AIError('aborted', 'Aborted', { cause: err });
+    throw new AIError('bad_response', String(err?.message || err), { cause: err });
+  }
+  const qs = asArray(data?.questions).map(normaliseQuestion).filter(Boolean).slice(0, 4);
+  if (qs.length < 2) throw bad('Questions: fewer than 2 valid questions');
+  return qs;
+}
+
+/** Pure. Page p → its plain text (for questions / Listen). */
+export function pageText(text, p) {
+  const [a, b] = asArray(text?.pages)[p] || [0, asArray(text?.paragraphs).length];
+  return asArray(text?.paragraphs).slice(a, b).map((ts) => asArray(ts).map((t) => t?.text || '').join('')).join('\n');
+}
+
+/** Pure. Replace the tokens of one sentence (paragraph p, tokens [start,end)) with Gemini's better tokens. */
+export function spliceSentenceTokens(paragraph, start, end, tokens) {
+  const ps = asArray(paragraph);
+  const old = ps.slice(start, end).map((t) => t.text).join('').replace(/\s/g, '');
+  const neu = asArray(tokens).map((t) => t.text).join('').replace(/\s/g, '');
+  if (!neu || old !== neu) return null;
+  return [...ps.slice(0, start), ...tokens.map((t) => ({ ...t })), ...ps.slice(end)];
+}
