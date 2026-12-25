@@ -95,7 +95,7 @@ export const RATES = [0.75, 1, 1.25];
  * Create a player inside `container` (the container's child is replaced by the YouTube iframe).
  * Never throws synchronously; errors go to onError(code, message) and reject `ready` on load failure.
  */
-export function createPlayer(container, { videoId, start = 0, rate = 1, onError, onState, onBlocked } = {}) {
+export function createPlayer(container, { videoId, start = 0, rate = 1, onError, onState, onBlocked, fs = 1 } = {}) {
   let player = null, destroyed = false, poll = 0, seg = null, blockTimer = 0;
   let readyResolve, readyReject;
   const ready = new Promise((res, rej) => { readyResolve = res; readyReject = rej; });
@@ -115,7 +115,7 @@ export function createPlayer(container, { videoId, start = 0, rate = 1, onError,
       width: '100%',
       height: '100%',
       playerVars: {
-        playsinline: 1, rel: 0, modestbranding: 1, cc_load_policy: 0, iv_load_policy: 3, controls: 1, fs: 1,
+        playsinline: 1, rel: 0, modestbranding: 1, cc_load_policy: 0, iv_load_policy: 3, controls: 1, fs: fs ? 1 : 0,
         start: Math.max(0, Math.floor(start)), enablejsapi: 1, hl: 'ja', ...(origin ? { origin } : {}),
       },
       events: {

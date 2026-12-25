@@ -186,11 +186,13 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
   // ---------- layout: top · player (built once, never re-rendered) · stage · foot ----------
   root.innerHTML = String(html`<div class="lp-top" data-top></div><div data-bar></div>
     <section class="card lsn-player" aria-label="YouTube video">
-      <div class="yt-box"><div class="yt-frame" data-yt></div></div>
+      <div class="yt-box"><div class="yt-frame" data-yt></div><div class="lsn-cc" data-cctext lang="ja" hidden></div></div>
       <div class="lsn-controls">
         <button type="button" class="btn btn-secondary btn-small" data-playclip>${raw(PLAY)} Play clip</button>
         <button type="button" class="icon-btn lsn-back5" data-back5 aria-label="Back 5 seconds">${raw(BACK5)}</button>
         <div class="lsn-speed" role="group" aria-label="Playback speed">${RATES.map((r) => html`<button type="button" class="lsn-rate" data-rate="${r}" aria-pressed="${r === rate() ? 'true' : 'false'}">${r}×</button>`)}</div>
+        <button type="button" class="btn btn-ghost btn-small lsn-ccbtn" data-cc aria-pressed="false" title="Japanese captions as page text (works with Yomitan and other pop-up dictionaries)">字幕</button>
+        <button type="button" class="btn btn-ghost btn-small lsn-fsbtn" data-fullscreen title="Full screen with the app’s captions (pop-up dictionaries keep working)">⛶</button>
       </div>
       <p class="small lsn-blocked" data-blocked hidden>If nothing plays, tap the video once — your phone needs one tap on the player first.</p>
       <p class="small muted lsn-src" data-src></p>
@@ -261,7 +263,8 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
   function stepDictation() {
     const line = dictLine();
     const d = st.dict, r = d.result;
-    const dur = Math.max(1, Math.round(line.end - line.t));
+    let dur = Math.max(1, Math.round(line.end - line.t));
+    try { const [a, b] = lineSpan(line); dur = Math.max(1, Math.round(b - a)); } catch { /* lineSpan defined later in render */ }
     let res = '';
     if (r) {
       const marks = L.markMissed(line.ja, r.missed);
@@ -411,7 +414,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
   // ---------- player ----------
   function mountPlayer() {
     player = createPlayer($('[data-yt]'), {
-      videoId, start: windowStart, rate: rate(),
+      videoId, start: windowStart, rate: rate(), fs: 0,
       onState: (s) => {
         if (s === 1) {
           learnDuration();
@@ -441,6 +444,51 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       <div class="btn-row">${libVideo || isNotEmbeddable(e.code) ? html`<button type="button" class="btn btn-primary" data-skipnext>Try another clip</button>` : ''}
       <a class="btn btn-ghost" href="#/listen">Back to Listen</a></div></section>`);
     $('[data-foot]').innerHTML = '';
+  }
+  /** v8: a line's playable span. Gemini sometimes ends a line far too early (中くらい… cut after 1 s), so the end is
+   *  stretched to what the text needs (≈0.14 s a mora), with a little lead-in and tail, never past the next line. */
+  const lineSpan = (l) => {
+    const lines = st.clip?.lines || [];
+    const i = lines.indexOf(l);
+    const next = i >= 0 ? lines[i + 1] : null;
+    const mora = [...String(l.reading || l.ja || '')].reduce((n, ch) => n + (/[ゃゅょぁぃぅぇぉャュョァィゥェォ\s、。！？!?「」]/.test(ch) ? 0 : /[0-9０-９\u4e00-\u9fff]/.test(ch) && !l.reading ? 2 : 1), 0);
+    const need = Math.max(1.2, mora * 0.14 + 0.3);
+    const clipEnd = Number(st.clip?.end) || Infinity;
+    const cap = Math.min(next && next.t > l.t ? next.t + 0.3 : Infinity, clipEnd + 0.5);
+    const end = Math.min(cap, Math.max(Number(l.end) || 0, l.t + need) + 0.4);
+    return [Math.max(0, l.t - 0.25), Math.max(end, l.t + 0.8)];
+  };
+  // ---------- v8: app captions (real page text, so Yomitan etc. can read them, also in our full screen) ----------
+  st.cc = st.cc || { on: false, spoilOk: false };
+  let ccT = 0;
+  const ccAllowed = () => st.step >= 4 || st.step === 6 || st.cc.spoilOk;
+  function ccTick() {
+    const box = $('[data-cctext]');
+    if (!box) return;
+    if (!st.cc.on || !st.clip?.lines?.length || !ccAllowed()) { box.hidden = true; return; }
+    const t = Number(player?.currentTime?.()) || 0;
+    const l = st.clip.lines.find((x) => { const [a, b] = lineSpan(x); return t >= a && t < b; });
+    const txt = l ? l.ja : '';
+    if (box.textContent !== txt) box.textContent = txt;
+    box.hidden = !txt;
+  }
+  function setCC(on) {
+    st.cc.on = on;
+    const b = $('[data-cc]'); if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    clearInterval(ccT);
+    if (on) ccT = setInterval(() => { if (!alive) { clearInterval(ccT); return; } ccTick(); }, 200);
+    ccTick();
+  }
+  function toggleFullscreen() {
+    const sec = root.querySelector('.lsn-player');
+    if (!sec) return;
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) { (document.exitFullscreen || document.webkitExitFullscreen)?.call(document); return; }
+    if (sec.classList.contains('lsn-theater')) { sec.classList.remove('lsn-theater'); return; }
+    if (!st.cc.on && ccAllowed()) setCC(true);
+    const req = sec.requestFullscreen || sec.webkitRequestFullscreen;
+    if (req) Promise.resolve(req.call(sec)).catch(() => sec.classList.add('lsn-theater'));
+    else sec.classList.add('lsn-theater'); // iPhone: no element full screen — fill the window instead
   }
   const seg = (a, b, opts) => { if (!player) return Promise.resolve(); player.setRate(rate()); return player.playSegment(a, b, opts); };
 
@@ -639,6 +687,14 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       if (!st.clip) return;
       st.dict.looping = false;
       seg(st.clip.start, st.clip.end);
+    } else if (b.matches('[data-cc]')) {
+      if (!st.cc.on && !ccAllowed()) {
+        if (!confirm('Captions show the Japanese before you’ve tried the listening steps. Turn them on anyway?')) return;
+        st.cc.spoilOk = true;
+      }
+      setCC(!st.cc.on);
+    } else if (b.matches('[data-fullscreen]')) {
+      toggleFullscreen();
     } else if (b.matches('[data-back5]')) {
       if (!player) return;
       player.seek(Math.max(st.clip?.start ?? 0, player.currentTime() - 5));
@@ -657,11 +713,11 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       sfx(right ? 'correct' : 'wrong');
       paint();
     } else if (b.matches('[data-gistopen]')) { st.gistOpen = true; paint(); }
-    else if (b.matches('[data-playline]')) { const l = dictLine(); st.dict.looping = false; seg(l.t, l.end); paint(); }
+    else if (b.matches('[data-playline]')) { const l = dictLine(); st.dict.looping = false; seg(...lineSpan(l)); paint(); }
     else if (b.matches('[data-loop]')) {
       const l = dictLine();
       st.dict.looping = !st.dict.looping;
-      if (st.dict.looping) seg(l.t, l.end, { loop: true }); else player?.stop();
+      if (st.dict.looping) seg(...lineSpan(l), { loop: true }); else player?.stop();
       paint();
     } else if (b.matches('[data-dictcheck]')) { if (st.dict.looping) { st.dict.looping = false; player?.stop(); } await checkDictation(); }
     else if (b.matches('[data-dictgiveup]')) {
@@ -671,7 +727,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       if (st.dict.firstScore == null) { st.dict.firstScore = 0; st.dict.firstMissed = [{ kind: 'word' }]; }
       paint();
     } else if (b.matches('[data-dictretry]')) { st.dict.result = null; st.dict.typed = ''; paint(); $('[data-dictinput]')?.focus(); }
-    else if (ds.seekline != null) { const l = st.clip.lines[Number(ds.seekline)]; if (l) seg(l.t, l.end); }
+    else if (ds.seekline != null) { const l = st.clip.lines[Number(ds.seekline)]; if (l) seg(...lineSpan(l)); }
     else if (ds.en != null) { const i = Number(ds.en); if (st.reveal.en.has(i)) st.reveal.en.delete(i); else st.reveal.en.add(i); paint(); }
     else if (b.matches('[data-readings]')) { st.reveal.readings = !st.reveal.readings; paint(); }
     else if (ds.word != null) {
@@ -680,7 +736,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
       paint();
     } else if (ds.mineline != null) { await mineLine(Number(ds.mineline)); }
     else if (ds.addword != null) { await addWord(Number(ds.addword), ds.addline != null ? Number(ds.addline) : null); }
-    else if (b.matches('[data-playshadow]')) { const l = shadowLine(); stopAllRepeats(); seg(l.t, l.end); }
+    else if (b.matches('[data-playshadow]')) { const l = shadowLine(); stopAllRepeats(); seg(...lineSpan(l)); }
     else if (b.matches('[data-shadowtype]')) { st.shadow.typing = true; paint(); $('[data-shadowinput]')?.focus(); }
     else if (b.matches('[data-shadowcheck]')) {
       const typed = String($('[data-shadowinput]')?.value || '').trim();
@@ -736,6 +792,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
   window.addEventListener('online', onOnline2);
 
   return () => {
+    clearInterval(ccT);
     alive = false;
     abort?.abort();
     offs.forEach((f) => f());
