@@ -18,6 +18,39 @@ import {
 /** The learner's YouTube Music playlist, shared during setup (2026-12-23). Shown as a one-tap import until they add one. */
 export const SUGGESTED_PLAYLIST = { id: 'PLVIga2jEDvwc', title: 'Your YouTube Music playlist' };
 
+/** Playlist IDs are PL + 16 or 32 chars (OLAK5uy_ + 33, etc.); shorter PL… IDs are a cut-off link. */
+export function playlistIdLooksComplete(id) {
+  const t = String(id || '');
+  if (/^PL/.test(t)) return t.length === 18 || t.length >= 34;
+  return t.length >= 18;
+}
+
+/** Fallback: read the list with the learner's own Google key (needs "YouTube Data API v3" enabled on that key's project). */
+async function playlistViaDataApi(listId, apiKey, signal) {
+  const ids = [], titles = {};
+  let page = '';
+  for (let n = 0; n < 4; n++) { // up to 200 songs
+    const u = new URL('https://www.googleapis.com/youtube/v3/playlistItems');
+    u.searchParams.set('part', 'snippet'); u.searchParams.set('maxResults', '50'); u.searchParams.set('playlistId', listId);
+    if (page) u.searchParams.set('pageToken', page);
+    const r = await fetch(u, { headers: { 'x-goog-api-key': apiKey }, signal });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const reason = j?.error?.errors?.[0]?.reason || j?.error?.status || '';
+      const e = new Error(reason === 'accessNotConfigured' || /SERVICE_DISABLED|API_KEY_SERVICE_BLOCKED/.test(JSON.stringify(j?.error || {}))
+        ? 'not-enabled' : reason === 'playlistNotFound' || r.status === 404 ? 'not-found' : `http-${r.status}`);
+      throw e;
+    }
+    for (const it of j.items || []) {
+      const v = it?.snippet?.resourceId?.videoId;
+      if (v && /^[A-Za-z0-9_-]{11}$/.test(v) && !ids.includes(v)) { ids.push(v); if (it.snippet.title) titles[v] = String(it.snippet.title); }
+    }
+    page = j.nextPageToken || '';
+    if (!page) break;
+  }
+  return { ids, titles };
+}
+
 const PLAY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>';
 const SPEAKER = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
 const EXT = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>';
@@ -149,8 +182,9 @@ async function renderHome(root, app) {
         <span id="md-pls-h" class="ls-card-title">Playlists</span>
         ${pls.length ? html`<ul class="md-pl-list">${pls.map((p) => html`<li><a class="md-pl" href="${plHref(p.id)}"><span class="md-pl-icon" aria-hidden="true">♪</span>
             <span class="md-pl-main"><span>${p.title || 'Playlist'}</span><span class="small muted">${p.count ? `${p.count} songs` : 'Open to list the songs'}</span></span></a></li>`)}</ul>`
-          : html`<a class="md-pl" href="${plHref(SUGGESTED_PLAYLIST.id)}" data-suggested><span class="md-pl-icon" aria-hidden="true">♪</span>
-            <span class="md-pl-main"><span>${SUGGESTED_PLAYLIST.title}</span><span class="small muted">The playlist you shared — tap to list its songs</span></span></a>`}
+          : playlistIdLooksComplete(SUGGESTED_PLAYLIST.id) ? html`<a class="md-pl" href="${plHref(SUGGESTED_PLAYLIST.id)}" data-suggested><span class="md-pl-icon" aria-hidden="true">♪</span>
+            <span class="md-pl-main"><span>${SUGGESTED_PLAYLIST.title}</span><span class="small muted">The playlist you shared — tap to list its songs</span></span></a>`
+          : html`<p class="small muted">Paste a playlist link above (YouTube Music: ⋮ → Share → Copy link) to list its songs.</p>`}
       </section>
       <section class="card md-songs" aria-labelledby="md-songs-h">
         <span id="md-songs-h" class="ls-card-title">Your songs</span>
@@ -188,7 +222,7 @@ async function renderHome(root, app) {
 // ---------------------------------------------------------------------------------------------------------------
 
 async function renderPlaylist(root, app, listId) {
-  let alive = true, player = null, pollT = 0;
+  let alive = true, player = null, pollT = 0, stepT = 0;
   const st = { status: 'loading' /* loading | needtap | ready | error */, ids: [], titles: {}, err: '', added: false, blocked: new Set(), skips: 0 };
   root.innerHTML = String(html`${head('Playlist')}${inputModes('songs')}
     <p><a class="lp-link" href="#/listen/songs">← Songs</a></p>
@@ -199,15 +233,44 @@ async function renderPlaylist(root, app, listId) {
     <section class="card md-pl-songs" data-list aria-live="polite"></section>`);
   const $ = (s) => root.querySelector(s);
 
+  function otherWays() {
+    return html`<div class="md-pl-other"><p class="small"><b>Other ways to get the songs</b></p>
+      <button type="button" class="btn btn-secondary btn-small" data-viakey ${app.settings.apiKey ? '' : raw('disabled')}>Read the list with my Google key</button>
+      ${st.keyMsg ? html`<p class="small muted" role="status">${raw(st.keyMsg)}</p>` : ''}
+      <details class="md-pl-paste"><summary class="small">Paste song links instead</summary>
+        <textarea class="field-input" rows="4" data-pastelinks placeholder="One YouTube or YouTube Music song link per line"></textarea>
+        <button type="button" class="btn btn-secondary btn-small" data-usepasted>Use these songs</button></details></div>`;
+  }
+
+  /** Start (muted) or cue the playlist at song i — loadPlaylist where the player has it, else cuePlaylist. */
+  function loadAt(i) {
+    const opts = { listType: 'playlist', list: listId, index: i };
+    try { if (typeof player?.loadPlaylist === 'function') { player.loadPlaylist(opts); return; } } catch { /* fall through */ }
+    try { player?.cuePlaylist?.(i ? opts : { listType: 'playlist', list: listId }); } catch { /* */ }
+  }
+
+  function useList(ids, titles = {}) {
+    clearInterval(pollT); clearInterval(stepT);
+    st.ids = ids.slice(0, 200); Object.assign(st.titles, titles);
+    st.status = 'ready';
+    savePlaylist(app, { id: listId, title: listId === SUGGESTED_PLAYLIST.id ? SUGGESTED_PLAYLIST.title : 'Playlist', count: st.ids.length }).catch(() => {});
+    paintList(); fillTitles();
+  }
+
   function paintList() {
     const box = $('[data-list]');
     if (!box) return;
     if (st.status === 'loading') { box.innerHTML = String(html`<div class="rd-loading"><span class="lsn-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="small muted">Reading the playlist…</span></div>`); return; }
-    if (st.status === 'needtap') { box.innerHTML = String(html`<div class="rd-loading"><span class="lsn-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="small">Tap ▶ on the video above once — YouTube only shares the song list after it starts playing. You can pause it straight away.</span></div>`); return; }
+    if (st.status === 'needtap') {
+      box.innerHTML = String(html`<div class="rd-loading"><span class="lsn-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="small">Still reading… ${st.skips ? `Skipped ${st.skips} song${st.skips === 1 ? '' : 's'} that can’t play inside other apps. ` : ''}If the video shows ▶, tap it once.</span></div>
+        ${otherWays()}`);
+      return;
+    }
     if (st.status === 'error') {
       box.innerHTML = String(html`<p class="lsn-err" role="alert">${st.err}</p>
         <p class="small muted">Only public or unlisted playlists can be read by the embedded player (not private ones, “Liked music” or auto-made mixes). Copy the link from YouTube Music: ⋮ → Share → Copy link — it should contain <code>list=PL…</code>.</p>
-        <button type="button" class="btn btn-secondary" data-retry>Try again</button>`);
+        <button type="button" class="btn btn-secondary" data-retry>Try again</button>
+        ${otherWays()}`);
       return;
     }
     box.innerHTML = String(html`<div class="ls-plan-head"><span class="ls-card-title">${st.ids.length} song${st.ids.length === 1 ? '' : 's'}</span>
@@ -236,7 +299,12 @@ async function renderPlaylist(root, app, listId) {
 
   function start() {
     st.status = 'loading'; st.err = ''; st.skips = 0; paintList();
-    clearInterval(pollT);
+    clearInterval(pollT); clearInterval(stepT);
+    if (!playlistIdLooksComplete(listId)) {
+      st.status = 'error';
+      st.err = 'This playlist link looks cut off, so YouTube can’t find the list. Copy the whole link from YouTube Music (⋮ → Share → Copy link) and paste it on the Songs page.';
+      paintList(); return;
+    }
     try { player?.destroy?.(); } catch { /* */ }
     player = null;
     const box = $('[data-yt]');
@@ -251,14 +319,27 @@ async function renderPlaylist(root, app, listId) {
         events: {
           onReady: () => {
             let tries = 0;
-            // YouTube often only fills getPlaylist() once the list is cued (or even once playback starts)
-            try { player.cuePlaylist?.({ listType: 'playlist', list: listId }); } catch { /* */ }
+            // YouTube often only fills getPlaylist() once playback starts. Muted autoplay is allowed on phones, so start the
+            // list muted (it's paused again as soon as the list arrives). A blocked song then fires onError → skip ahead.
+            try { player.mute?.(); } catch { /* */ }
+            loadAt(0);
+            // Some blocked songs never fire onError (the box just says この動画は再生できません): every 6 s with no list
+            // and no playback, move on to the next song in the list.
+            stepT = setInterval(() => {
+              if (!alive || !(st.status === 'loading' || st.status === 'needtap')) { clearInterval(stepT); return; }
+              let state = -1; try { state = Number(player.getPlayerState?.()); } catch { /* */ }
+              if (state === 1 || state === 3) return; // playing / buffering: the list will come
+              if (st.skips >= 8) { clearInterval(stepT); return; }
+              st.skips++;
+              loadAt(st.skips);
+              if (st.status === 'needtap') paintList();
+            }, 6000);
             pollT = setInterval(() => {
               if (!alive) { clearInterval(pollT); return; }
               let ids = null;
               try { ids = player.getPlaylist?.(); } catch { ids = null; }
               if (Array.isArray(ids) && ids.length) {
-                clearInterval(pollT);
+                clearInterval(pollT); clearInterval(stepT); try { player.pauseVideo?.(); player.unMute?.(); } catch { /* */ }
                 st.ids = ids.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x)).slice(0, 200);
                 st.status = 'ready';
                 try { const d = player.getVideoData?.(); if (d?.video_id && d.title) st.titles[d.video_id] = d.title; } catch { /* */ }
@@ -277,7 +358,7 @@ async function renderPlaylist(root, app, listId) {
             if (st.status === 'loading' || st.status === 'needtap') {
               let ids = null; try { ids = player.getPlaylist?.(); } catch { /* */ }
               if (Array.isArray(ids) && ids.length) {
-                clearInterval(pollT);
+                clearInterval(pollT); clearInterval(stepT); try { player.pauseVideo?.(); player.unMute?.(); } catch { /* */ }
                 st.ids = ids.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x)).slice(0, 200);
                 st.status = 'ready';
                 savePlaylist(app, { id: listId, title: listId === SUGGESTED_PLAYLIST.id ? SUGGESTED_PLAYLIST.title : 'Playlist', count: st.ids.length }).catch(() => {});
@@ -297,7 +378,7 @@ async function renderPlaylist(root, app, listId) {
               let cur = ''; try { cur = player.getVideoData?.()?.video_id || ''; } catch { /* */ }
               if (Array.isArray(ids) && ids.length) {
                 if (cur) st.blocked.add(cur); else if (ids[idx]) st.blocked.add(ids[idx]);
-                clearInterval(pollT);
+                clearInterval(pollT); clearInterval(stepT); try { player.pauseVideo?.(); player.unMute?.(); } catch { /* */ }
                 st.ids = ids.filter((x) => /^[A-Za-z0-9_-]{11}$/.test(x)).slice(0, 200);
                 st.status = 'ready';
                 savePlaylist(app, { id: listId, title: listId === SUGGESTED_PLAYLIST.id ? SUGGESTED_PLAYLIST.title : 'Playlist', count: st.ids.length }).catch(() => {});
@@ -305,9 +386,9 @@ async function renderPlaylist(root, app, listId) {
                 return;
               }
               if (cur) st.blocked.add(cur);
-              if (st.skips < 8) { st.skips++; try { player.cuePlaylist?.({ listType: 'playlist', list: listId, index: st.skips }); } catch { /* */ } return; }
-              clearInterval(pollT); st.status = 'error';
-              st.err = 'YouTube wouldn’t share this playlist’s songs — the first several songs can’t play inside other apps. You can still paste single song links here.'; paintList();
+              if (st.skips < 8) { st.skips++; loadAt(st.skips); if (st.status === 'needtap') paintList(); return; }
+              clearInterval(pollT); clearInterval(stepT); st.status = 'error';
+              st.err = 'YouTube wouldn’t share this playlist’s songs — the first several songs can’t play inside other apps. Try one of the other ways below.'; paintList();
               return;
             }
             if ([2, 100].includes(c)) { clearInterval(pollT); st.status = 'error'; st.err = 'YouTube couldn’t load this playlist — it may be private, or the link may be incomplete (it should contain list=PL… or list=OLAK…).'; paintList(); }
@@ -319,6 +400,37 @@ async function renderPlaylist(root, app, listId) {
 
   root.addEventListener('click', async (ev) => {
     if (ev.target.closest('[data-retry]')) { start(); return; }
+    if (ev.target.closest('[data-viakey]')) {
+      const btn = ev.target.closest('[data-viakey]'); btn.disabled = true;
+      st.keyMsg = 'Reading…'; paintList();
+      try {
+        const { ids, titles } = await playlistViaDataApi(listId, app.settings.apiKey);
+        if (!alive) return;
+        if (!ids.length) { st.keyMsg = 'The list came back empty — is the playlist Public or Unlisted?'; paintList(); return; }
+        st.keyMsg = ''; useList(ids, titles);
+      } catch (e) {
+        if (!alive) return;
+        const m = e?.message || '';
+        st.keyMsg = m === 'not-enabled'
+          ? 'Your key can’t read YouTube yet. One-time fix: open <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener">YouTube Data API v3</a>, pick the same project as your Gemini key (shown in AI Studio → API keys), press <b>Enable</b>, then try again. It’s free.'
+          : m === 'not-found' ? 'YouTube says this playlist doesn’t exist or is private. Check that it’s Unlisted or Public and that the link is complete.'
+          : 'Couldn’t read the list that way (' + m.replace(/[<>&]/g, '') + '). Try pasting the song links instead.';
+        paintList();
+      }
+      return;
+    }
+    if (ev.target.closest('[data-usepasted]')) {
+      const ta = root.querySelector('[data-pastelinks]');
+      const ids = [];
+      for (const line of String(ta?.value || '').split(/[\s,]+/)) {
+        const r = parseSongUrl(line) || null;
+        const v = r?.videoId;
+        if (v && !ids.includes(v)) ids.push(v);
+      }
+      if (!ids.length) { app.toast('No song links found — paste links like music.youtube.com/watch?v=…'); return; }
+      useList(ids);
+      return;
+    }
     const open = ev.target.closest('[data-open]');
     if (open) { // remember the title we already have
       const id = open.dataset.open;
@@ -334,7 +446,7 @@ async function renderPlaylist(root, app, listId) {
     }
   });
   if (isOffline()) { st.status = 'error'; st.err = 'You’re offline — playlists load from YouTube.'; paintList(); } else start();
-  return () => { alive = false; clearInterval(pollT); try { player?.destroy?.(); } catch { /* */ } };
+  return () => { alive = false; clearInterval(pollT); clearInterval(stepT); try { player?.destroy?.(); } catch { /* */ } };
 }
 
 // ---------------------------------------------------------------------------------------------------------------

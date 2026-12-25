@@ -71,7 +71,10 @@ const KANA_KANJI = [
   ['下さい', 'ください'], ['出来', 'でき'], ['頂', 'いただ'], ['致', 'いた'], ['事', 'こと'], ['物', 'もの'],
   ['時', 'とき'], ['思', 'おも'], ['言', 'い'], ['又', 'また'], ['予め', 'あらかじめ'], ['為', 'ため'], ['居', 'い'],
   ['無', 'な'], ['有難う', 'ありがとう'], ['御', 'お'],
+  ['分か', 'わか'], ['欲し', 'ほし'], ['美味し', 'おいし'], ['一緒', 'いっしょ'], ['綺麗', 'きれい'], ['沢山', 'たくさん'],
 ];
+// 良い / 良ければ / 良かった / 良く / 良さ = よい…: only before an okurigana kana, so 良心 etc. are untouched.
+const KANA_KANJI_RE = [[/良(?=[いくけかさそ])/g, 'よ']];
 
 /** Pure. Normalises an answer for comparison (width, spaces, punctuation, katakana→hiragana, common kana/kanji). */
 export function normaliseAnswer(s) {
@@ -81,7 +84,40 @@ export function normaliseAnswer(s) {
   // katakana → hiragana (ー kept: it is part of the word)
   t = t.replace(/[\u30a1-\u30f6]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
   for (const [k, kana] of KANA_KANJI) t = t.split(k).join(kana);
+  for (const [re, kana] of KANA_KANJI_RE) t = t.replace(re, kana);
   return t;
+}
+
+const SMALL_KANA = { 'ゃ': 'や', 'ゅ': 'ゆ', 'ょ': 'よ', 'っ': 'つ', 'ぁ': 'あ', 'ぃ': 'い', 'ぅ': 'う', 'ぇ': 'え', 'ぉ': 'お', 'ゎ': 'わ' };
+
+/**
+ * Pure. For a WRONG typed answer that is one slip away from an accepted one, says where:
+ * -> { kind:'small-kana'|'one-char', yours, fix, accepted } | null. yours/fix are short snippets around the slip.
+ * Small-kana slips (しょう vs しよう) are named because they change the word; it's still marked wrong.
+ */
+export function nearMiss(answer, accept) {
+  const a = normaliseAnswer(answer);
+  if (!a) return null;
+  const list = (Array.isArray(accept) ? accept : [accept]).flatMap((x) => String(x ?? '').split(/[/／]/)).filter((x) => normaliseAnswer(x));
+  const snip = (t, i, j) => t.slice(Math.max(0, i - 2), Math.min(t.length, j + 2));
+  for (const acc of list) {
+    const b = normaliseAnswer(acc);
+    if (a === b) return null;
+    if (a.length === b.length) {
+      const diff = [];
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diff.push(i);
+      if (diff.length && diff.length <= 2 && diff.every((i) => SMALL_KANA[a[i]] === b[i] || SMALL_KANA[b[i]] === a[i])) {
+        const i = diff[0], j = diff[diff.length - 1] + 1;
+        return { kind: 'small-kana', yours: snip(a, i, j), fix: snip(b, i, j), accepted: acc };
+      }
+      if (diff.length === 1) return { kind: 'one-char', yours: snip(a, diff[0], diff[0] + 1), fix: snip(b, diff[0], diff[0] + 1), accepted: acc };
+    } else if (Math.abs(a.length - b.length) === 1) {
+      const [lo, hi] = a.length < b.length ? [a, b] : [b, a];
+      let i = 0; while (i < lo.length && lo[i] === hi[i]) i++;
+      if (lo.slice(i) === hi.slice(i + 1)) return { kind: 'one-char', yours: snip(a, i, i + 1), fix: snip(b, i, i + 1), accepted: acc };
+    }
+  }
+  return null;
 }
 
 /**

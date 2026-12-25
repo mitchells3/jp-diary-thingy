@@ -602,6 +602,16 @@ export async function renderGrammar(root, app, id) {
     const n = lessonSettings(app).minutes >= 20 ? 5 : 4;
     st.checks = { list: E.pickChecks(point, st.gen?.extraChecks || [], n), i: 0, ans: [] };
   }
+  /** v8: a one-slip typed answer gets told exactly where (しょう vs しよう) — still marked wrong. */
+  function missLine(a, c) {
+    if (c.type === 'mcq' || !a?.value) return '';
+    let m = null;
+    try { m = kit.la?.nearMiss?.(a.value, c.accept || []); } catch { m = null; }
+    if (!m) return '';
+    return m.kind === 'small-kana'
+      ? html`So close: <b lang="${lang}">${m.yours}</b> → <b lang="${lang}">${m.fix}</b> (small vs full-size kana changes the word). `
+      : html`One character off: <b lang="${lang}">${m.yours}</b> → <b lang="${lang}">${m.fix}</b>. `;
+  }
   function stepChecks() {
     const ch = st.checks;
     if (!ch.list.length) return html`<section class="card lp-card"><p>No quick checks for this point yet — on to speaking.</p></section>`;
@@ -618,7 +628,7 @@ export async function renderGrammar(root, app, id) {
     return html`<section class="card lp-card"><span class="lp-q" lang="${lang}">${c.promptEn ? html`<span class="lp-q-en" lang="en">${c.promptEn}</span>` : ''}${c.prompt}</span>
         ${body}
         ${a ? (a.alt ? verdictLine('close', html`That’s grammatical too, but this lesson is about <b lang="${lang}">${point.title}</b>: <b lang="${lang}">${(c.accept || [])[0]}</b>. ${c.why || ''}`)
-          : verdictLine(a.correct ? 'ok' : 'bad', html`${a.correct ? 'Right. ' : html`Answer: <b lang="${lang}">${c.type === 'mcq' ? c.options[c.answer] : (c.accept || [])[0]}</b>. `}${c.why || ''}`)) : ''}
+          : verdictLine(a.correct ? 'ok' : 'bad', html`${a.correct ? 'Right. ' : html`${missLine(a, c)}Answer: <b lang="${lang}">${c.type === 'mcq' ? c.options[c.answer] : (c.accept || [])[0]}</b>. `}${c.why || ''}`)) : ''}
       </section>
       ${ch.list[i + 1] && a ? html`<p class="small muted lp-hint">Next up · ${ch.list[i + 1].type === 'mcq' ? 'multiple choice' : ch.list[i + 1].type === 'fill' ? 'fill in the blank' : 'transform'}</p>` : ''}`;
   }
