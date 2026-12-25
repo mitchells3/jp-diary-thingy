@@ -1031,7 +1031,9 @@ export async function renderWords(root, app) {
       </section>` : html`<section class="card lp-card"><p>Round 2 done.</p></section>`}
       ${results.length ? html`<section class="card lp-card wd-results">${results.map(([wid, r]) => {
         const w = data.content.byId.get(wid);
-        return html`<div class="wd-res"><span class="${r.correct ? 'ok' : 'bad'}">${raw(r.correct ? CHECK : CROSS)}<span lang="${lang}">${w?.word}</span></span>
+        // v8: a word still to be asked (the current card, or coming again later) shows its English, not the answer
+        const pending = (wid === id && !cur) || R.queue.slice(R.i + 1).includes(wid);
+        return html`<div class="wd-res"><span class="${r.correct ? 'ok' : 'bad'}">${raw(r.correct ? CHECK : CROSS)}${pending ? html`<span class="muted">“${w?.meaning}” <span class="small">· answer hidden</span></span>` : html`<span lang="${lang}">${w?.word}</span>`}</span>
           <span class="small muted">${r.correct ? (r.retry ? 'got it the second time' : 'easy · back tomorrow') : R.retried.includes(wid) && !R.queue.slice(R.i + 1).includes(wid) ? 'stays in Review today' : 'again at the end'}</span></div>`;
       })}</section>` : ''}`;
   }
