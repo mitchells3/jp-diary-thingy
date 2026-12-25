@@ -3,12 +3,26 @@
 // and, when PICTURES is empty or a scene has too few photos, by the app AT RUN TIME (the Commons API sends CORS
 // headers when origin=* is set, so the learner's browser can ask it directly).
 //
-// Rules (same as the build tool): only CC0 / public domain / CC BY / CC BY-SA; JPEG/PNG; at least 800px wide;
-// landscape-ish; no files flagged with personality-rights restrictions; no titles/descriptions that say the photo is a
+// Rules (same as the build tool): only CC0 / public domain / CC BY / CC BY-SA; JPEG/PNG; original at least 800px wide;
+// landscape-ish (no thin panoramas); no files flagged with personality-rights restrictions; no titles/descriptions that say the photo is a
 // portrait/selfie/headshot. Every picture keeps licence, author (plain text) and its Commons file page for attribution.
 
 export const COMMONS_API = 'https://commons.wikimedia.org/w/api.php';
 export const THUMB_WIDTH = 800;
+// Thumbnails: Commons now serves them from thumb.wikimedia.org (older answers: upload.wikimedia.org/…/thumb/…) and snaps
+// the width to its own steps (asking 800 gives e.g. 960px-…); originals ≤ the asked width come back unscaled from
+// upload.wikimedia.org. Accept whichever the API returns.
+export const THUMB_HOST_RE = /^https:\/\/(upload|thumb)\.wikimedia\.org\//;
+export const MIN_WIDTH = 800;
+
+/** thumburl as returned, minus Wikimedia's utm_* tracking parameters. Null if it isn't a Wikimedia media host. */
+export function cleanThumb(url) {
+  if (typeof url !== 'string' || !THUMB_HOST_RE.test(url)) return null;
+  const q = url.indexOf('?');
+  if (q < 0) return url;
+  const kept = url.slice(q + 1).split('&').filter((kv) => kv && !/^utm_/i.test(kv));
+  return url.slice(0, q) + (kept.length ? '?' + kept.join('&') : '');
+}
 export const LICENCE_RE = /^(CC0( 1\.0)?|Public domain|PD|CC BY(-SA)? \d\.\d( [A-Za-z-]+)?)$/i;
 
 /** Normalise extmetadata.LicenseShortName ("CC BY-SA 4.0", "Public domain", "CC0", "PD-self" …) → string or null. */
@@ -62,7 +76,10 @@ export function titlesUrl(titles) {
   return `${COMMONS_API}?action=query&titles=${encodeURIComponent(titles.join('|'))}&${COMMON}`;
 }
 
-const BAD_WORDS = /\b(portrait|selfie|headshot|close[- ]?up of (a )?(man|woman|girl|boy)|nude|naked|accident|funeral|protest|demonstration|police|logo|map|diagram|poster|advert|timetable|signboard|drawing|painting|ukiyo|woodblock|illustration|scan|postcard)\b/i;
+const BAD_WORDS = /\b(portrait|selfie|headshot|military|soldiers?|sailors?|navy|JMSDF|JGSDF|JASDF|army|earthquake|tsunami|typhoon|flood(ing|ed)?|disaster|close[- ]?up of (a )?(man|woman|girl|boy)|nude|naked|accident|funeral|protest|demonstration|police|logo|map|diagram|poster|advert|timetable|signboard|drawing|painting|ukiyo|woodblock|illustration|scan|postcard)\b/i;
+
+// Search results include look-alike scenes from elsewhere (a Taipei 7-Eleven, a Lawson in Hawaii…).
+const NOT_JAPAN = /\b(Taipei|Taiwan|Taichung|Kaohsiung|Korea|Seoul|Busan|China|Beijing|Shanghai|Hong Kong|Macau|Singapore|Bangkok|Thailand|Hawaii|Waikiki|Honolulu|California|USA|Costa Mesa|Paris|France|London|Germany|Philippines|Manila|Vietnam|Indonesia|Jakarta|Australia|NSW|Dublin|Ireland|Russia)\b|台北|台灣|台湾|臺灣|韓国|香港|中国/i;
 
 /**
  * One API page (formatversion=2) → candidate pictures that pass every rule, as
@@ -81,17 +98,19 @@ export function pagesToCandidates(json, dropped = []) {
     const licence = normaliseLicence(md.LicenseShortName?.value);
     if (!isAllowedLicence(licence)) { why(`licence ${md.LicenseShortName?.value ?? '?'}`); continue; }
     if (!/^image\/(jpeg|png)$/.test(ii.mime || '')) { why(`mime ${ii.mime}`); continue; }
-    if (!(ii.width >= 1000) || !(ii.width >= ii.height * 1.1)) { why(`size ${ii.width}x${ii.height}`); continue; }
-    if (!ii.thumburl || !/^https:\/\/upload\.wikimedia\.org\//.test(ii.thumburl)) { why('no thumb'); continue; }
+    if (!(ii.width >= MIN_WIDTH) || !(ii.width >= ii.height * 1.1) || ii.width > ii.height * 2.4) /* landscape, no panoramas */ { why(`size ${ii.width}x${ii.height}`); continue; }
+    const thumb = cleanThumb(ii.thumburl);
+    if (!thumb) { why('no thumb'); continue; }
     const restrictions = stripHtml(md.Restrictions?.value);
     if (/personality/i.test(restrictions)) { why('personality rights'); continue; }
     const desc = stripHtml(md.ImageDescription?.value).slice(0, 300);
     const cats = stripHtml(md.Categories?.value);
     if (BAD_WORDS.test(title) || BAD_WORDS.test(desc) || /\b(portrait|nude|logo)/i.test(cats)) { why('content words'); continue; }
+    if (NOT_JAPAN.test(title) || NOT_JAPAN.test(desc)) { why('not Japan'); continue; }
     const author = (stripHtml(md.Artist?.value) || stripHtml(md.Credit?.value) || 'Unknown author').slice(0, 120);
     const c = {
       file: title,
-      thumb: ii.thumburl,
+      thumb,
       page: ii.descriptionurl || filePageUrl(title),
       licence,
       author,
@@ -109,7 +128,9 @@ export function pagesToCandidates(json, dropped = []) {
 export async function fetchJson(url) {
   const r = await fetch(url, { headers: { 'Api-User-Agent': 'HanashiNikki/1.0 (personal study app)' } });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
+  const j = await r.json();
+  if (j?.error) throw new Error(`API ${j.error.code}`); // e.g. cirrussearch-too-busy-error: try the next source
+  return j;
 }
 
 /**
