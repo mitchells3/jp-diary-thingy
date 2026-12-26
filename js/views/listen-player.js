@@ -186,7 +186,8 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
   // ---------- layout: top · player (built once, never re-rendered) · stage · foot ----------
   root.innerHTML = String(html`<div class="lp-top" data-top></div><div data-bar></div>
     <section class="card lsn-player" aria-label="YouTube video">
-      <div class="yt-box"><div class="yt-frame" data-yt></div><div class="lsn-cc" data-cctext lang="ja" hidden></div></div>
+      <div class="yt-box"><div class="yt-frame" data-yt></div></div>
+      <div class="lsn-cc" data-cctext lang="ja" aria-live="off" hidden></div>
       <div class="lsn-controls">
         <button type="button" class="btn btn-secondary btn-small" data-playclip>${raw(PLAY)} Play clip</button>
         <button type="button" class="icon-btn lsn-back5" data-back5 aria-label="Back 5 seconds">${raw(BACK5)}</button>

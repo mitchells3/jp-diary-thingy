@@ -133,7 +133,32 @@ export function localAnswerMatch(answer, accept) {
     .flatMap((x) => String(x ?? '').split(/[/／]/))
     .map(normaliseAnswer)
     .filter(Boolean);
-  return list.includes(a);
+  return list.includes(a) || list.some((b) => kanjiKanaMatch(a, b));
+}
+
+const KANJI_RUN = /[\u3400-\u9fff々]+/g;
+const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Pattern for `t` where each kanji run may also be written as 1–3 kana per kanji (飯 ⇄ はん, 食 ⇄ た). */
+function flexPattern(t) {
+  let out = '', last = 0;
+  for (const m of t.matchAll(KANJI_RUN)) {
+    out += esc(t.slice(last, m.index)) + `(?:${esc(m[0])}|[ぁ-んー]{1,${m[0].length * 3}})`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(t.slice(last));
+}
+/**
+ * Pure. Same sentence written with different kanji/kana choices (晩ご飯 / 晩ごはん, 食べる / たべる)?
+ * Each side's kanji may stand for kana on the other side; all kana around them (particles, okurigana) must match
+ * exactly, so a wrong particle or ending still fails. Needs at least 2 kana in common so a lone kanji can't match anything.
+ */
+export function kanjiKanaMatch(a, b) {
+  if (!a || !b || a === b) return a === b && !!a;
+  const kanaA = a.replace(KANJI_RUN, ''), kanaB = b.replace(KANJI_RUN, '');
+  if (Math.min(kanaA.length, kanaB.length) < 2) return false;
+  try {
+    return new RegExp(`^${flexPattern(a)}$`).test(b) || new RegExp(`^${flexPattern(b)}$`).test(a);
+  } catch { return false; }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
