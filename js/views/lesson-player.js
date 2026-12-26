@@ -792,6 +792,13 @@ export async function renderGrammar(root, app, id) {
       if (!ch.ans[i]) { next = 'Check your answer first'; disabled = true; }
       else if (i < ch.list.length - 1) { next = 'Next'; nextAttr = 'data-chknext'; }
     }
+    // v8: no moving on without an answer on the steps that ask for one
+    if (step === 1 && st.warm?.items?.length) {
+      const live = st.warm.items.filter((it) => app.cards.find((c) => c.id === it.cardId));
+      if (live.some((it) => !st.warm.res[it.cardId]?.revealed)) { next = 'Answer these first'; disabled = true; }
+    }
+    if (step === 2 && !st.pre?.done) { next = 'Answer first (or tap “I don’t know yet”)'; disabled = true; }
+    if (step === 6 && !st.say) { next = 'Answer first'; disabled = true; }
     if (step === 7) {
       const more = !lessonSettings(app).split && (data.plan?.words || []).some((x) => !isDoneToday(app, x.id));
       next = more ? 'Continue to words' : 'Finish';
@@ -1234,7 +1241,8 @@ export async function renderWords(root, app) {
       head = { en: sc ? `Role-play: ${sc.title}` : 'Use them', ja: sc ? 'ロールプレイ' : '使ってみよう',
         sub: html`${sc ? `Reply in ${lang === 'ko' ? 'Korean' : 'Japanese'}. ` : ''}Use ${ws.map((w, k) => html`${k ? ' and ' : ''}<b lang="${lang}">${w.word}</b>`)}.` };
       body = stepUse();
-      next = st.lock ? 'Finish' : st.use?.result ? 'Finish' : 'Skip and finish';
+      next = st.lock || st.use?.result ? 'Finish' : 'Answer first';
+      disabled = !st.lock && !st.use?.result;
     }
     root.innerHTML = String(html`${topBar({ label, pct })}
       ${head ? heading(data.mode, head) : ''}

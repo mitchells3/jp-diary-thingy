@@ -80,7 +80,7 @@ export async function lessonData(app, { rebuild = false } = {}) {
   const customIds = E.matchTopics(content.items, ls.topics);
   const vq = E.vocabQueue({ items: content.items, progress, goals: ls.goals, customIds, mistakes, sentences, date: today, goalInfo: content.goals, level: app.settings.level || 'N3' });
 
-  const sig = JSON.stringify([ls.minutes, ls.goals, ls.topics, app.lang(), app.settings.level || 'N3']);
+  const sig = JSON.stringify([ls.minutes, ls.goals, ls.topics, app.lang(), app.settings.level || 'N3', 'q2']); // q2: level-aware weak points
   const snap = app.settings.lessonPlan;
   let plan;
   // Keep the day's plan stable once the learner has engaged with it (something started or finished today);

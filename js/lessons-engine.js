@@ -273,7 +273,11 @@ export function grammarQueue({ points = [], progress = [], mistakes = [], target
     const st = prog.get(p.id)?.status;
     return st === 'known' || st === 'mastered' || known.has(p.id);
   };
-  const weakList = sorted.filter((p) => weak.has(p.id) && !skip(p)).filter((p) => {
+  // Points well below the learner's level (two+ levels, or the N5 starter track for anyone above N5) never become a
+  // full "weak point" lesson: an N3 learner's particle slip gets a Fix-it card, not a beginner lesson on を.
+  const tooEasy = (p) => !!level && !!levelRank(p.level) && (levelRank(p.level) <= levelRank(normLevel(level)) - 2
+    || (normLevel(p.level) === 'N5' && normLevel(level) !== 'N5'));
+  const weakList = sorted.filter((p) => weak.has(p.id) && !skip(p) && !tooEasy(p)).filter((p) => {
     const pr = prog.get(p.id);
     if (!pr || pr.status === 'new') return true;
     // taught already: only again if a mistake / target came after the last lesson
@@ -297,8 +301,7 @@ export function grammarQueue({ points = [], progress = [], mistakes = [], target
   }
   // New curriculum points in Tae Kim order; with a level, points two or more levels BELOW it go last ("easier review").
   // N5 starter points (level 'N5') also go last for anyone above N5 — they're the beginner track, not review material.
-  const easy = (p) => !!level && !!levelRank(p.level) && (levelRank(p.level) <= levelRank(normLevel(level)) - 2
-    || (normLevel(p.level) === 'N5' && normLevel(level) !== 'N5'));
+  const easy = tooEasy;
   const later = [];
   for (const p of sorted) {
     if (used.has(p.id) || skip(p)) continue;
@@ -362,7 +365,8 @@ export function vocabQueue({ items = [], progress = [], goals = [], customIds = 
   const out = [];
   const used = new Set();
   const gaps = vocabGaps(pool, { mistakes, sentences });
-  for (const it of pool.filter((x) => gaps.has(x.id)).sort((a, b) => gaps.get(b.id).score - gaps.get(a.id).score)) {
+  const wordTooEasy = (it) => !!level && !!levelRank(it.jlpt) && levelRank(it.jlpt) <= levelRank(normLevel(level)) - 2;
+  for (const it of pool.filter((x) => gaps.has(x.id) && !wordTooEasy(x)).sort((a, b) => gaps.get(b.id).score - gaps.get(a.id).score)) {
     used.add(it.id);
     out.push({ id: it.id, item: it, source: 'weak', reason: gaps.get(it.id).reason, goal: arr(it.goals)[0] || '' });
   }
