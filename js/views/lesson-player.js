@@ -1124,6 +1124,7 @@ export async function renderWords(root, app) {
         ${r.checked ? html`${ws.every((w) => r.used?.[w.id]) ? verdictLine(r.natural ? 'ok' : 'close', r.natural ? (ws.length > 1 ? 'Both words, natural' : 'Used it naturally') : (ws.length > 1 ? 'Both words — small fixes below' : 'Used it — small fixes below'))
             : verdictLine('close', html`Not used yet: <b lang="${lang}">${ws.filter((w) => !r.used?.[w.id]).map((w) => w.word).join('、')}</b>`)}
           ${(r.fixes || []).map((f) => verdictLine('close', html`<span lang="${lang}">${f.from} → <b>${f.to}</b></span>${f.note ? `. ${f.note}` : ''}`))}
+          ${r.better ? html`<p class="lp-better"><span class="small muted">A native would say</span><br><b lang="${lang}">${r.better}</b></p>` : ''}
           ${r.feedback ? html`<p class="small">${r.feedback}</p>` : ''}`
           : html`${r.local ? verdictLine(r.local.kind, r.local.text) : ''}${r.note ? html`<p class="small muted">${r.note}</p>` : ''}`}
         <button type="button" class="btn btn-ghost btn-small" data-useagain>Answer again</button>
@@ -1137,7 +1138,7 @@ export async function renderWords(root, app) {
     try {
       const r = await kit.ai('checkUseWords', { words: ws, scenario: sc ? { ja: sc.ja, en: sc.en } : { ja: '', en: ws.length > 1 ? 'One sentence using both words.' : 'One sentence using this word.' },
         ...(input.wavBlob ? { wavBlob: input.wavBlob, durationSec: input.durationSec } : { text: input.text }) });
-      st.use = { ...st.use, words: useWords(), result: { ...base, checked: true, heard: String(r?.heard || base.heard), used: r?.used || {}, natural: !!r?.natural,
+      st.use = { ...st.use, words: useWords(), result: { ...base, checked: true, heard: String(r?.heard || base.heard), used: r?.used || {}, natural: !!r?.natural, better: String(r?.better || ''),
         fixes: Array.isArray(r?.fixes) ? r.fixes.filter((f) => f && f.from && f.to).slice(0, 4) : [], feedback: String(r?.feedback || '') } };
     } catch (e) {
       if (e?.code === 'aborted') return;

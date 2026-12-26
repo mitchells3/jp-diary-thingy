@@ -504,7 +504,7 @@ export function buildSaidPrompt({ point, prompt, mode = 'audio', typed = '', lev
   const system = `You check a learner's free answer at the end of a grammar lesson. ${LEARNER(level)} Return one JSON object matching the schema.
 1. ${HEARD_RULE}
 2. usedPattern: did they attempt the target pattern? correct: form AND meaning right and the answer fits the question. Judge natural, everyday Japanese; do not "fix" casual-but-correct speech or natural variants.
-3. fixes: only real errors (max 3, most important first), minimal corrections.
+3. fixes: real errors AND unnatural word choices/collocations anywhere in the answer, not only in the target pattern (max 3, most important first), minimal from → to with a short note on why. Don't "fix" casual-but-correct speech.
 4. score 0-100 for this answer at ${level}: 85+ natural and correct with the pattern, 60-84 correct with small slips or without the pattern, below 60 hard to understand or wrong.
 5. feedback: ${langRule(jaRatio, level)} Be honest and kind; never invent errors or facts.`;
   const p = isObj(prompt) ? prompt : { ja: asText(prompt), en: '' };
@@ -641,8 +641,9 @@ export const USE_WORDS_SCHEMA = {
   properties: {
     heard: S('Exactly what the learner said/typed, uncorrected; "" if unclear.'),
     usedIds: { type: 'array', items: S('id of a target word the learner used correctly enough to be understood.') },
-    natural: { type: 'boolean', description: 'Would a native speaker find the answer natural for the scenario (small slips allowed)?' },
-    fixes: { type: 'array', maxItems: 3, items: FIX_ITEM },
+    natural: { type: 'boolean', description: 'Would a native speaker say the WHOLE answer this way — every word, collocation and the logic — not just the target words?' },
+    fixes: { type: 'array', maxItems: 4, items: FIX_ITEM },
+    better: S('The whole answer as a native speaker would naturally say it, same meaning and register; "" if it is already natural.'),
     feedback: S('1-3 short sentences: what worked, the most useful fix, and how an unused target word could fit.'),
   },
   required: ['heard', 'usedIds', 'natural', 'fixes', 'feedback'],
@@ -663,7 +664,11 @@ export function normaliseUseWords(raw, { words = [], typed = '', jaRatio = 0 } =
   if (!feedback) throw bad('Use-words check: no feedback');
   const said = new Set(raw.usedIds.map((x) => asText(x)));
   for (const w of items) used[w.id] = said.has(String(w.id)) || textUsesWord(heard, w);
-  return { heard, used, natural: bool(raw.natural), fixes: normaliseFixes(raw.fixes), feedback };
+  const fixes = normaliseFixes(raw.fixes);
+  let better = clip(asText(raw.better), 400).trim();
+  if (better && normaliseAnswer(better) === normaliseAnswer(heard)) better = '';
+  // a "natural" verdict with fixes is a contradiction — the fixes win
+  return { heard, used, natural: bool(raw.natural) && !fixes.length, fixes, better, feedback };
 }
 
 /**
@@ -678,9 +683,11 @@ export async function checkUseWords({ apiKey, model, words = [], scenario, wavBl
   const system = `You check a learner's answer in a vocabulary practice step: they were asked to respond to a scenario using some new words. ${LEARNER(level)} Return one JSON object matching the schema.
 1. ${HEARD_RULE}
 2. usedIds: the ids of target words they actually used (any conjugation; reading or kanji both fine) in a way that makes sense. Don't count a word they didn't say.
-3. natural: true if a native speaker would find the answer natural for the scenario (small slips allowed).
-4. fixes: only real errors (max 3), minimal corrections. Do not "fix" casual-but-correct speech.
-5. feedback: ${langRule(jaRatio, level)} Honest, kind, never invent errors or facts.`;
+3. Judge the WHOLE answer, not only the target words: every other word, adverb, collocation, particle and the order/logic of the ideas.
+   natural: true only if a native speaker would actually say it this way. A grammatical sentence with an odd word choice (an adverb or verb that doesn't collocate, e.g. an onomatopoeia that doesn't fit the verb) or an odd sequence of ideas is NOT natural.
+4. fixes: real errors AND unnatural word choices/collocations anywhere in the answer (max 4), each a minimal from → to with a short note on why (e.g. what the original word really means). Do not "fix" casual-but-correct speech, and never change a correct target word.
+5. better: if anything needed fixing, the whole answer rewritten the way a native would say it (keep their meaning and register; keep the target words); otherwise "".
+6. feedback: ${langRule(jaRatio, level)} Honest, kind, never invent errors or facts.`;
   const user = [
     `Scenario: ${clip(sc.ja, 300)}${sc.en ? ` (${clip(sc.en, 300)})` : ''}`,
     'Target words:',
