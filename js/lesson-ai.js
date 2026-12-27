@@ -725,8 +725,11 @@ export const USE_SCENARIO_SCHEMA = {
     role: { type: 'string', description: 'Who speaks to the learner, in English, 1–4 words (e.g. "Restaurant staff", "A friend").' },
     ja: { type: 'string', description: 'What that person says to the learner: one or two short, natural Japanese sentences that set up a reply using the words. Must NOT contain the target words themselves.' },
     en: { type: 'string', description: 'English translation of ja.' },
+    title: { type: 'string', description: 'Short English scene name, 2–4 words, e.g. "checking in", "ordering lunch".' },
+    together: { type: 'boolean', description: 'Would ONE natural reply really use all the words together? false if they are alternatives or clash (e.g. a polite and a casual greeting, two words for the same thing, words from unrelated situations).' },
+    use: { type: 'array', items: { type: 'string' }, description: 'When together is false: the word(s) to keep (one that fits this scene best). Otherwise all the words.' },
   },
-  required: ['role', 'ja', 'en'],
+  required: ['role', 'ja', 'en', 'title', 'together'],
 };
 
 /**
@@ -740,8 +743,10 @@ export async function writeUseScenario({ apiKey, model, words = [], goal = '', l
   const text = `A ${level} learner of Japanese must reply to someone, using ALL of these words in their reply:\n${list}\n` +
     `Goal: ${goal || 'everyday life'}. Write the line the other person says first, in a realistic situation where a natural reply uses every word ` +
     `(e.g. restaurant staff asking for an order when the words are お水 and 注文). Use the register that person would really use ` +
-    `(staff: polite keigo; friends: casual). Do not include the target words in the line. If the words can't plausibly fit one situation, ` +
-    `pick the most natural situation for the first word and make the second word fit as best you can.`;
+    `(staff: polite keigo; friends: casual). Do not include the target words in the line. First decide honestly whether one natural reply ` +
+    `would use all the words together. If not (they are alternatives like a polite and a casual greeting, mean the same thing, or belong to ` +
+    `unrelated situations), set together=false, list in "use" only the word that fits best, and write the line for that word alone. ` +
+    `Never force a learner to say two things nobody would say in one reply.`;
   const r = await run({ apiKey, model, signal, onProgress, schema: USE_SCENARIO_SCHEMA, parts: [{ text }],
     maxOutputTokens: 1024, timeoutMs: 20000, maxModels: 2, what: 'a practice scenario' });
   const d = r?.data ?? r;
@@ -750,5 +755,11 @@ export async function writeUseScenario({ apiKey, model, words = [], goal = '', l
   const en = clip(d?.en, 240).trim();
   if (!role || !ja || !en || !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}\p{Script=Hangul}]/u.test(ja)) throw bad('writeUseScenario: invalid'); // v8: + Hangul
   if (ws.some((w) => ja.includes(w.word))) throw bad('writeUseScenario: gives the word away');
-  return { role, ja, en };
+  const title = clip(d?.title, 40).trim() || role;
+  let use = ws.map((w) => w.word);
+  if (d?.together === false && ws.length > 1) {
+    const keep = (Array.isArray(d?.use) ? d.use : []).map((x) => String(x || '').trim()).filter((x) => use.includes(x));
+    use = keep.length ? keep.slice(0, 1) : use.slice(0, 1);
+  }
+  return { role, ja, en, title, use };
 }

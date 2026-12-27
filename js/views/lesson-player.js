@@ -1083,10 +1083,19 @@ export async function renderWords(root, app) {
     const R = st.r2 || { res: {} };
     const missed = st.ids.filter((x) => R.res[x] && !R.res[x].firstTry);
     const order = [...missed, ...st.ids.filter((x) => !missed.includes(x))];
-    // Only pair words from the same topic, so one situation can use both (お水 + 注文, not お水 + 約束).
+    // Only pair words from the same topic, so one situation can use both (お水 + 注文, not お水 + 約束) — and never
+    // two that clash in one reply: a polite + a casual word (안녕하세요 + 안녕), or two set phrases (greetings etc.).
+    const reg = (w) => /반말|casual|slang|タメ口|friends only/i.test(w?.meaning || '') ? 'casual' : /polite|formal|keigo|敬語|honorific|존댓말/i.test(w?.meaning || '') ? 'polite' : '';
+    const clash = (x, y) => {
+      const a = data.content.byId.get(x), b = data.content.byId.get(y);
+      const ra = reg(a), rb = reg(b);
+      if (ra && rb && ra !== rb) return true;
+      if (a?.pos === 'expression' && b?.pos === 'expression') return true;
+      return false;
+    };
     for (const a of order) {
       const ta = data.content.byId.get(a)?.topic;
-      const b = order.find((x) => x !== a && data.content.byId.get(x)?.topic === ta);
+      const b = order.find((x) => x !== a && data.content.byId.get(x)?.topic === ta && !clash(a, x));
       if (b) return [a, b];
     }
     return order.slice(0, 1);
@@ -1107,7 +1116,14 @@ export async function renderWords(root, app) {
     try {
       const ws = useWords().map((x) => data.content.byId.get(x));
       const sc = await kit.ai('writeUseScenario', { words: ws, goal: st.goal });
-      if (sc?.ja && st.use) st.use.scene = sc;
+      if (sc?.ja && st.use) {
+        st.use.scene = sc;
+        // Gemini judged the pair can't share one reply → keep only the word it fits the scene to
+        if (Array.isArray(sc.use) && sc.use.length && sc.use.length < ws.length) {
+          const keep = ws.filter((w) => sc.use.includes(w.word)).map((w) => w.id);
+          if (keep.length) st.use.words = keep;
+        }
+      }
     } catch (e) { console.warn('use scenario fell back', e?.code || e?.message || e); }
     if (st.use) delete st.use.scenePending;
     save(); if (kit.alive) paint();
@@ -1238,7 +1254,7 @@ export async function renderWords(root, app) {
       pct = st.lock ? 100 : 85;
       const ws = useWords().map((x) => data.content.byId.get(x));
       const sc = scene();
-      head = { en: sc ? `Role-play: ${sc.title}` : 'Use them', ja: sc ? 'ロールプレイ' : '使ってみよう',
+      head = { en: sc ? `Role-play: ${sc.title || sc.role || 'reply'}` : 'Use them', ja: sc ? 'ロールプレイ' : '使ってみよう',
         sub: html`${sc ? `Reply in ${lang === 'ko' ? 'Korean' : 'Japanese'}. ` : ''}Use ${ws.map((w, k) => html`${k ? ' and ' : ''}<b lang="${lang}">${w.word}</b>`)}.` };
       body = stepUse();
       next = st.lock || st.use?.result ? 'Finish' : 'Answer first';
