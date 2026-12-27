@@ -22,6 +22,32 @@ const CHUNK = 10;
 /** Only the current language's cards (app.langCards from the Hubs shell when present). */
 export const langCards = (app) => (typeof app?.langCards === 'function' ? app.langCards() : app?.cards || []);
 export const deckName = (app) => String(app?.settings?.ankiDeck || '').trim() || DEFAULT_DECK;
+
+// v8: one deck per language (+ optional extra decks by card type or source).
+export const DEFAULT_LANG_DECKS = { ja: DEFAULT_DECK, ko: '말하기 일기 Hanashi Nikki · 한국어' };
+export const cleanDeck = (v) => String(v || '').replace(/[\t\r\n"]/g, ' ').trim();
+/** The language's main deck. Japanese keeps the old single "Deck" setting so existing setups don't move. */
+export function langDeck(app, lang = 'ja') {
+  const map = app?.settings?.ankiDecks || {};
+  const set = cleanDeck(map[lang]);
+  if (set) return set;
+  if (lang === 'ja') return deckName(app);
+  return DEFAULT_LANG_DECKS[lang] || `${DEFAULT_DECK} · ${lang}`;
+}
+/** What a rule can match: card type, or where the card came from. */
+export const DECK_RULE_KINDS = { vocab: 'Word cards', grammar: 'Grammar cards', correction: 'Corrections (fix-it)', listen: 'Listening cards' };
+export const DECK_RULE_SOURCES = { diary: 'From my diary', practice: 'From practice', lesson: 'From lessons', listening: 'From listening clips', reading: 'From reading', song: 'From songs', pictures: 'From picture talk', howsay: 'From “How do I say…?”', exam: 'From exam mode' };
+/** Deck for one card: the first matching extra-deck rule for its language, else the language deck. Pure. */
+export function deckFor(card, app) {
+  const lang = card?.lang || 'ja';
+  const src = cardSource(card, app);
+  for (const r of app?.settings?.ankiDeckRules || []) {
+    const deck = cleanDeck(r?.deck);
+    if (!deck || (r.lang && r.lang !== lang)) continue;
+    if (r.match === `kind:${card?.kind || 'vocab'}` || r.match === `source:${src}`) return deck;
+  }
+  return langDeck(app, lang);
+}
 export const ankiUrl = (app) => String(app?.settings?.ankiConnectUrl || '').trim().replace(/\/+$/, '') || DEFAULT_ANKI_URL;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -43,8 +69,8 @@ export function cardSource(card, app) {
   const id = card?.sourceEntryId;
   if (id && /^lesson:/.test(String(id))) return 'lesson';
   // v6/v7 sources: listening clips, graded reads, songs, picture talk (otherwise they'd be tagged "diary")
-  const pre = id ? (String(id).match(/^(listen|read|song|pic|howsay):/) || [])[1] : null;
-  if (pre) return { listen: 'listening', read: 'reading', song: 'song', pic: 'pictures', howsay: 'howsay' }[pre];
+  const pre = id ? (String(id).match(/^(listen|read|song|pic|howsay|exam):/) || [])[1] : null;
+  if (pre) return { listen: 'listening', read: 'reading', song: 'song', pic: 'pictures', howsay: 'howsay', exam: 'exam' }[pre];
   if (id && (app?.sessions || []).some((s) => s.id === id)) return 'practice';
   if (id && /^s-|^sess/i.test(String(id))) return 'practice';
   return 'diary';
@@ -83,13 +109,17 @@ export function selectCards(cards, { onlyNew = true, target = 'file', lang = nul
  * The import file text. Columns Front, Back, Note, Tags. With Anki's built-in "Basic" note type the Note column
  * isn't mapped by default, so the note is also appended (small, grey) under the Back so nothing is lost.
  */
-export function buildAnkiFile(cards, app, { deck = deckName(app) } = {}) {
-  const lines = ['#separator:tab', '#html:true', '#columns:Front\tBack\tNote\tTags', `#deck:${String(deck).replace(/[\t\r\n]/g, ' ')}`, '#tags column:4'];
-  for (const c of cards) {
+export function buildAnkiFile(cards, app, { deck = null } = {}) {
+  // One deck → a #deck header; several (per language / extra decks) → a Deck column Anki reads (2.1.55+).
+  const decks = cards.map((c) => cleanDeck(deck) || deckFor(c, app));
+  const many = new Set(decks).size > 1;
+  const lines = ['#separator:tab', '#html:true', many ? '#columns:Front\tBack\tNote\tTags\tDeck' : '#columns:Front\tBack\tNote\tTags',
+    ...(many ? ['#deck column:5'] : [`#deck:${decks[0] || langDeck(app, currentLang(app))}`]), '#tags column:4'];
+  cards.forEach((c, i) => {
     const f = noteFields(c);
     const back = f.Note ? `${f.Back}<br><br><span style="color:#888;font-size:85%">${f.Note}</span>` : f.Back;
-    lines.push([f.Front, back, f.Note, cardTags(c, app).join(' ')].join('\t'));
-  }
+    lines.push([f.Front, back, f.Note, cardTags(c, app).join(' '), ...(many ? [decks[i]] : [])].join('\t'));
+  });
   return `${lines.join('\n')}\n`;
 }
 
@@ -300,14 +330,16 @@ export function wavBase64(samples, sampleRate, bytesToBase64) {
 export async function sendToAnki(app, { onlyNew = true, withAudio = false, onProgress, fetchImpl = globalThis.fetch, loadTTS, mobile, permissionQuery } = {}) {
   const opts = { fetchImpl, permissionQuery };
   const url = ankiUrl(app);
-  const deck = deckName(app);
   const cards = selectCards(langCards(app), { onlyNew, target: 'anki', lang: currentLang(app) });
   const dirty = dirtyCards(langCards(app), currentLang(app));
   const out = { added: 0, updated: 0, skipped: 0, failed: 0, audio: 0, audioStopped: null, errors: [], total: cards.length + dirty.length };
   const status = await ankiConnectStatus(app, { fetchImpl, permissionQuery, ...(mobile === undefined ? {} : { mobile }) });
   if (!status.ok) throw new AnkiError(status.error, status.message);
   if (!cards.length && !dirty.length) return out;
-  await ensureModelAndDeck(url, deck, opts);
+  const deckOf = new Map(cards.map((c) => [c.id, deckFor(c, app)]));
+  const allDecks = [...new Set(deckOf.values())];
+  if (allDecks.length) for (const d of allDecks) await ensureModelAndDeck(url, d, opts);
+  else await ensureModelAndDeck(url, langDeck(app, currentLang(app)), opts);
 
   // Cards already in Anki that were fixed in the app (e.g. the front showed the answer): update them in place.
   const upd = [];
@@ -338,10 +370,13 @@ export async function sendToAnki(app, { onlyNew = true, withAudio = false, onPro
 
   for (let i = 0; i < cards.length; i += CHUNK) {
     const chunk = cards.slice(i, i + CHUNK);
-    const notes = chunk.map((c) => ({
-      deckName: deck, modelName: MODEL_NAME, fields: noteFields(c), tags: cardTags(c, app),
-      options: { allowDuplicate: false, duplicateScope: 'deck', duplicateScopeOptions: { deckName: deck, checkChildren: false } },
-    }));
+    const notes = chunk.map((c) => {
+      const deck = deckOf.get(c.id);
+      return {
+        deckName: deck, modelName: MODEL_NAME, fields: noteFields(c), tags: cardTags(c, app),
+        options: { allowDuplicate: false, duplicateScope: 'deck', duplicateScopeOptions: { deckName: deck, checkChildren: false } },
+      };
+    });
     // Which ones can be added (duplicates are skipped before spending a voice request on them).
     let can = null;
     try {

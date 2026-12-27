@@ -106,8 +106,22 @@ export async function render(root, app) {
       <p class="muted small">Send the flashcards Gemini makes from your entries and practice into Anki. ${total} card${total === 1 ? '' : 's'} · ${newForAnki} not in Anki yet.</p>
       <label class="check small rv-anki-toggle"><input type="checkbox" data-reviewinanki ${ankiReviewOn(s) ? 'checked' : ''}>
         <span><b>Review in Anki</b> — cards already in Anki leave the in-app Review and its counts (${anki.langCards(app).filter(isInAnki).length} now). New cards are still reviewed here until you send them. <span class="muted">They stay in Browse, tagged “in Anki”.</span></span></label>
-      <label class="field"><span>Deck</span>
-        <input class="input" type="text" value="${s.ankiDeck || anki.DEFAULT_DECK}" placeholder="${anki.DEFAULT_DECK}" data-ankideck autocomplete="off" spellcheck="false"></label>
+      <fieldset class="anki-decks"><legend class="small"><b>Decks</b> <span class="muted">— one per language</span></legend>
+        ${Object.entries(LANGS).map(([id, l]) => html`<label class="field"><span>${l.en} <span lang="${id}">${l.name}</span></span>
+          <input class="input" type="text" value="${anki.langDeck(app, id)}" placeholder="${anki.DEFAULT_LANG_DECKS[id] || ''}" data-ankilangdeck="${id}" autocomplete="off" spellcheck="false"></label>`)}
+        <details class="anki-rules" ${(s.ankiDeckRules || []).length ? raw('open') : ''}><summary class="small">Extra decks (optional)</summary>
+          <p class="small muted">Send some cards to their own deck — e.g. grammar cards or listening cards. The first matching rule wins; everything else goes to the language deck. Use <b>::</b> for a subdeck (<span lang="ja">話し日記::文法</span>).</p>
+          ${(s.ankiDeckRules || []).map((r, i) => html`<div class="anki-rule" data-rule="${i}">
+            <select class="input" data-rulelang aria-label="Language"><option value="" ${!r.lang ? raw('selected') : ''}>Any language</option>
+              ${Object.entries(LANGS).map(([id, l]) => html`<option value="${id}" ${r.lang === id ? raw('selected') : ''}>${l.en}</option>`)}</select>
+            <select class="input" data-rulematch aria-label="Which cards">
+              <optgroup label="Card type">${Object.entries(anki.DECK_RULE_KINDS).map(([k, lbl]) => html`<option value="kind:${k}" ${r.match === `kind:${k}` ? raw('selected') : ''}>${lbl}</option>`)}</optgroup>
+              <optgroup label="Where it came from">${Object.entries(anki.DECK_RULE_SOURCES).map(([k, lbl]) => html`<option value="source:${k}" ${r.match === `source:${k}` ? raw('selected') : ''}>${lbl}</option>`)}</optgroup></select>
+            <input class="input" type="text" value="${r.deck || ''}" placeholder="Deck name" data-ruledeck aria-label="Deck name" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn btn-ghost btn-small" data-ruledel aria-label="Remove this rule">✕</button></div>`)}
+          <button type="button" class="btn btn-secondary btn-small" data-ruleadd>＋ Add an extra deck</button>
+          <p class="small muted">Cards already in Anki stay where they are; rules apply to cards sent from now on.</p>
+        </details></fieldset>
       ${mobile ? '' : html`
         <label class="check small"><input type="checkbox" data-ankiaudio ${s.apiKey ? 'checked' : 'disabled'}> <span>Add the natural voice to each card ${s.apiKey ? html`<span class="muted">(uses your Gemini voice allowance; stops adding audio if the limit is reached)</span>` : html`<span class="muted">(needs a Gemini key)</span>`}</span></label>
         <button class="btn btn-primary btn-wide" data-ankisend ${ankiBusy ? 'disabled' : ''}>${ankiBusy ? 'Sending…' : (newForAnki || toUpdate) ? `Send to Anki${newForAnki ? ` · ${newForAnki} new` : ''}${toUpdate ? ` · ${toUpdate} to update` : ''}` : 'Send new cards to Anki'}</button>`}
@@ -328,6 +342,19 @@ export async function render(root, app) {
     if (jump) { ev.preventDefault(); root.querySelector(jump.getAttribute('href'))?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     const b = ev.target.closest('button');
     if (!b) return;
+    if (b.matches('[data-ruleadd]')) {
+      const lang = currentLang(app);
+      const base = anki.langDeck(app, lang);
+      await app.setSetting('ankiDeckRules', [...(app.settings.ankiDeckRules || []), { lang, match: 'kind:grammar', deck: `${base}::Grammar` }]);
+      const card = root.querySelector('[data-anki-card]'); if (card) card.innerHTML = String(ankiCard());
+      return;
+    }
+    if (b.matches('[data-ruledel]')) {
+      const i = Number(b.closest('[data-rule]')?.dataset.rule);
+      await app.setSetting('ankiDeckRules', (app.settings.ankiDeckRules || []).filter((_, k) => k !== i));
+      const card = root.querySelector('[data-anki-card]'); if (card) card.innerHTML = String(ankiCard());
+      return;
+    }
     if (b.matches('[data-toggle]')) {
       const inp = root.querySelector('[data-key]');
       const show = inp.type === 'password';
@@ -533,10 +560,29 @@ export async function render(root, app) {
     }
     else if (t.matches('[data-ttsvoice]')) await app.setSetting('ttsVoice', t.value);
     else if (t.matches('[data-rate]')) await app.setSetting('ttsRate', Number(t.value));
-    else if (t.matches('[data-ankideck]')) {
-      const v = t.value.trim().replace(/[\t\r\n"]/g, ' ') || anki.DEFAULT_DECK;
-      await app.setSetting('ankiDeck', v); t.value = v;
-      app.toast(`Anki deck: ${v}`);
+    else if (t.matches('[data-ankilangdeck]')) {
+      const id = t.dataset.ankilangdeck;
+      const v = anki.cleanDeck(t.value) || anki.DEFAULT_LANG_DECKS[id] || anki.DEFAULT_DECK;
+      await app.setSetting('ankiDecks', { ...(app.settings.ankiDecks || {}), [id]: v });
+      if (id === 'ja') await app.setSetting('ankiDeck', v); // the old single setting stays in step
+      t.value = v;
+      app.toast(`${LANGS[id]?.en || id} cards → Anki deck “${v}”`);
+    }
+    else if (t.closest('[data-rule]') && t.matches('[data-rulelang], [data-rulematch], [data-ruledeck]')) {
+      const i = Number(t.closest('[data-rule]').dataset.rule);
+      const rules = (app.settings.ankiDeckRules || []).map((r) => ({ ...r }));
+      if (!rules[i]) return;
+      if (t.matches('[data-rulelang]')) rules[i].lang = t.value;
+      else if (t.matches('[data-rulematch]')) {
+        // a suggested name (base::Suffix) follows the choice; a name the learner typed is left alone
+        const SUF = { 'kind:vocab': 'Words', 'kind:grammar': 'Grammar', 'kind:correction': 'Fix-it', 'kind:listen': 'Listening', 'source:diary': 'Diary', 'source:practice': 'Practice', 'source:lesson': 'Lessons', 'source:listening': 'Listening', 'source:reading': 'Reading', 'source:song': 'Songs', 'source:pictures': 'Pictures', 'source:howsay': 'How do I say', 'source:exam': 'Exam' };
+        const base = anki.langDeck(app, rules[i].lang || currentLang(app));
+        const wasAuto = Object.values(SUF).some((x) => rules[i].deck === `${base}::${x}`);
+        rules[i].match = t.value;
+        if (wasAuto && SUF[t.value]) { rules[i].deck = `${base}::${SUF[t.value]}`; const d = t.closest('[data-rule]').querySelector('[data-ruledeck]'); if (d) d.value = rules[i].deck; }
+      }
+      else { rules[i].deck = anki.cleanDeck(t.value); t.value = rules[i].deck; }
+      await app.setSetting('ankiDeckRules', rules);
     }
     else if (t.matches('[data-lang]')) {
       const l = LANGS[t.value];

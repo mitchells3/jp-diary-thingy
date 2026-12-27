@@ -42,3 +42,14 @@
 /* Listen: continue an unfinished clip */
 .lsn-continue { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; border-left: 4px solid var(--accent); }
 .lsn-continue svg { flex: none; color: var(--accent); }
+
+/* v8: Anki decks per language + extra-deck rules */
+.anki-decks { border: 0; padding: 0; margin: .5rem 0; }
+.anki-decks legend { margin-bottom: .25rem; }
+.anki-rule { display: grid; grid-template-columns: 1fr 1.4fr 1.4fr auto; gap: .4rem; align-items: center; margin: .4rem 0; }
+@media (max-width: 520px) {
+  .anki-rule { grid-template-columns: 1fr 1fr auto; padding-bottom: .5rem; border-bottom: 1px solid var(--rule, rgba(127,127,127,.25)); }
+  .anki-rule [data-ruledeck] { grid-column: 1 / -1; grid-row: 2; }
+  .anki-rule [data-ruledel] { grid-column: 3; grid-row: 1; }
+}
+.anki-rule [data-ruledel] { width: auto; min-width: 2.4rem; padding: .3rem .6rem; }

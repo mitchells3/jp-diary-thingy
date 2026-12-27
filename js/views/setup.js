@@ -228,7 +228,7 @@ export async function runChecks(app, deps = {}, onUpdate = () => {}) {
 export async function checkAnki(app, deps = {}) {
   let st;
   try { st = await (deps.ankiConnectStatus || (await import('../anki.js')).ankiConnectStatus)(app); } catch (e) { st = { ok: false, error: 'anki', message: String(e?.message || e) }; }
-  if (st.ok) return { state: 'ok', detail: `Connected · AnkiConnect v${st.version}. Deck: ${app.settings?.ankiDeck || '話し日記 Hanashi Nikki'}.`, action: 'ankicheck' };
+  if (st.ok) return { state: 'ok', detail: `Connected · AnkiConnect v${st.version}. Deck: ${app.settings?.ankiDecks?.[app.lang?.() || 'ja'] || app.settings?.ankiDeck || '話し日記 Hanashi Nikki'}.`, action: 'ankicheck' };
   return { state: 'warn', detail: st.error === 'not_running' ? 'Optional · Anki isn’t open (fine if you don’t use direct send).' : `Optional · ${st.message}`, fix: st.fix || 'See Settings → Anki for setup help.', action: st.error === 'cors' || st.error === 'anki_denied' || st.error === 'local_network' ? 'ankihelp' : 'ankicheck' };
 }
 

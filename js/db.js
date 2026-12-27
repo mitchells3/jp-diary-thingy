@@ -73,6 +73,8 @@ export const DEFAULT_SETTINGS = {
   lastAutoBackupAt: null,
   backupNudgeDismissedAt: null,
   ankiDeck: '話し日記 Hanashi Nikki',
+  ankiDecks: {}, // v8: { ja, ko } deck per language (ja falls back to ankiDeck)
+  ankiDeckRules: [], // v8: [{ lang, match: 'kind:grammar'|'source:listening'…, deck }]
   ankiConnectUrl: 'http://127.0.0.1:8765',
   ankiLastSyncAt: null,
   // v4: 授業 lessons (js/lessons-engine.js LESSON_DEFAULTS)
