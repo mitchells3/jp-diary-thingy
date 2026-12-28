@@ -248,6 +248,7 @@ export async function render(root, app, param) {
             : x.source === 'comeback' ? html`<span class="ls-why ls-why-back" data-comeback>Comes back · ${x.reason}</span>`
             : html`<span class="ls-why">${/^Easier/.test(x.reason || '') ? x.reason : lang === 'ko' ? 'Next on the beginner path' : html`Next in Tae Kim order${x.point.level ? ` · ${x.point.level}` : ''}`}</span>`}
           ${r ? html`<span class="ls-resume small">Paused at step ${r.step} of 7</span>` : ''}
+          ${done ? '' : html`<button type="button" class="ls-known small" data-known="${x.id}" aria-label="I already know ${x.point.title} — skip it">✓ I already know this</button>`}
         </div></div>`;
     });
     const wDone = plan.words.length && plan.words.every((x) => isDoneToday(app, x.id));
@@ -308,6 +309,21 @@ export async function render(root, app, param) {
   }
   const repaint = () => { paint().catch((e) => { console.error(e); }); };
   root.addEventListener('click', async (ev) => {
+    const k = ev.target.closest('[data-known]');
+    if (k && root.contains(k) && !k.disabled) {
+      k.disabled = true;
+      const id = k.dataset.known;
+      try {
+        const lang = app.lang();
+        await app.saveProgress(E.progressAfter(app.getProgress(id), { id, kind: 'grammar', lang, source: 'known', status: 'known', finished: false }));
+        if (app.settings.lessonResume?.grammar?.id === id) await app.setSetting('lessonResume', { ...app.settings.lessonResume, grammar: null });
+        await dropFromPlan(app, id);
+        if (!alive) return;
+        app.toast('Marked as known — the next point takes its place. Undo any time in Lesson settings → Mark what you already know.');
+        repaint();
+      } catch (e) { console.warn('mark known failed', e); k.disabled = false; app.toast('Couldn’t mark it — try again.'); }
+      return;
+    }
     const b = ev.target.closest('[data-more]');
     if (!b || !root.contains(b) || b.disabled) return;
     b.disabled = true;
