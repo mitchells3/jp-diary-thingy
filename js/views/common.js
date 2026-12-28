@@ -1,4 +1,5 @@
 // common.js — shared view fragments.
+import { findFixCard, strengthenCard, selfFixCardSpec } from '../feedback.js';
 import { html, formatTime, formatDuration, averageScore, isQualifying, formatDateJa } from '../util.js';
 
 export const STATUS_LABEL = {
@@ -32,4 +33,24 @@ export function entryItem(entry, minSeconds, { showDate = false } = {}) {
 
 export function emptyState(title, body) {
   return html`<div class="empty"><p class="empty-title">${title}</p><p class="muted">${body}</p></div>`;
+}
+
+/** A diary fix the learner couldn't produce: bring its existing card back now, or make a fix-it card. */
+export async function addFixCard(app, entry, c) {
+  const ex = findFixCard(app.cards, c);
+  if (ex) {
+    const next = strengthenCard(ex);
+    await app.db.putCards([next]);
+    const i = app.cards.findIndex((x) => x.id === ex.id); if (i >= 0) app.cards[i] = next;
+    app.emit('cards');
+    return;
+  }
+  const sentence = entry.analysis?.transcript?.[Number(c?.sentenceIndex)]?.text || '';
+  const made = await app.addLessonCards([selfFixCardSpec(c, sentence)], entry.id);
+  if (made?.length) { // not a lesson card: it comes from the diary
+    const fixed = made.map((x) => ({ ...x, lessonId: null, selfFix: true }));
+    await app.db.putCards(fixed);
+    for (const f of fixed) { const i = app.cards.findIndex((x) => x.id === f.id); if (i >= 0) app.cards[i] = f; }
+    app.emit('cards');
+  }
 }

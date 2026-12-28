@@ -5,13 +5,14 @@ import { html, raw, formatDateJa, formatTime, formatDuration, round, averageScor
 import { captureFocus, playPitchMelody } from '../a11y.js';
 import { contourChart } from '../charts.js';
 import { icons } from './icons.js';
-import { statusPill } from './common.js';
+import { statusPill, addFixCard } from './common.js';
+import { retellReady, summariseTake } from '../retell.js';
 import { createRepeatHost, splitSentences, stopAllRepeats } from '../repeat.js';
 import { contrastForNote } from '../content/ja-pairs.js';
 import { createTutorHost, diffRows, severityTag } from './tutor.js';
 import { chunkDiff, attachCorrections, correctionSpans, rankPronunciation, inferSeverity, SEVERITY_LABEL,
-  feedbackPrefs, selectTryFirst, tryFirstActive, selfFixKey, selfFixSummary, localSelfFix, recordSelfFix, selfFixCardSpec,
-  findFixCard, strengthenCard, focusKeys, narrowCorrections, noteKey, noteConfidence, splitFlagged } from '../feedback.js';
+  feedbackPrefs, selectTryFirst, tryFirstActive, selfFixKey, selfFixSummary, localSelfFix, recordSelfFix,
+  focusKeys, narrowCorrections, noteKey, noteConfidence, splitFlagged } from '../feedback.js';
 import { prefsPanel, bindPrefs } from './feedback-prefs.js';
 import { teacherCommentsSection } from '../share.js'; // v8 Tracks: teacher comments
 
@@ -262,6 +263,13 @@ export async function render(root, app, id) {
     const sum = selfFixSummary(entry, tf);
     return { prefs, shown, hidden: nar.hidden, tf: new Set(tf), sum, pending: new Set(active ? sum.pending : []) };
   }
+  /** もう一回: once the fixes have been seen, tell the whole story again (js/views/retell.js). */
+  function retellCard() {
+    if (!retellReady(entry)) return '';
+    const last = (entry.retells || []).at(-1);
+    return html`<section class="card nudge" data-retell><p><b>${last ? (last.checkedAt ? summariseTake(last).line : 'Your new take is saved') : 'Now tell it again'}</b>${last ? '' : ' — the whole story, from a few cue words. You’ll see which fixes landed.'}</p>
+      <a class="btn btn-primary" href="#/retell/${encodeURIComponent(entry.id)}">${last ? 'See your takes' : 'Tell it again (≈3 min)'}</a></section>`;
+  }
   const repeatSlot = (c) => (c?.corrected && String(c.corrected).trim()
     ? raw(repeats.slot(`c:${(entry.analysis?.corrections || []).indexOf(c)}:${c.corrected}`, { ja: c.corrected })) : '');
   function rewritePractice(text) {
@@ -365,23 +373,6 @@ export async function render(root, app, id) {
   // ---------- try it first: checking ----------
   const corrAt = (ci) => entry.analysis?.corrections?.[ci];
   const sentenceOf = (c) => entry.analysis?.transcript?.[Number(c?.sentenceIndex)]?.text || '';
-  async function addFixCard(c) {
-    const ex = findFixCard(app.cards, c);
-    if (ex) {
-      const next = strengthenCard(ex);
-      await app.db.putCards([next]);
-      const i = app.cards.findIndex((x) => x.id === ex.id); if (i >= 0) app.cards[i] = next;
-      app.emit('cards');
-      return;
-    }
-    const made = await app.addLessonCards([selfFixCardSpec(c, sentenceOf(c))], entry.id);
-    if (made?.length) { // not a lesson card: it comes from the diary
-      const fixed = made.map((x) => ({ ...x, lessonId: null, selfFix: true }));
-      await app.db.putCards(fixed);
-      for (const f of fixed) { const i = app.cards.findIndex((x) => x.id === f.id); if (i >= 0) app.cards[i] = f; }
-      app.emit('cards');
-    }
-  }
   async function applyVerdict(ci, v) {
     const c = corrAt(ci);
     if (!c) return;
@@ -389,7 +380,7 @@ export async function render(root, app, id) {
     SFX?.play(v.verdict === 'right' ? 'correct' : v.verdict === 'close' ? 'close' : 'wrong', { app });
     const prevFirst = entry.selfFix?.items?.[selfFixKey(c)]?.firstVerdict;
     const selfFix = recordSelfFix(entry.selfFix, c, v);
-    try { if (v.verdict !== 'right' && prevFirst == null) await addFixCard(c); } catch (e) { console.warn('self-fix card failed', e); }
+    try { if (v.verdict !== 'right' && prevFirst == null) await addFixCard(app, entry, c); } catch (e) { console.warn('self-fix card failed', e); }
     const next = await app.patchEntry(entry.id, { selfFix }); // emits 'entry' → repaint
     if (next) entry = next; else paint();
   }
@@ -557,7 +548,7 @@ export async function render(root, app, id) {
     ${transcript}
     ${P?.pending.size ? html`<section class="card tf-locked" data-tflocked><p><b>The natural version is waiting.</b> It shows the fixes, so it opens once you’ve tried
       ${P.pending.size === 1 ? 'the last highlighted error' : `the ${P.pending.size} highlighted errors`} above.</p>
-      <button class="btn btn-secondary btn-small" data-tfreveal>Show all fixes</button></section>` : html`${a ? compareSection(a) : ''}${rewrite}`}
+      <button class="btn btn-secondary btn-small" data-tfreveal>Show all fixes</button></section>` : html`${a ? compareSection(a) : ''}${rewrite}${retellCard()}`}
     ${pron}
     ${pitch}
     ${m || a?.fluency ? html`<section class="card"><h2 class="card-title">Fluency <span lang="ja" class="muted">流暢さ</span></h2>

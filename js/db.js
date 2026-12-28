@@ -202,10 +202,12 @@ export const updateEntry = (id, patch) => tx(['entries'], 'readwrite', async (t)
   return next;
 });
 
+/** Audio ids of an entry: its recording + any retellings (entry.retells, js/retell.js). */
+export const entryAudioIds = (e) => [e?.audioId, ...(e?.retells || []).map((t) => t?.audioId)].filter(Boolean);
 export const deleteEntry = (id) => tx(['entries', 'audio'], 'readwrite', async (t) => {
   const e = await reqP(store(t, 'entries').get(id));
   store(t, 'entries').delete(id);
-  if (e?.audioId) store(t, 'audio').delete(e.audioId);
+  for (const a of entryAudioIds(e)) store(t, 'audio').delete(a);
 });
 
 // ---------- audio ----------
@@ -338,7 +340,7 @@ export async function exportAll() {
     `"readings":${JSON.stringify(readings)},`,
     `"cards":${JSON.stringify(cards)},"audio":[`];
   let first = true;
-  const audioIds = [...new Set([...entries.map((e) => e.audioId), ...sessions.flatMap(sessionAudioIds)])].filter(Boolean);
+  const audioIds = [...new Set([...entries.flatMap(entryAudioIds), ...sessions.flatMap(sessionAudioIds)])].filter(Boolean);
   for (const id of audioIds) {
     const a = await getAudio(id);
     if (!a?.blob) continue;

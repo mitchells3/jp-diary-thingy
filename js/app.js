@@ -1037,6 +1037,8 @@ const VIEWS = {
   // v8 Tracks: #/howsay (+ /keigo, /email) — “How do I say…?”, keigo drill, email & chat phrases; #/share/<entryId> — teacher sharing
   howsay: { async render(root, a, param) { return (await import('./views/howsay.js')).render(root, a, param); } },
   share: { async render(root, a, param) { return (await import('./views/share.js')).render(root, a, param); } },
+  // もう一回: #/retell/<entryId> → tell a diary story again after its feedback (js/views/retell.js), on demand
+  retell: { async render(root, a, param) { return (await import('./views/retell.js')).render(root, a, param); } },
   // v8 Korean: #/hangul (Hangul trainer: letters, batchim, sound rules), js/views/hangul.js, on demand
   hangul: { async render(root, a, param) { return (await import('./views/hangul.js')).render(root, a, param); } },
 };

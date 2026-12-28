@@ -1,0 +1,18 @@
+/* retell.css — "Tell it again" (#/retell/<entryId>) and its cards on the entry page / Today. */
+.tia-card { display: flex; flex-direction: column; gap: 12px; }
+.tia-card p { margin: 0; }
+.tia-ja { font-size: 0.6em; font-weight: 500; }
+.tia-cues { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.tia-cues li { background: var(--accent-soft); border-radius: 999px; padding: 6px 14px; font-size: 1.1rem; font-weight: 600; }
+.tia-text { font-size: 1.05rem; line-height: 1.6; font-family: var(--font); }
+.tia-score { font-size: 1.4rem; font-weight: 800; }
+.tia-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.tia-results li { display: flex; gap: 10px; }
+.tia-mark { flex: 0 0 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; background: var(--card-2); color: var(--muted); }
+.tia-landed .tia-mark { background: var(--good-soft); color: var(--good); }
+.tia-missed .tia-mark { color: var(--rec); }
+.tia-takes { display: flex; flex-direction: column; gap: 12px; }
+.tia-take audio { display: block; width: 100%; height: 40px; margin-top: 4px; }
+.tia-nums { width: 100%; border-collapse: collapse; font-size: 0.92rem; font-variant-numeric: tabular-nums; }
+.tia-nums th, .tia-nums td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); font-weight: 500; }
+.tia-nums thead th { color: var(--muted); font-size: 0.8rem; }

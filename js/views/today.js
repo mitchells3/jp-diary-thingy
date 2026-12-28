@@ -119,6 +119,7 @@ export async function render(root, app) {
     <div class="quiet-row"><button type="button" class="quiet-toggle" data-quiet aria-pressed="false"></button>
       <button type="button" class="btn btn-ghost btn-small quiet-suggest" data-quietsuggest hidden>Can’t talk right now? Type it instead</button></div>
 
+    <div data-retellnudge></div>
     <div data-bench></div>
     <a class="card lesson-nudge" data-lnudge href="#/lessons" hidden></a>
 
@@ -319,6 +320,22 @@ export async function render(root, app) {
     try { el.innerHTML = (await import('./benchmark.js')).benchmarkNudgeHtml(app) || ''; } catch (e) { console.warn('benchmark nudge skipped', e?.message || e); }
   }
   paintBenchNudge();
+
+  // もう一回: today's story has feedback but hasn't been told again yet
+  async function paintRetellNudge() {
+    const el = $('[data-retellnudge]');
+    if (!el) return;
+    try {
+      const [{ retellReady }, F] = await Promise.all([import('../retell.js'), import('../feedback.js')]);
+      const list = app.langEntries().filter((e) => e.date === today && !e.pseudo && retellReady(e));
+      const e = list.some((x) => x.retells?.length) ? null : list.sort((a, b) => a.createdAt - b.createdAt).at(-1);
+      const tryFirst = e && F.tryFirstActive(e, app.settings) && F.selfFixSummary(e).pending.length > 0; // the retelling would give those fixes away
+      el.innerHTML = e ? String(html`<div class="card nudge"><p><b>Tell today’s story again</b> — see which fixes landed.</p>
+        <a class="btn btn-primary btn-small" href="#/${tryFirst ? 'entry' : 'retell'}/${encodeURIComponent(e.id)}">${tryFirst ? 'Look at the fixes first' : 'Tell it again (≈3 min)'}</a></div>`) : '';
+    } catch (err) { console.warn('retell nudge skipped', err?.message || err); }
+  }
+  paintRetellNudge();
+  offs.push(app.on('entry', paintRetellNudge), app.on('entries', paintRetellNudge));
 
   async function paintLessonNudge() {
     const el = $('[data-lnudge]');

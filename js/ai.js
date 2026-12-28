@@ -269,6 +269,7 @@ export const ANALYSIS_SCHEMA = {
     },
     naturalRewrite: str('Whole entry as a native speaker would say it, same content.'),
     translation: str('English translation of what the user meant.'),
+    retellCues: { type: 'array', maxItems: 5, items: { type: 'string' }, description: '3-5 single words from naturalRewrite, in story order, that remind the learner what to talk about when they tell it again. Never a corrected word or phrase.' },
     pronunciation: {
       type: 'array',
       items: {
@@ -396,7 +397,7 @@ Rules:
 1. Timestamps (start, end, time) are numbers in SECONDS from the start of the audio (e.g. 83.4, not "01:23"). They must lie within the recording duration given below. Use the measured pauses/segments to anchor sentence boundaries.
 2. transcript: sentence-level, in order, VERBATIM. Write exactly what was said, including grammar mistakes, wrong words, self-corrections, false starts and fillers (えーと, えっと, あの, あのー, なんか, その, まあ, うーん...). Never correct or tidy the transcript. Use normal Japanese orthography (kanji + kana) for clearly spoken words.
 3. corrections: only REAL errors (grammar, particles, conjugation, vocabulary, word choice, register mismatch). Do not "correct" natural variants or casual-but-correct speech; do not list fillers as corrections. sentenceIndex refers to the transcript array. original = the fragment exactly as in the transcript; corrected = minimal fix; explanation = one or two short English sentences on why. severity = major (changes the meaning or is clearly ungrammatical: wrong particle, conjugation or word), minor (an understandable slip), or style (correct, but a native would say it differently).
-4. naturalRewrite: the whole entry as a native speaker would naturally say it, keeping the learner's content, meaning and register (plain vs polite); do not add new ideas. translation: natural English of what the learner meant.
+4. naturalRewrite: the whole entry as a native speaker would naturally say it, keeping the learner's content, meaning and register (plain vs polite); do not add new ideas. translation: natural English of what the learner meant. retellCues: 3-5 single words (mostly nouns) from naturalRewrite, in story order, one per part of the story, so the learner can tell it again from memory; leave out anything that gives a correction away.
 5. pronunciation: only issues you actually HEAR, each with its time. Typical learner issues: long vowels shortened/lengthened (long_vowel), small っ missing or added (sokuon), ん (n), r-sounds (r), つ/す confusion (tsu_su), vowel quality (vowel), vowel devoicing e.g. です/します (devoicing). If pronunciation is good, return an empty array. Never invent issues to fill the list.
 6. pitchAccent: Tokyo standard accent. Only words where you clearly heard a non-standard pattern, with time. expected/heard as H/L per mora plus the type name (heiban, atamadaka, nakadaka, odaka), e.g. expected "LHH (heiban)", heard "HLL (atamadaka)". If unsure, leave it out. confidence (pronunciation and pitchAccent items) = how sure you are you really heard it: high only when it is unmistakable; judging pitch from audio is hard, so use low or medium unless it is very clear.
 7. fluency: list each filler with its time and the text heard; fillerCount = total fillers heard. The comment must cite the measured numbers (speaking rate, speech ratio, long pauses with their times) and say what they mean for a ${level} speaker.
@@ -698,6 +699,7 @@ export function normaliseAnalysis(raw, { model = '', durationSec } = {}) {
     corrections,
     naturalRewrite: text(raw.naturalRewrite),
     translation: text(raw.translation),
+    retellCues: (Array.isArray(raw.retellCues) ? raw.retellCues : []).map(text).filter(Boolean).slice(0, 5), // js/retell.js
     pronunciation,
     pitchAccent,
     fluency,
