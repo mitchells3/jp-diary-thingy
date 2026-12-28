@@ -1024,3 +1024,6 @@ p > a:not(.btn), li > a:not(.btn) { overflow-wrap: anywhere; } /* long URLs as l
   .target-card:has(.target-empty) { padding-top: 8px; padding-bottom: 8px; }
   .target-empty { margin: 0; }
 }
+
+/* a partner's added follow-up line sits on its own line */
+.msg-ai .msg-ja { white-space: pre-line; }

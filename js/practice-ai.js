@@ -19,6 +19,7 @@ export const PRACTICE_MIN_TURNS = 5;
 
 /** Tunables (tests may shrink them). Token caps include 'low' thinking. */
 export const practiceConfig = {
+  continueTimeoutMs: 15000,  // the extra line after a reply that leaves nothing to answer
   historyTurns: 30,          // turns of history sent with each practiceTurn
   historyCharsPerTurn: 280,
   summaryMaxTurns: 160,      // transcript lines sent to summarizeSession (most recent)
@@ -40,7 +41,7 @@ export const practiceConfig = {
 // Scenarios
 // ---------------------------------------------------------------------------------------------------------------
 
-const KEEP_GOING = 'Keep each reply to 1-3 short, natural sentences at the learner\'s level. React to what they actually said, then usually end with a follow-up question or prompt that invites a longer answer (this is output practice). If the learner is stuck, simplify. Stay in character; never lecture.';
+const KEEP_GOING = 'Keep each reply to 1-3 short, natural sentences at the learner\'s level. React to what they actually said, then end with a follow-up question or prompt that invites a longer answer (this is output practice). If the learner is stuck, simplify. Stay in character; never lecture.';
 
 /** @type {Array<{id:string, kind:'conversation'|'drill', titleJa:string, titleEn:string, descEn:string, register:'casual'|'polite', aiRole:string, userRole:string, drillType?:'qa'|'translate'|'describe'|'opinion'}>} */
 export const SCENARIOS = [
@@ -357,7 +358,7 @@ export const TURN_SCHEMA = {
     reply: {
       type: 'object',
       properties: {
-        ja: S('Partner\'s next line in Japanese, 1-3 short sentences.'),
+        ja: S('Partner\'s next line in Japanese, 1-3 short sentences, ending on something the learner can answer.'),
         en: S('English translation (translate drill: the NEXT English sentence to translate).'),
       },
       required: ['ja', 'en'],
@@ -529,6 +530,68 @@ export function recastRule(feedbackStyle = 'notes') {
   return `- RECAST: when correction.needed is true, your reply must naturally reuse the corrected form the way a friendly native would when echoing back what someone said (e.g. learner 「公園を行きました」 → reply 「へえ、公園に行ったんですね！何をしたんですか？」). Keep it a natural part of the conversation: never say "you should say", never explain grammar or mention the mistake in the reply, never recast style-only issues. Match the scenario register. correction.recast = the exact words from reply.ja that carry the corrected form ("" if none).`;
 }
 
+/** v40: every partner line must leave the learner something to answer. */
+const REACT_RULE = 'The LAST sentence must give the learner something to answer: a question, a choice or a request. Never stop on a holding or closing line such as 「少々お待ちください」, 「確認いたしますね」 or 「かしこまりました」. If your character has to check, fetch or make something, let that moment pass inside the same reply and carry on with the result and a question (e.g. 「確認いたしますね。…お待たせしました。こちらの住所は、今のお住まいで間違いないですか？」; the extra sentence is fine). Only when the learner is clearly saying goodbye may you close without a question.';
+
+const HOLD_RE = /(待ち(ください|くださいませ|いただけますか|いただけますでしょうか|頂けますか)|待って(て|ください|くださいね|てください|てね|ね|くれる|もらえる|もらえますか)?|기다려\s*(주세요|주시겠어요|주십시오|줘|줄래|요)?|기다리세요|잠시만요|잠깐만요?)[^\p{L}\p{N}]*$/u;
+const ASK_RE = /[?？]|(です|ます|でしょう|ました|ません)か[。.！!〜…\s]*$|(教えて|聞かせて|話して|言って|見せて|選んで|書いて|お願い|ください|下さい|말해|알려|보여|골라|써|들려)\s*(ください|くださいね|ね|よ|します|いたします|주세요|줘|줄래요?)?[。.！!〜…\s]*$/u;
+const BYE_RE = /さようなら|さよなら|バイバイ|じゃあね|またね|また(明日|今度|来週)|失礼(いた)?します|お疲れ様|またお越し|お気をつけて|お大事に|いってらっしゃい|안녕히|잘\s?가|다음에\s?(또\s?)?(봐|봬|만나)|또\s?(봐|봬|오세요)|조심히/u;
+
+/** Pure. True when a partner line leaves the learner nothing to answer (a holding line, or no question/request at all). */
+export function isDeadEnd(ja, heard = '') {
+  const t = asText(ja);
+  if (!t) return false;
+  if (HOLD_RE.test(t)) return true;
+  return !ASK_RE.test(t) && !BYE_RE.test(t) && !BYE_RE.test(asText(heard));
+}
+
+export const CONTINUE_SCHEMA = {
+  type: 'object',
+  properties: {
+    ja: S('ONLY the words the partner says next, 1-2 short sentences, the last one a question or request.'),
+    en: S('English translation of those words.'),
+    suggestion: jaEn('One natural thing the learner could answer, at their level.', 'English translation.'),
+  },
+  required: ['ja', 'en', 'suggestion'],
+};
+
+export function buildContinuePrompt({ scenario, level = 'N3', prep, history = [], result }) {
+  const sc = resolveScenario(scenario);
+  const hist = trimHistory(history);
+  const system = `You are the learner's speaking partner in a Japanese output-practice session (JLPT ${level}). Role/instructions: ${sc.aiRole}
+Your last line left the learner nothing to answer. Write what the SAME character says next, straight after it. Do not repeat it. If you were checking, fetching or making something, that is now finished: come back with a believable result. Then ask one question or make one request that fits the situation and that the learner can really answer. 1-2 short sentences, same register. Return one JSON object matching the schema.`;
+  const user = [
+    scenarioLine(sc, level),
+    hist.length ? `Conversation so far (P = partner, L = learner):\n${historyLines(hist, sc)}` : (prep?.opening?.ja ? `P: ${clip(prep.opening.ja, 280)}` : ''),
+    result.heard ? `L: ${result.heard}` : '',
+    `P (your last line): ${result.reply.ja}`,
+  ].filter(Boolean).join('\n');
+  return { system, user };
+}
+
+/** A dead-end line gets its next line added to the same turn. Any failure keeps the original turn. */
+async function keepGoing(result, { apiKey, model, signal, scenario, level, prep, history }) {
+  if (resolveScenario(scenario).kind !== 'conversation' || !isDeadEnd(result.reply.ja, result.heard)) return result;
+  try {
+    const { system, user } = buildContinuePrompt({ scenario, level, prep, history, result });
+    const { data } = await run({
+      apiKey, model, signal, systemInstruction: system, parts: [{ text: user }], schema: CONTINUE_SCHEMA,
+      timeoutMs: practiceConfig.continueTimeoutMs, maxOutputTokens: practiceConfig.turnMaxTokens, maxModels: 1, what: 'the partner\'s next line',
+    });
+    const ja = clip(data?.ja, 300);
+    if (!ja || isDeadEnd(ja, result.heard)) return result;
+    const sug = isObj(data.suggestion) ? data.suggestion : {};
+    return {
+      ...result,
+      reply: { ...result.reply, ja: `${result.reply.ja}\n${ja}`, en: [result.reply.en, clip(data.en, 300)].filter(Boolean).join(' ') },
+      suggestion: asText(sug.ja) ? { ja: clip(sug.ja, 300), en: clip(sug.en, 300) } : result.suggestion,
+    };
+  } catch (err) {
+    if (err?.code === 'aborted') throw err;
+    return result;
+  }
+}
+
 export function buildTurnPrompt({ scenario, level = 'N3', prep, history = [], input = {}, feedbackStyle = 'notes' }) {
   const sc = resolveScenario(scenario);
   const voice = !!input?.wavBlob;
@@ -545,7 +608,7 @@ ${recastRule(feedbackStyle)}
 - patternsUsed: only key patterns listed below that this turn actually attempted (ja exactly as listed), with correct and a very short note. [] if none.
 - reply: ${drill
     ? (isTranslate(sc) ? 'reply.ja = very short reaction to their attempt (1 sentence); reply.en = the NEXT English sentence to translate.' : 'a 1-sentence reaction + the next prompt/question in Japanese; reply.en = English translation.')
-    : 'your next line in character: natural, 1-3 short sentences at the learner\'s level, usually ending with a question/prompt that invites a longer answer. reply.en = English translation.'}
+    : 'your next line in character: natural, 1-3 short sentences at the learner\'s level. ' + REACT_RULE + ' reply.en = English translation.'}
 - suggestion: one natural thing the learner could say next (answering your reply), at their level, ideally using a key pattern they haven't used yet.`;
   const user = [
     scenarioLine(sc, level),
@@ -643,7 +706,8 @@ export async function practiceTurn({ apiKey, model, scenario, level = 'N3', prep
     timeoutMs: voice ? practiceConfig.audioTurnTimeoutMs : practiceConfig.turnTimeoutMs,
     maxOutputTokens: practiceConfig.turnMaxTokens, maxModels: practiceConfig.turnMaxModels, what: 'one practice-conversation turn',
   });
-  return normaliseTurn(data, { scenario: sc, prep, input, history });
+  const result = normaliseTurn(data, { scenario: sc, prep, input, history });
+  return keepGoing(result, { apiKey, model, signal, scenario: sc, level, prep, history });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
