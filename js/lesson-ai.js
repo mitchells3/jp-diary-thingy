@@ -7,6 +7,7 @@
 //   checkSaid             — 1 call per spoken (inline WAV) or typed answer
 //   personaliseWords      — 1 text call: example sentences about the learner's goals/topics
 //   checkUseWords         — 1 call per spoken (inline WAV) or typed answer
+//   writeUseScenario      — 1 text call (2 if the first scene fails its checks): role-play for the "use them" step
 //   localAnswerMatch      — pure answer matcher
 // Every model response is validated; anything unusable throws AIError('bad_response') so the app falls back to the
 // static content (point.examples / checks / sayPrompts, item.example). See CONTRACT.md "v4: 授業 Lessons".
@@ -685,15 +686,19 @@ export async function checkUseWords({ apiKey, model, words = [], scenario, wavBl
 2. usedIds: the ids of target words they actually used (any conjugation; reading or kanji both fine) in a way that makes sense. Don't count a word they didn't say.
 3. Judge the WHOLE answer, not only the target words: every other word, adverb, collocation, particle and the order/logic of the ideas.
    natural: true only if a native speaker would actually say it this way. A grammatical sentence with an odd word choice (an adverb or verb that doesn't collocate, e.g. an onomatopoeia that doesn't fit the verb) or an odd sequence of ideas is NOT natural.
-4. fixes: real errors AND unnatural word choices/collocations anywhere in the answer (max 4), each a minimal from → to with a short note on why (e.g. what the original word really means). Do not "fix" casual-but-correct speech, and never change a correct target word.
-5. better: if anything needed fixing, the whole answer rewritten the way a native would say it (keep their meaning and register; keep the target words); otherwise "".
+4. fixes: real errors AND unnatural word choices/collocations anywhere in the answer (max 4), each a minimal from → to with a short note on why (e.g. what the original word really means). Do not "fix" casual-but-correct speech, and don't change a target word that fits.
+5. better: if anything needed fixing, what a native speaker in the LEARNER's position would say back in this situation (keep their meaning and register where they make sense, and the target words where they fit); otherwise "".
+   Before writing fixes or better, check who did what: the learner answers the other person and must not apologise, thank or explain for something the OTHER person did. If a target word cannot sensibly answer the scenario's line, don't build a sentence around it: leave it out of better and say in feedback that the scene, not the learner, was the problem.
 6. feedback: ${langRule(jaRatio, level)} Honest, kind, never invent errors or facts.`;
   const user = [
-    `Scenario: ${clip(sc.ja, 300)}${sc.en ? ` (${clip(sc.en, 300)})` : ''}`,
+    sc.situation ? `Situation ("you" = the learner): ${clip(sc.situation, 300)}` : '',
+    sc.ja || !sc.situation ? `${sc.role ? `${clip(sc.role, 40)} says to the learner` : 'Scenario'}: ${clip(sc.ja, 300)}${sc.en ? ` (${clip(sc.en, 300)})` : ''}`
+      : `The learner speaks first, to: ${clip(sc.role, 40)}`,
+    sc.reply ? `One natural answer, for reference (others are fine too): ${clip(sc.reply, 300)}` : '',
     'Target words:',
     ...items.map((w) => `- id=${w.id} | ${clip(w.word, 30)} (${clip(w.reading, 30)}) — ${clip(w.meaning, 80)}`),
     a.mode === 'audio' ? 'The learner\'s spoken answer is the attached audio.' : `The learner typed: ${clip(a.typed, 600)}`,
-  ].join('\n');
+  ].filter(Boolean).join('\n');
   const { data } = await run({
     apiKey, model, signal, onProgress, systemInstruction: system, parts: [...a.parts, { text: user }], schema: USE_WORDS_SCHEMA,
     timeoutMs: lessonConfig.checkTimeoutMs, maxOutputTokens: lessonConfig.checkMaxTokens, maxModels: lessonConfig.checkMaxModels,
@@ -717,49 +722,82 @@ async function run(opts) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// writeUseScenario — a one-line situation that naturally calls for the given words (words lesson, step 3)
+// writeUseScenario — picks the word(s) that suit a role-play and writes a situation that calls for them
+// (words lesson, "Use them"). The learner's own reply is planned BEFORE the other person's line, so the word ends up
+// in the learner's mouth for a reason (they were late → 미안해요), not in answer to someone else saying it.
 // ---------------------------------------------------------------------------------------------------------------
 export const USE_SCENARIO_SCHEMA = {
   type: 'object',
   properties: {
-    role: { type: 'string', description: 'Who speaks to the learner, in English, 1–4 words (e.g. "Restaurant staff", "A friend").' },
-    ja: { type: 'string', description: 'What that person says to the learner: one or two short, natural Japanese sentences that set up a reply using the words. Must NOT contain the target words themselves.' },
-    en: { type: 'string', description: 'English translation of ja.' },
-    title: { type: 'string', description: 'Short English scene name, 2–4 words, e.g. "checking in", "ordering lunch".' },
-    together: { type: 'boolean', description: 'Would ONE natural reply really use all the words together? false if they are alternatives or clash (e.g. a polite and a casual greeting, two words for the same thing, words from unrelated situations).' },
-    use: { type: 'array', items: { type: 'string' }, description: 'When together is false: the word(s) to keep (one that fits this scene best). Otherwise all the words.' },
+    use: { type: 'array', maxItems: 2, items: { type: 'string' }, description: 'The target word(s) the learner will say, copied exactly from the list. Usually ONE; two only if a native speaker would really say both in the same short reply.' },
+    situation: { type: 'string', description: 'English, one short sentence addressed to the learner as "you": who they are with and what just happened, giving them the reason to say the word, e.g. "You arrive 20 minutes late to meet a coworker." Do not quote or translate the target word.' },
+    role: { type: 'string', description: 'Who the learner is talking to, in English, 1–4 words (e.g. "Restaurant staff", "A coworker").' },
+    reply: { type: 'string', description: 'What a native speaker in the LEARNER\'s position would say here: one or two short sentences containing every word in "use".' },
+    learnerFirst: { type: 'boolean', description: 'true if the learner naturally speaks first here (e.g. calling staff over, a phrase said before eating); then ja and en are "".' },
+    ja: { type: 'string', description: 'What the OTHER person says just before the reply: one or two short, natural Japanese sentences. Must not contain the target words. "" if learnerFirst.' },
+    en: { type: 'string', description: 'English translation of ja. "" if learnerFirst.' },
+    title: { type: 'string', description: 'Short English scene name, 2–4 words, e.g. "checking in", "running late".' },
+    fits: { type: 'boolean', description: 'Final check: read ja, then reply, as a real conversation. true only if the reply directly answers the line, the right person says the target word, and a native speaker would really use that word at that moment.' },
   },
-  required: ['role', 'ja', 'en', 'title', 'together'],
+  required: ['use', 'situation', 'role', 'reply', 'learnerFirst', 'ja', 'en', 'title', 'fits'],
 };
 
+/** Pure. Validates a writeUseScenario response -> scene; throws AIError('bad_response') with the reason. */
+export function normaliseUseScenario(d, words = []) {
+  const no = (why) => bad(`writeUseScenario: ${why}`);
+  if (!isObj(d)) throw no('invalid response');
+  const asked = [...new Set(asArray(d.use).map((x) => asText(x).trim()))];
+  const used = asked.map((x) => words.find((w) => w.word === x)).filter(Boolean).slice(0, 2);
+  if (!used.length) throw no('"use" must copy one or two words from the list exactly');
+  const learnerFirst = bool(d.learnerFirst);
+  const role = clip(d.role, 40).trim();
+  const situation = clip(d.situation, 200).trim();
+  const reply = clip(d.reply, 200).trim();
+  const ja = learnerFirst ? '' : clip(d.ja, 160).trim();
+  const en = learnerFirst ? '' : clip(d.en, 240).trim();
+  if (!role || !situation || !reply) throw no('role, situation and reply are all needed');
+  if (!learnerFirst && (!en || !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}\p{Script=Hangul}]/u.test(ja))) throw no('the other person\'s line is missing');
+  if (!bool(d.fits)) throw no('the target word did not fit the conversation');
+  if (!used.every((w) => textUsesWord(reply, w))) throw no('the reply does not contain the target word');
+  // one-character words (네) turn up inside unrelated words, so they can't be checked this way
+  if (used.some((w) => (w.word.length > 1 && ja.includes(w.word)) || situation.includes(w.word))) throw no('the scene gives the target word away');
+  return { v: 2, role, situation, reply, ja, en, title: clip(d.title, 40).trim() || role, use: used.map((w) => w.word) };
+}
+
 /**
- * -> { role, ja, en }. The line must set up a natural reply that uses EVERY given word, and must not contain the
- * words (so the learner has to produce them). Throws AIError('bad_response') when invalid → app shows a plain task.
+ * -> { v:2, role, situation, reply, ja, en, title, use:[word] }. `words` = candidates, most in need of practice first;
+ * `use` says which were chosen. ja is '' when the learner speaks first. A scene that fails its checks is rewritten
+ * once; then throws AIError('bad_response') → the app shows a plain "make a sentence" task.
  */
 export async function writeUseScenario({ apiKey, model, words = [], goal = '', level = 'N3', signal, onProgress } = {}) {
-  const ws = (words || []).filter((w) => w?.word);
+  const ws = asArray(words).filter((w) => w?.word).slice(0, lessonConfig.maxWords);
   if (!ws.length) throw bad('writeUseScenario: no words');
-  const list = ws.map((w) => `${w.word}（${w.reading}）= ${w.meaning}${w.topic ? ` [topic: ${w.topic}]` : ''}`).join('\n');
-  const text = `A ${level} learner of Japanese must reply to someone, using ALL of these words in their reply:\n${list}\n` +
-    `Goal: ${goal || 'everyday life'}. Write the line the other person says first, in a realistic situation where a natural reply uses every word ` +
-    `(e.g. restaurant staff asking for an order when the words are お水 and 注文). Use the register that person would really use ` +
-    `(staff: polite keigo; friends: casual). Do not include the target words in the line. First decide honestly whether one natural reply ` +
-    `would use all the words together. If not (they are alternatives like a polite and a casual greeting, mean the same thing, or belong to ` +
-    `unrelated situations), set together=false, list in "use" only the word that fits best, and write the line for that word alone. ` +
-    `Never force a learner to say two things nobody would say in one reply.`;
-  const r = await run({ apiKey, model, signal, onProgress, schema: USE_SCENARIO_SCHEMA, parts: [{ text }],
-    maxOutputTokens: 1024, timeoutMs: 20000, maxModels: 2, what: 'a practice scenario' });
-  const d = r?.data ?? r;
-  const role = clip(d?.role, 40).trim();
-  const ja = clip(d?.ja, 160).trim();
-  const en = clip(d?.en, 240).trim();
-  if (!role || !ja || !en || !/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}\p{Script=Hangul}]/u.test(ja)) throw bad('writeUseScenario: invalid'); // v8: + Hangul
-  if (ws.some((w) => ja.includes(w.word))) throw bad('writeUseScenario: gives the word away');
-  const title = clip(d?.title, 40).trim() || role;
-  let use = ws.map((w) => w.word);
-  if (d?.together === false && ws.length > 1) {
-    const keep = (Array.isArray(d?.use) ? d.use : []).map((x) => String(x || '').trim()).filter((x) => use.includes(x));
-    use = keep.length ? keep.slice(0, 1) : use.slice(0, 1);
+  const list = ws.map((w) => `- ${w.word}（${w.reading}）= ${w.meaning}${w.topic ? ` [topic: ${w.topic}]` : ''}`).join('\n');
+  const text = `Write a tiny role-play for a ${level} learner of Japanese to practise a new word by saying it.\n` +
+    `Today's words, the ones they most need to practise first:\n${list}\nLearner's goal: ${goal || 'everyday life'}.\n\n` +
+    `Work in this order:\n` +
+    `1. use: choose the word that gives the most natural role-play. Prefer words near the top, but a natural conversation matters more than the order. ` +
+    `Add a second word only if both really belong in one short reply; never pair alternatives (a polite and a casual greeting, two words with the same meaning).\n` +
+    `2. situation: decide what happened that gives the LEARNER, not the other person, a real reason to say the word. ` +
+    `An apology: the learner did something wrong. Thanks: the other person just helped or gave them something. ` +
+    `"It's okay": the other person apologised or offered something. Congratulations: the other person has good news. ` +
+    `A goodbye that depends on who leaves: make clear who is leaving.\n` +
+    `3. role: someone the learner would really use that word's politeness level with. Casual words are for close friends; polite ones for staff, strangers, coworkers or people they know less well.\n` +
+    `4. reply: what a native speaker in the learner's place would say, using the word in the meaning given.\n` +
+    `5. ja: the other person's line that leads straight to that reply, in the register that person would use. ` +
+    `They must not say what the learner is meant to say: if the learner should apologise, the other person asks why they are late; they do not apologise themselves. ` +
+    `If the learner would naturally speak first, set learnerFirst=true and leave ja and en empty.\n` +
+    `6. fits: read it back as a real conversation. If anyone would find the reply strange, start again with another situation or word before answering.`;
+  let problem = '';
+  for (let attempt = 0; ; attempt++) {
+    const prompt = problem ? `${text}\n\nYour previous scene was rejected (${problem}). Write a different one.` : text;
+    const { data } = await run({ apiKey, model, signal, onProgress, schema: USE_SCENARIO_SCHEMA, parts: [{ text: prompt }],
+      maxOutputTokens: lessonConfig.checkMaxTokens, timeoutMs: 20000, maxModels: 2, what: 'a practice scenario' });
+    try {
+      return normaliseUseScenario(data, ws);
+    } catch (e) {
+      if (attempt >= 1) throw e;
+      problem = String(e.message).replace(/^writeUseScenario: /, '');
+    }
   }
-  return { role, ja, en, title, use };
 }
