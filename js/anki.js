@@ -24,13 +24,14 @@ export const langCards = (app) => (typeof app?.langCards === 'function' ? app.la
 export const deckName = (app) => String(app?.settings?.ankiDeck || '').trim() || DEFAULT_DECK;
 
 // v8: one deck per language (+ optional extra decks by card type or source).
-export const DEFAULT_LANG_DECKS = { ja: DEFAULT_DECK, ko: '말하기 일기 Hanashi Nikki · 한국어' };
+export const DEFAULT_LANG_DECKS = { ja: DEFAULT_DECK, ko: 'personall' }; // ko: mitchell's own deck
+const OLD_KO_DECK = '말하기 일기 Hanashi Nikki · 한국어'; // the default before v44; saved copies of it count as “not set”
 export const cleanDeck = (v) => String(v || '').replace(/[\t\r\n"]/g, ' ').trim();
 /** The language's main deck. Japanese keeps the old single "Deck" setting so existing setups don't move. */
 export function langDeck(app, lang = 'ja') {
   const map = app?.settings?.ankiDecks || {};
   const set = cleanDeck(map[lang]);
-  if (set) return set;
+  if (set && !(lang === 'ko' && set === OLD_KO_DECK)) return set;
   if (lang === 'ja') return deckName(app);
   return DEFAULT_LANG_DECKS[lang] || `${DEFAULT_DECK} · ${lang}`;
 }
@@ -176,6 +177,7 @@ export const ANKI_FIXES = {
   anki_denied: 'Anki was told not to trust this site. In AnkiConnect’s config remove it from ignoreOriginList and add it to webCorsOriginList (snippet below).',
   api_key: 'AnkiConnect has an apiKey set. Remove it (set "apiKey": null) in AnkiConnect’s config, or use the export file.',
   old_version: 'Update AnkiConnect: Anki → Tools → Add-ons → AnkiConnect → Check for updates.',
+  no_deck: 'Type the deck’s exact name in the Korean box under Decks (for a subdeck: Parent::Deck), then send again.',
   anki: 'Anki reported an error — see the message. Restarting Anki usually helps.',
 };
 
@@ -289,6 +291,35 @@ export const MODEL_TEMPLATES = [{
   Back: '<div class="hn-tag">話し日記</div>\n<div class="hn-front">{{Front}}</div>\n<hr id="answer">\n<div class="hn-back">{{Back}}</div>\n{{#Note}}<div class="hn-note">{{Note}}</div>{{/Note}}\n{{Audio}}',
 }];
 
+/**
+ * The deck in Anki that a name means. Pure. Anki's own spelling wins (“Korean::Personall” for “personall”), so cards land
+ * in the existing deck instead of a new one beside it. → full deck name, or null when Anki has no such deck.
+ */
+export function findDeck(name, existing, lang = '') {
+  const all = Array.isArray(existing) ? existing.map(String) : [];
+  if (all.includes(name)) return name;
+  const low = (s) => s.normalize('NFC').trim().toLowerCase();
+  const same = all.find((d) => low(d) === low(name));
+  if (same) return same;
+  const leaf = all.filter((d) => low(d.split('::').pop()) === low(name));
+  const inLang = lang === 'ko' ? leaf.filter((d) => /korean|한국|韓国/i.test(d)) : [];
+  return inLang[0] || (leaf.length === 1 ? leaf[0] : null);
+}
+
+/** Language deck → the matching deck in Anki, remembered so the export file uses the same name. */
+async function linkLangDeck(app, url, lang, opts) {
+  const name = langDeck(app, lang);
+  if (lang !== 'ko') return name;
+  const names = await ankiRequest(url, 'deckNames', undefined, opts);
+  const hit = findDeck(name, names, lang);
+  if (!hit && name === DEFAULT_LANG_DECKS.ko) {
+    const near = (Array.isArray(names) ? names : []).filter((d) => /personal/i.test(d)).slice(0, 3);
+    throw new AnkiError('no_deck', `Anki has no single deck called “${name}”.${near.length ? ` Close ones: ${near.map((d) => `“${d}”`).join(', ')}.` : ''}`);
+  }
+  if (hit && hit !== name) await app.setSetting('ankiDecks', { ...(app.settings.ankiDecks || {}), [lang]: hit });
+  return hit || name;
+}
+
 async function ensureModelAndDeck(url, deck, opts) {
   const names = await ankiRequest(url, 'modelNames', undefined, opts);
   let created = false;
@@ -336,6 +367,7 @@ export async function sendToAnki(app, { onlyNew = true, withAudio = false, onPro
   const status = await ankiConnectStatus(app, { fetchImpl, permissionQuery, ...(mobile === undefined ? {} : { mobile }) });
   if (!status.ok) throw new AnkiError(status.error, status.message);
   if (!cards.length && !dirty.length) return out;
+  out.deck = await linkLangDeck(app, url, currentLang(app), opts);
   const deckOf = new Map(cards.map((c) => [c.id, deckFor(c, app)]));
   const allDecks = [...new Set(deckOf.values())];
   if (allDecks.length) for (const d of allDecks) await ensureModelAndDeck(url, d, opts);

@@ -507,7 +507,7 @@ export async function render(root, app) {
         const audioNote = withAudio ? (r.audioStopped === 'rate_limit' ? ` Audio stopped after ${r.audio} card${r.audio === 1 ? '' : 's'} (Gemini voice limit reached) — the rest were sent without it.` : r.audioStopped === 'auth' ? ' Audio skipped (the Gemini key was rejected).' : r.audio ? ` ${r.audio} with audio.` : '') : '';
         if (r.added) setTimeout(() => askAnkiReview(r.added), 400);
         ankiMsg = r.total === 0 ? { kind: 'good', text: `✓ Nothing new to send — all ${anki.selectCards(anki.langCards(app), { onlyNew: false, lang: currentLang(app) }).length} cards are already in Anki.` }
-          : { kind: r.failed ? 'warn' : 'good', text: `✓ ${parts.join(' · ')} → deck “${anki.deckName(app)}”.${audioNote}`, fix: r.failed && r.errors?.[0] ? `Anki said: ${r.errors[0]}` : '' };
+          : { kind: r.failed ? 'warn' : 'good', text: `✓ ${parts.join(' · ')} → deck “${r.deck || anki.langDeck(app, currentLang(app))}”.${audioNote}`, fix: r.failed && r.errors?.[0] ? `Anki said: ${r.errors[0]}` : '' };
       } catch (e) {
         ankiMsg = { kind: e?.code === 'not_running' || e?.code === 'unsupported' ? 'warn' : 'bad', code: e?.code, text: `Couldn’t send: ${e.message}`, fix: anki.ANKI_FIXES[e?.code] || '' };
       } finally { ankiBusy = false; repaintAnki(); }
