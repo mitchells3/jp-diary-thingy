@@ -43,6 +43,17 @@ export function tagLang(list, lang = DEFAULT_LANG) {
   return ensureLang(list, lang).list;
 }
 
+/** Is `text` written in the study language? Korean mode: Hangul. Japanese mode: kana / kanji. */
+const JA_G = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/gu;
+const KO_G = /\p{Script=Hangul}/gu;
+export function studyCharCount(text, lang = activeLang()) { return (String(text ?? '').match(lang === 'ko' ? KO_G : JA_G) || []).length; }
+export function hasStudyText(text, lang = activeLang()) { return studyCharCount(text, lang) > 0; }
+
+/** A card front in the card's own language: Korean cards never ask for Japanese. */
+export function cardCue(front, lang) {
+  return lang === 'ko' ? String(front ?? '').replace(/Say it in Japanese/g, 'Say it in Korean').replace(/→\s*日本語/g, '→ 한국어') : front;
+}
+
 // v8 Korean: modules without the app object (ai.js transport, tts) ask which language is being studied.
 let activeGetter = () => DEFAULT_LANG;
 /** app.js binds this once: bindActiveLang(() => currentLang(app)). */

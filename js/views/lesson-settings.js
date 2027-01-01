@@ -1,4 +1,5 @@
 // lesson-settings.js — #/lessons/settings: daily time, goals, custom topics, split, explanation language.
+import { activeLang } from '../lang.js';
 import { html, raw } from '../util.js';
 import * as E from '../lessons-engine.js';
 import { icons } from './icons.js';
@@ -16,6 +17,8 @@ const LEVEL_INFO = {
   mixed: ['Mixed', 'Japanese headings; easy-Japanese explanation one tap away'],
   ja: ['Japanese', 'Easy-Japanese explanations; English one tap away'],
 };
+
+const study = (t) => (activeLang() === 'ko' ? t.replace(/Japanese/g, 'Korean') : t);
 
 export async function render(root, app) {
   const content = await loadLessonContent(app).catch(() => null);
@@ -69,7 +72,7 @@ export async function render(root, app) {
         <span id="lset-lang" class="ls-card-title">Explanation language</span>
         <div class="lvl-list">
           ${E.JA_LEVELS.map((l) => html`<label class="lvl${draft.jaLevel === l ? ' on' : ''}"><input type="radio" name="jalevel" value="${l}" data-jalevel ${draft.jaLevel === l ? 'checked' : ''}>
-            <span><b>${LEVEL_INFO[l][0]}</b>${l === 'auto' ? html` <span class="small muted">(now: ${LEVEL_INFO[autoNow][0]} · ${mastered} mastered)</span>` : ''}<br><span class="small muted">${LEVEL_INFO[l][1]}</span></span></label>`)}
+            <span><b>${study(LEVEL_INFO[l][0])}</b>${l === 'auto' ? html` <span class="small muted">(now: ${study(LEVEL_INFO[autoNow][0])} · ${mastered} mastered)</span>` : ''}<br><span class="small muted">${study(LEVEL_INFO[l][1])}</span></span></label>`)}
         </div>
       </section>
 

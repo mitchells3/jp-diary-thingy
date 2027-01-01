@@ -1,5 +1,6 @@
 // session.js — 練習 live chat (#/practice/<id>) and the read-only summary of an ended session.
 // All model/user text is rendered via html`` (auto-escaped) or textContent — never raw.
+import { activeLang } from '../lang.js';
 import { html, raw, formatDateJa, formatTime, formatDuration, averageScore, completedUserTurns, isCompletedUserTurn, MISTAKE_LABEL } from '../util.js';
 import { speak, stopSpeaking, isTTSAvailable, styleForScenario } from '../tts.js';
 import { icons } from './icons.js';
@@ -319,7 +320,7 @@ export async function render(root, app, id) {
     send.disabled = busy || failed || recording || !input.value.trim();
     mic.disabled = (busy || failed) && !ctrl;
     hint.disabled = recording;
-    input.placeholder = failed ? 'Retry or discard ↑' : '日本語で返事…';
+    input.placeholder = failed ? 'Retry or discard ↑' : (activeLang() === 'ko' ? '한국어로 대답…' : '日本語で返事…');
     mic.classList.toggle('is-recording', !!ctrl);
     mic.innerHTML = `<span class="mic-ring" data-micring aria-hidden="true"></span>${ctrl ? icons.stopSmall : icons.micSmall}`;
     mic.setAttribute('aria-label', ctrl ? 'Stop and send' : 'Record a voice reply');

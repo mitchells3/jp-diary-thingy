@@ -7,7 +7,11 @@
 // when done. prefers-reduced-motion → stamps appear without movement and no petals fall. Nothing while recording.
 // Never throws: every export swallows its own errors. Works without the DOM (Node tests) — it just does nothing.
 
+import { activeLang } from './lang.js';
 export const STAMP_KANJI = { done: '済', complete: '完', good: '良', celebrate: '祝', streak: '継' };
+/** Korean mode stamps Hangul (참 as in 참 잘했어요). */
+const STAMP_HANGUL = { done: '끝', complete: '완', good: '참', celebrate: '축', streak: '연' };
+const stampChar = (k) => (activeLang() === 'ko' ? STAMP_HANGUL : STAMP_KANJI)[k];
 const STAMP_LABEL = { done: 'Done', complete: 'Complete', good: 'Well done', celebrate: 'Celebrate', streak: 'Streak' };
 
 // ---------- seasons (pure) ----------
@@ -93,7 +97,7 @@ export function stamp(target, kind = 'done', opts = {}) {
     const app = opts.app || boundApp;
     if (opts.app) boundApp = opts.app;
     if (recordingNow(app)) return null;
-    const kanji = STAMP_KANJI[kind] || (typeof kind === 'string' && kind.length <= 2 ? kind : STAMP_KANJI.done);
+    const kanji = stampChar(kind) || (typeof kind === 'string' && kind.length <= 2 ? kind : STAMP_KANJI.done);
     const shape = opts.shape || (kind === 'streak' || kind === 'celebrate' ? 'square' : 'round');
     const el = document.createElement('div');
     el.className = `decor-stamp decor-stamp-${shape}`;
@@ -189,7 +193,7 @@ function applySeason() {
     mark.dataset.season = season;
     mark.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor">${SEASON_MARK[season]}</svg>`;
   }
-  brand.title = `${SEASON_INFO[season].ja} · ${SEASON_INFO[season].en}`;
+  brand.title = activeLang() === 'ko' ? SEASON_INFO[season].en : `${SEASON_INFO[season].ja} · ${SEASON_INFO[season].en}`;
   return true;
 }
 function maybeGreet(app) {

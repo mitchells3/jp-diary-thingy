@@ -52,7 +52,7 @@ export async function loadLessonContent(app) {
   try { items = Array.isArray(m.vocabFor?.(lang)) ? m.vocabFor(lang) : []; } catch (e) { console.warn('vocabFor failed', e); }
   points = points.filter((p) => p && p.id && p.title);
   items = items.filter((it) => it && it.id && it.word);
-  const goals = m.GOALS && typeof m.GOALS === 'object' ? m.GOALS : E.FALLBACK_GOALS;
+  const goals = E.goalsFor(m.GOALS && typeof m.GOALS === 'object' ? m.GOALS : E.FALLBACK_GOALS, lang);
   const byId = new Map([...points, ...items].map((x) => [x.id, x]));
   return { points, items, goals, byId };
 }

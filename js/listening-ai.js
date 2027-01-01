@@ -12,6 +12,7 @@
 
 import { AIError, generateJson, generationConfig, toNumber, asText, asArray, isObj } from './ai.js';
 import { levelProfile } from './level.js';
+import { activeLang, hasStudyText, studyCharCount } from './lang.js';
 
 export { AIError };
 
@@ -33,11 +34,11 @@ export const MISSED_KINDS = ['long_vowel', 'small_tsu', 'particle', 'contraction
 const REGISTERS = ['polite', 'casual', 'mixed'];
 const SPEECH = ['native', 'unclear', 'not_japanese', 'song'];
 
-const JA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
-const JA_G = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/gu;
 const HAN_RE = /\p{Script=Han}/u;
-const hasJa = (s) => JA_RE.test(String(s ?? ''));
-const jaCount = (s) => (String(s ?? '').match(JA_G) || []).length;
+const hasJa = (s) => hasStudyText(s);      // the study language: Japanese, or Hangul in Korean mode
+const jaCount = (s) => studyCharCount(s);
+const isKo = () => activeLang() === 'ko';
+const LANG_EN = () => (isKo() ? 'Korean' : 'Japanese');
 const clip = (v, n) => asText(v).slice(0, n).trim();
 const S = (description) => ({ type: 'string', description });
 const N = (description) => ({ type: 'number', description });
@@ -256,7 +257,7 @@ export function repairTimes(rawLines, { start: rs, end: re, windowStart, windowE
   return { start: round1(start), end: round1(end), lines: lines.map((l) => ({ ...l, t: round1(l.t), end: round1(l.end) })) };
 }
 
-const kanaOnly = (s) => !!s && hasJa(s) && !HAN_RE.test(s);
+const kanaOnly = (s) => !isKo() && !!s && hasJa(s) && !HAN_RE.test(s); // Hangul needs no reading line
 const DICT_HINT = /(ちゃ|じゃ|てる|てた|ってる|っ|ー|ん[だで]|[うおえ]う|けど|って)/;
 
 function pickDictation(lines, avoid = -1) {
@@ -278,7 +279,7 @@ function pickDictation(lines, avoid = -1) {
 export function normaliseClip(raw, { windowStart = 0, windowEnd } = {}) {
   if (!isObj(raw)) throw bad('Clip: invalid response');
   const speech = SPEECH.includes(raw.speech) ? raw.speech : 'native';
-  if (speech === 'not_japanese') throw new AIError('no_speech', 'The speech in this part is not Japanese');
+  if (speech === 'not_japanese') throw new AIError('no_speech', `The speech in this part is not ${LANG_EN()}`);
   if (speech === 'song') throw new AIError('is_song', 'This part is a song');
   const rawLines = asArray(raw.lines)
     .map((l, i) => (isObj(l) ? { _i: i, t: l.t ?? l.start, end: l.end, ja: clip(l.ja ?? l.text, 300), reading: clip(l.reading, 400), en: clip(l.en, 400), speaker: clip(l.speaker, 12) } : null))
@@ -286,7 +287,7 @@ export function normaliseClip(raw, { windowStart = 0, windowEnd } = {}) {
     .slice(0, listenConfig.maxLines);
   const jaChars = rawLines.reduce((n, l) => n + jaCount(l.ja), 0);
   if (!rawLines.length || jaChars < 8 || (speech === 'unclear' && (rawLines.length < 3 || jaChars < 30))) {
-    throw new AIError('no_speech', speech === 'unclear' ? 'Mostly music, noise or silence' : 'No usable Japanese speech in this part');
+    throw new AIError('no_speech', speech === 'unclear' ? 'Mostly music, noise or silence' : `No usable ${LANG_EN()} speech in this part`);
   }
   const { start, end, lines: timed } = repairTimes(rawLines, { start: raw.start, end: raw.end, windowStart, windowEnd });
   // Drop exact duplicate consecutive lines (a common transcription loop).
@@ -438,7 +439,7 @@ export async function gradeDictation({ apiKey, model, line, typed, level = 'N3',
   const answer = clip(typed, 400);
   if (localDictationMatch(answer, line)) return { correct: true, score: 100, missed: [], feedback: '' };
   if (!normaliseDictation(answer)) {
-    return { correct: false, score: 0, missed: [{ expected: ja, got: '', kind: 'other', note: 'Nothing typed yet.' }], feedback: 'Type what you hear — even a few words or kana help.' };
+    return { correct: false, score: 0, missed: [{ expected: ja, got: '', kind: 'other', note: 'Nothing typed yet.' }], feedback: 'Type what you hear — even a few words help.' };
   }
   const reading = kanaOnly(asText(line?.reading)) ? clip(line.reading, 400) : '';
   const system = `You grade a Japanese dictation exercise: a learner (JLPT ${levelProfile(level).level}) listened to one line of native speech and typed what they heard. Compare by SOUND and words, not spelling. Return one JSON object matching the schema.

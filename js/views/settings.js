@@ -3,9 +3,9 @@
 import { html, raw, formatBytes, localDateStr } from '../util.js';
 import { downloadICS, requestNotificationPermission, notificationsSupported } from '../reminders.js';
 import { icons } from './icons.js';
-import { isTTSAvailable, japaneseVoiceInfo, speak, unlockTTS, activeEngine, savedClipStats, clearSavedClips } from '../tts.js';
+import { isTTSAvailable, japaneseVoiceInfo, koreanVoiceInfo, speak, unlockTTS, activeEngine, savedClipStats, clearSavedClips } from '../tts.js';
 import { GEMINI_VOICES } from '../gemini-tts.js';
-import { LANGS, currentLang } from '../lang.js';
+import { LANGS, currentLang, activeLang } from '../lang.js';
 import * as backup from '../backup.js';
 import * as anki from '../anki.js';
 import * as sfx from '../sfx.js';
@@ -188,7 +188,7 @@ export async function render(root, app) {
         <label class="field"><span>Model</span>
           <select class="input" data-model>${modelOptions()}</select></label>
         <p class="muted small" data-modelhint>${s.apiKey ? (models ? `${models.length} models available for your key.` : 'Loading models…') : 'Add a key to load the model list.'}</p>
-        <label class="field"><span>Your level</span>
+        <label class="field" ${activeLang() === 'ko' ? 'hidden' : ''}><span>Your level</span>
           <select class="input" data-level>${LEVELS.map((l) => html`<option ${l === (s.level || 'N3') ? 'selected' : ''}>${l}</option>`)}</select></label>
         <a class="btn btn-secondary btn-wide tools-setup-link" href="#/setup" data-setuplink>${raw(icons.check)} Check my setup</a>
         <p class="muted small">Tests your key, models, voices, microphone, storage, backups and Anki in one go.</p>
@@ -213,7 +213,7 @@ export async function render(root, app) {
           : 'Saved voice clips: none yet. Lines are saved as you hear them (up to 25 MB), so repeats play instantly.'; })()}</p>
         <p class="small muted" data-voicenote>${(s.ttsEngine || 'gemini') === 'gemini'
           ? (s.apiKey ? 'Replies use Gemini’s natural voice (free tier; replays don’t use your limit). If Gemini’s voice limit is reached or you’re offline, it switches to your device’s voice automatically.' : 'Add your Gemini API key above to use the natural voice. Until then your device’s voice is used.')
-          : 'Replies use your device’s built-in Japanese voice (free, works offline).'}</p>
+          : `Replies use your device’s built-in ${activeLang() === 'ko' ? 'Korean' : 'Japanese'} voice (free, works offline).`}</p>
       </section>
 
       <section class="card" id="set-feedback" data-fbprefs></section>
@@ -393,16 +393,18 @@ export async function render(root, app) {
       unlockTTS(); // inside the tap (iOS)
       const engine = activeEngine();
       if (engine === 'gemini') { note.textContent = 'Generating the Gemini voice…'; note.className = 'small muted'; }
-      const p = speak('こんにちは。今日も一緒に練習しましょう。', { rate: Number(app.settings.ttsRate) || 0.95, style: 'warm and friendly' });
+      const p = speak(activeLang() === 'ko' ? '안녕하세요. 오늘도 같이 연습해요.' : 'こんにちは。今日も一緒に練習しましょう。', { rate: Number(app.settings.ttsRate) || 0.95, style: 'warm and friendly' });
       if (engine === 'gemini') {
         await p;
         if (note.textContent.startsWith('Generating')) { note.textContent = `Voice: Gemini ${app.settings.ttsVoice || 'Kore'} (natural). If you heard a robotic voice instead, Gemini’s voice wasn’t available, so your device voice was used.`; note.className = 'small muted'; }
         return;
       }
-      const info = await japaneseVoiceInfo();
+      const info = await (activeLang() === 'ko' ? koreanVoiceInfo() : japaneseVoiceInfo());
       if (info.available) { note.textContent = `Voice: ${info.voiceName}.`; note.className = 'small muted'; }
       else {
-        note.textContent = isIOS ? 'No Japanese voice is installed. On iPhone: Settings → Accessibility → Spoken Content → Voices → Japanese → download Kyoko or O-ren (Enhanced sounds best).'
+        note.textContent = activeLang() === 'ko' ? (isIOS ? 'No Korean voice is installed. On iPhone: Settings → Accessibility → Spoken Content → Voices → Korean → download Yuna (Enhanced sounds best).'
+          : 'No Korean voice found. Install one in your system’s text-to-speech settings (Android: Settings → System → Languages → Text-to-speech → Google → Install voice data → Korean).')
+          : isIOS ? 'No Japanese voice is installed. On iPhone: Settings → Accessibility → Spoken Content → Voices → Japanese → download Kyoko or O-ren (Enhanced sounds best).'
           : 'No Japanese voice found. Install one in your system’s text-to-speech settings (Android: Settings → System → Languages → Text-to-speech → Google → Install voice data → Japanese).';
         note.className = 'small key-status warn';
       }
@@ -587,8 +589,7 @@ export async function render(root, app) {
     else if (t.matches('[data-lang]')) {
       const l = LANGS[t.value];
       if (!l || l.comingSoon) { t.checked = false; return; }
-      await app.setSetting('language', t.value);
-      repaint('[data-lang-card]', langCard);
+      await app.setSetting('language', t.value); // app.js redraws the whole screen in the new language
     }
     else if (t.matches('[data-min]')) { await app.setSetting('minSeconds', Number(t.value)); }
     else if (t.matches('[data-time]')) { await app.setSetting('reminderTime', t.value || '20:00'); app.toast('Reminder time saved. Re-add the calendar reminder if you used one.'); }

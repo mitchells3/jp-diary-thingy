@@ -7,6 +7,7 @@
 
 import { AIError, generateJson, toNumber, asText, asArray, isObj } from './ai.js';
 import { levelProfile } from './level.js';
+import { activeLang, hasStudyText, studyCharCount } from './lang.js';
 
 export { AIError };
 
@@ -44,6 +45,18 @@ export const KIND_INFO = {
   editorial: { ja: '社説・コラム', en: 'Editorial / column', prompt: 'an ORIGINAL editorial or opinion column (社説／コラム style: plain である／だ form, the writer states a clear position, gives reasons and a counter-argument, and concludes). Original text about a general social topic — never copy or paraphrase a real column, no real people\'s names, no real statistics presented as fact' },
 };
 
+/** Korean mode: what each genre means for a beginner's Korean text. */
+const KO_KIND_PROMPT = {
+  story: 'a short, simple story about a typical person in Korea (not the learner), in 해요체 or plain 다-style, short sentences',
+  diary: 'a short diary entry by a Korean person about their day, first person, simple past tense (-았/었다 or -았/었어요)',
+  dialogue: 'a conversation between two people (friends in 반말, or a customer and staff in 해요체), one turn per paragraph, each turn starting with the speaker\'s name and "：" (e.g. "지민：…")',
+  notice: 'a short real-world notice: a shop, station, apartment building or school announcement (안내문) in the polite style real Korean notices use, with a heading line',
+  message: 'a KakaoTalk chat between two friends, one message per paragraph, each starting with the sender\'s name and "：", natural casual 반말, no emoji',
+  news: 'an ORIGINAL, very simple news-style text with invented people and places, easy words and short sentences',
+  editorial: 'an ORIGINAL, very simple opinion text: one clear opinion and two reasons, short sentences',
+};
+const kindPrompt = (k) => (isKo() && KO_KIND_PROMPT[k]) || KIND_INFO[k].prompt;
+
 export const LENGTH_INFO = {
   short: { en: 'Short', desc: '≈ 1 min', chars: [120, 520], target: '150–250 Japanese characters', paragraphs: [1, 4], msgParagraphs: [3, 10] },
   medium: { en: 'Medium', desc: '≈ 3 min', chars: [260, 1100], target: '350–550 Japanese characters', paragraphs: [2, 6], msgParagraphs: [5, 16] },
@@ -53,12 +66,12 @@ export const LENGTH_INFO = {
 /** Pure. Does this read get JLPT 読解-style questions (main idea, 筆者の主張, reference words)? */
 export const dokkaiStyle = (kind, length) => length === 'long' || kind === 'news' || kind === 'editorial';
 
-const JA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
-const JA_G = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/gu;
 const HAN_RE = /\p{Script=Han}/u;
 const KANA_ONLY_RE = /^[\p{Script=Hiragana}\p{Script=Katakana}ー・]+$/u;
-const hasJa = (s) => JA_RE.test(String(s ?? ''));
-const jaCount = (s) => (String(s ?? '').match(JA_G) || []).length;
+const hasJa = (s) => hasStudyText(s);      // the study language: Japanese, or Hangul in Korean mode
+const jaCount = (s) => studyCharCount(s);
+const isKo = () => activeLang() === 'ko';
+const LANG_EN = () => (isKo() ? 'Korean' : 'Japanese');
 const clip = (v, n) => asText(v).slice(0, n).trim();
 const S = (description) => ({ type: 'string', description });
 const bad = (msg) => new AIError('bad_response', msg);
@@ -129,7 +142,7 @@ export function buildReadingPrompt({ level = 'N3', goals = [], topics = [], know
   const L = LENGTH_INFO[length] ? LENGTH_INFO[length] : LENGTH_INFO.short;
   const system = `You write graded reading (多読) texts for an adult native English speaker learning Japanese at JLPT ${P.level} (${P.label}). Return ONE JSON object matching the schema.
 Rules:
-1. Genre: ${KIND_INFO[k].prompt}. Length: ${L.target}${k === 'message' || k === 'dialogue' ? ', as several short paragraphs (one turn / message each)' : `, in ${L.paragraphs[0]}–${L.paragraphs[1]} paragraphs`}.
+1. Genre: ${kindPrompt(k)}. Length: ${L.target}${k === 'message' || k === 'dialogue' ? ', as several short paragraphs (one turn / message each)' : `, in ${L.paragraphs[0]}–${L.paragraphs[1]} paragraphs`}.
 2. SOUND NATIVE: write exactly what a native Japanese person would really write in that genre and situation — natural word choice, natural register, nothing translated from English, no textbook stiffness. Casual texts use the contractions and endings people really use; notices use real notice style.
 3. Coverage: about 95% of the words must be words the learner already knows — the KNOWN list below plus ${P.knownWords}. At most ${P.newWordsMax} new words; mark each with isNew true and give its gloss. Grammar and sentence length: ${P.rank <= 2 ? `simple ${P.level} grammar, short sentences` : `natural for ${P.level}`}. Kanji: ${P.rank <= 2 ? `use kanji only for words a ${P.level} learner meets in kanji (basic ones like 日本, 学校, 行く); write other words in kana — the app shows furigana from your readings` : P.rank >= 4 ? `write as a native would (normal kanji use for ${P.level}); the app shows furigana from your readings` : `use kanji the way a native would for ${P.level}-level words; write rarer words in kana or give their reading`}.
 4. Use EVERY target word below at least once, naturally (any conjugated form), and set its wordId on that token. Use the grammar points below naturally if they fit (list the ones you used in usedGrammar). Never force something unnatural.
@@ -180,6 +193,7 @@ export function wordPresent(w, fullText, tokens = []) {
   const text = String(fullText || '');
   if (!word) return false;
   if (text.includes(word)) return true;
+  if (asArray(w.forms).some((f) => f && text.includes(f))) return true; // Korean items list their conjugated forms
   if (w.reading && jaCount(w.reading) >= 3 && text.includes(w.reading)) return true;
   // Conjugated verbs / i-adjectives: the stem (word minus its last kana) when it still has kanji: 預ける → 預け.
   const stem = /(する|な)$/.test(word) ? word.replace(/(する|な)$/, '') : /[うくぐすつぬぶむるい]$/.test(word) ? word.slice(0, -1) : word;
@@ -197,6 +211,28 @@ export function normaliseQuestion(q) {
   if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return null;
   const type = QUESTION_TYPES.includes(q.type) ? q.type : null;
   return { prompt, options, answer, why: clip(q.why, 400), ...(type ? { type } : {}) };
+}
+
+/** Korean tokens: a space stuck to a word becomes its own token, so taps and word matches see the bare word. */
+function splitSpaces(toks) {
+  return toks.flatMap((t) => {
+    const m = t.text.match(/^(\s*)(\S[\s\S]*\S|\S)(\s*)$/);
+    if (!m || (!m[1] && !m[3])) return [t];
+    return [m[1] && { text: ' ' }, { ...t, text: m[2] }, m[3] && { text: ' ' }].filter(Boolean);
+  });
+}
+/** Tokens of a tapped sentence get the sentence's own spaces back when Gemini left them out. */
+function respace(tokens, sentence) {
+  const out = [];
+  let i = 0;
+  const gap = () => { let sp = false; while (/\s/.test(sentence[i] || '')) { i++; sp = true; } if (sp && out.length) out.push({ text: ' ' }); };
+  for (const t of splitSpaces(tokens)) {
+    if (!t.text.trim()) continue;
+    gap();
+    out.push(t);
+    for (const ch of t.text) { if (/\s/.test(ch)) continue; while (/\s/.test(sentence[i] || '')) i++; i += ch.length; }
+  }
+  return out;
 }
 
 function grammarUsed(point, text) {
@@ -248,7 +284,9 @@ export function validateReading(raw, { kind = 'story', length = 'short', targetW
       if (hasJa(text)) jaTokenCount++;
       if (HAN_RE.test(text)) { kanjiTokens++; if (out.reading) readTokens++; }
     }
+    if (isKo()) toks.splice(0, toks.length, ...splitSpaces(toks));
     const ptext = toks.map((t) => t.text).join('').trim();
+    if (isKo() && ptext.length > 15 && !/\s/.test(ptext)) throw bad('Reading: the Korean text has no spaces');
     if (!ptext || !hasJa(ptext)) continue;
     paragraphs.push(toks);
     paragraphsEn.push(clip(isObj(p) ? p.en : '', 1500));
@@ -263,7 +301,7 @@ export function validateReading(raw, { kind = 'story', length = 'short', targetW
   // Sensible text: really Japanese, really tokenised.
   const nonSpace = fullText.replace(/\s/g, '');
   const latin = (nonSpace.match(/[A-Za-z]/g) || []).length;
-  if (latin > nonSpace.length * 0.08) throw bad('Reading: too much non-Japanese text');
+  if (latin > nonSpace.length * 0.08) throw bad(`Reading: too much non-${LANG_EN()} text`);
   if (longTokens > 0 && longTokens > tokenCount * 0.05) throw bad('Reading: the text is not split into words');
   if (jaTokenCount < chars / 6) throw bad('Reading: the text is not split into words');
   if (kanjiTokens && readTokens < kanjiTokens * 0.8) throw bad('Reading: readings missing for words with kanji');
@@ -285,7 +323,7 @@ export function validateReading(raw, { kind = 'story', length = 'short', targetW
   const questions = asArray(raw.questions).map(normaliseQuestion).filter(Boolean).slice(0, dokkaiStyle(k, length) ? 5 : 3);
   if (questions.length < 2) throw bad('Reading: fewer than 2 valid questions');
   const title = clip(raw.title, 60);
-  if (!hasJa(title)) throw bad('Reading: no Japanese title');
+  if (!hasJa(title)) throw bad(`Reading: no ${LANG_EN()} title`);
   let en = clip(raw.en, 4000);
   if (!en) en = paragraphsEn.filter(Boolean).join('\n\n');
   if (!en || jaCount(en) > en.length * 0.3) throw bad('Reading: translation missing');
@@ -340,7 +378,7 @@ export function sentencesOf(tokens) {
   const out = [];
   const ts = asArray(tokens);
   let start = 0, depth = 0;
-  const END = /[。！？!?]$/, OPEN = /^[「『（(]+$/, CLOSE = /^[」』）)]+$/;
+  const END = isKo() ? /[.。！？!?]$/ : /[。！？!?]$/, OPEN = /^[「『（(]+$/, CLOSE = /^[」』）)]+$/;
   const QUOTE_TAIL = /^(と|って|っ|とか|という|て)/;
   for (let i = 0; i < ts.length; i++) {
     const tx = String(ts[i]?.text || '');
@@ -408,6 +446,8 @@ export const pasteConfig = {
 };
 
 const SENT_END = /[。！？!?]/;
+/** Korean sentences end in a plain full stop (but not inside 3.5 or an initial). */
+const koStop = (p, i) => isKo() && p[i] === '.' && (i + 1 >= p.length || /[\s」』）)】〉》"’”]/.test(p[i + 1]));
 const CLOSERS = /[」』）)】〉》"’”]/;
 
 /** Pure. Normalise pasted text: unify newlines, drop control chars / zero-width chars, collapse runs of blank lines. */
@@ -418,7 +458,7 @@ export function normalisePaste(raw) {
 
 /** Pure. One paragraph → sentences (keeps closing quotes with their sentence; cuts very long runs at 、 / spaces). */
 export function splitSentences(paragraph, max = pasteConfig.maxSentenceChars) {
-  const p = String(paragraph ?? '').replace(/\s*\n\s*/g, '').trim();
+  const p = String(paragraph ?? '').replace(/\s*\n\s*/g, isKo() ? ' ' : '').trim();
   const out = [];
   let cur = '', depth = 0;
   const OPEN = /[「『（(【〈《]/, CLOSE = /[」』）)】〉》]/;
@@ -427,7 +467,7 @@ export function splitSentences(paragraph, max = pasteConfig.maxSentenceChars) {
     cur += ch;
     if (OPEN.test(ch)) depth++;
     else if (CLOSE.test(ch)) depth = Math.max(0, depth - 1);
-    if (SENT_END.test(ch) && depth === 0) {
+    if ((SENT_END.test(ch) || koStop(p, i)) && depth === 0) {
       while (i + 1 < p.length && (SENT_END.test(p[i + 1]) || CLOSERS.test(p[i + 1]))) cur += p[++i];
       out.push(cur.trim()); cur = '';
     }
@@ -465,11 +505,12 @@ export function scriptRuns(sentence) {
   return out.flatMap((w) => (/^\p{Script=Hiragana}{7,}$/u.test(w) ? w.split(/(?<=[はがをにでとも])/u) : [w])).filter((w) => w !== '');
 }
 
-let SEG = null;
+const SEG = {};
 function defaultSegmenter() {
-  if (SEG !== null) return SEG;
-  try { SEG = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('ja', { granularity: 'word' }) : false; } catch { SEG = false; }
-  return SEG;
+  const l = activeLang();
+  if (SEG[l] !== undefined) return SEG[l];
+  try { SEG[l] = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(l, { granularity: 'word' }) : false; } catch { SEG[l] = false; }
+  return SEG[l];
 }
 
 /**
@@ -513,7 +554,7 @@ export function buildPasteText(raw, { title = '', segmenter } = {}) {
     const sentences = splitSentences(para);
     // very long paragraphs (no line breaks) become several paragraphs of ≤ 4 sentences so pages stay balanced
     for (let i = 0; i < sentences.length; i += 4) {
-      const toks = sentences.slice(i, i + 4).flatMap((s) => segmentWords(s, segmenter));
+      const toks = sentences.slice(i, i + 4).flatMap((s, k) => [...(k && isKo() ? [{ text: ' ' }] : []), ...segmentWords(s, segmenter)]);
       if (toks.length) paragraphs.push(toks);
     }
   }
@@ -538,10 +579,10 @@ export function buildPasteText(raw, { title = '', segmenter } = {}) {
 /** Pure. Is the pasted text usable (has enough Japanese)? -> '' | reason */
 export function pasteProblem(raw) {
   const t = normalisePaste(raw);
-  if (!t) return 'Paste some Japanese text first.';
+  if (!t) return `Paste some ${LANG_EN()} text first.`;
   const ja = jaCount(t);
-  if (ja < 10) return 'That doesn’t look like Japanese — paste a Japanese text (at least a sentence or two).';
-  if (ja < t.replace(/\s/g, '').length * 0.3) return 'That text is mostly not Japanese. Paste a Japanese text.';
+  if (ja < 10) return `That doesn’t look like ${LANG_EN()} — paste a ${LANG_EN()} text (at least a sentence or two).`;
+  if (ja < t.replace(/\s/g, '').length * 0.3) return `That text is mostly not ${LANG_EN()}. Paste a ${LANG_EN()} text.`;
   return '';
 }
 
@@ -620,6 +661,7 @@ export function validateSentenceGloss(raw, sentence) {
   const joined = tokens.map((t) => t.text).join('').replace(/\s/g, '');
   const tokensOk = !!tokens.length && joined === want;
   if (!tokensOk) tokens = [];
+  else if (isKo()) tokens = respace(tokens, String(sentence ?? '').trim());
   const grammar = asArray(raw.grammar).filter(isObj).map((g) => ({ pattern: clip(g.pattern, 40), note: clip(g.note, 400) }))
     .filter((g) => g.pattern && hasJa(g.pattern) && g.note).slice(0, 3);
   const register = ['casual', 'polite', 'formal', 'written'].includes(raw.register) ? raw.register : '';

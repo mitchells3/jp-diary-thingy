@@ -1,6 +1,7 @@
 // setup.js — "Check my setup": one screen that checks everything the app depends on and says how to fix it.
 // Cost-aware: at most 3 Gemini requests per run (one tiny chat reply, one short voice line, and a key check
 // or the voice fallback only when needed). runChecks() is UI-free and dependency-injected for tests.
+import { activeLang } from '../lang.js';
 import { html, raw, formatBytes, localDateStr } from '../util.js';
 import { icons } from './icons.js';
 
@@ -10,9 +11,9 @@ const SAY = 'はい、準備できました。';
 export const CHECKS = [
   { id: 'key', title: 'Gemini API key' },
   { id: 'chat', title: 'Feedback model' },
-  { id: 'practice', title: '練習 Practice module' },
+  { id: 'practice', title: 'Practice module' },
   { id: 'voice', title: 'Natural voice (Gemini)' },
-  { id: 'devicevoice', title: 'Device Japanese voice' },
+  { id: 'devicevoice', title: 'Device voice' },
   { id: 'mic', title: 'Microphone' },
   { id: 'storage', title: 'Storage' },
   { id: 'backup', title: 'Backups' },
@@ -34,6 +35,7 @@ const VOICE_FIX = {
   android: 'Settings → System → Languages → Text-to-speech → Google → Install voice data → Japanese.',
   other: 'Install a Japanese voice in your system’s text-to-speech settings.',
 };
+const voiceFix = (p) => (activeLang() === 'ko' ? VOICE_FIX[p].replace(/Japanese/g, 'Korean').replace(/Kyoko( or O-ren)?/, 'Yuna') : VOICE_FIX[p]);
 const MIC_FIX = {
   ios: 'Settings → Safari (or the home-screen app) → Microphone → Allow, then reload.',
   android: 'Tap the icon left of the address bar → Permissions → Microphone → Allow.',
@@ -91,10 +93,10 @@ export async function runChecks(app, deps = {}, onUpdate = () => {}) {
     })(),
     // Device voice
     (async () => {
-      const info = await (deps.japaneseVoiceInfo || (async () => (await import('../tts.js')).japaneseVoiceInfo()))().catch(() => ({ available: false }));
+      const info = await (deps.japaneseVoiceInfo || (async () => (await import('../tts.js'))[activeLang() === 'ko' ? 'koreanVoiceInfo' : 'japaneseVoiceInfo']()))().catch(() => ({ available: false }));
       const gem = (s.ttsEngine || 'gemini') === 'gemini' && key;
       if (info.available) set('devicevoice', { state: 'ok', detail: `${info.voiceName}${gem ? ' — used when Gemini’s voice isn’t available.' : '.'}` });
-      else set('devicevoice', { state: gem ? 'warn' : 'fail', detail: gem ? 'None installed — only matters as the offline fallback.' : 'No Japanese voice installed, so replies can’t be read aloud.', fix: VOICE_FIX[deps.platform || platform()] });
+      else set('devicevoice', { state: gem ? 'warn' : 'fail', detail: gem ? 'None installed — only matters as the offline fallback.' : `No ${activeLang() === 'ko' ? 'Korean' : 'Japanese'} voice installed, so replies can’t be read aloud.`, fix: voiceFix(deps.platform || platform()) });
     })(),
     // Microphone
     (async () => {

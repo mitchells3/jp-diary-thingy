@@ -6,6 +6,7 @@
 import { html, raw, localDateStr } from '../util.js';
 import { createPlayer, RATES, parseYouTubeUrl } from '../yt.js';
 import * as L from './listen-core.js';
+import { activeLang, langOf } from '../lang.js';
 import { loadLibrary } from './listen-player.js';
 
 const PLAY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>';
@@ -19,7 +20,7 @@ export const watchHref = (id, start = 0) => `#/listen/watch/${encodeURIComponent
 function readResume() { try { return JSON.parse(localStorage.getItem(RESUME_KEY) || '{}') || {}; } catch { return {}; } }
 function writeResume(map) { try { localStorage.setItem(RESUME_KEY, JSON.stringify(map)); } catch { /* private mode */ } }
 /** Videos left part-way in Just watch, newest first (Listen home shows the first as "Continue watching"). */
-export function continueWatching() { return L.watchResumeList(readResume()); }
+export function continueWatching() { const m = readResume(); return L.watchResumeList(m).filter((c) => langOf(m[c.videoId]) === activeLang()); }
 
 const minLabel = (m) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
 
@@ -78,7 +79,7 @@ async function renderPicker(root, app) {
       ${lib.videos.length ? html`<section class="card" aria-labelledby="lsn-wlib-h"><span id="lsn-wlib-h" class="ls-card-title">From the library</span>
         <ul class="lsn-list">${lib.videos.filter((v) => !skip.has(v.id)).slice(0, 40).map((v) => html`<li><a class="lsn-item" href="${watchHref(v.id, v.start)}" data-watchlib>
           ${thumbImg(v.id, 'lsn-item-thumb', 96, 54)}<span class="lsn-item-main"><span class="lsn-item-title">${v.title || 'YouTube video'}</span>
-          <span class="small muted">${chById.get(v.channel)?.name || ''}${v.level ? ` · ${v.level}` : ''}</span></span></a></li>`)}</ul></section>` : ''}`);
+          <span class="small muted">${chById.get(v.channel)?.name || ''}${v.level ? ` · ${L.levelTag(v.level)}` : ''}</span></span></a></li>`)}</ul></section>` : ''}`);
   }
   root.addEventListener('submit', (ev) => {
     if (!ev.target.matches('[data-watchpaste]')) return;
@@ -157,7 +158,7 @@ async function renderPlayer(root, app, videoId, startRaw) {
     let d = 0;
     try { d = Number(player.player?.getDuration?.()) || 0; } catch { /* */ }
     const t = player.currentTime();
-    if (t > 0) writeResume(L.putWatchResume(readResume(), videoId, { t, title, duration: d }));
+    if (t > 0) writeResume(L.putWatchResume(readResume(), videoId, { t, title, duration: d, lang: activeLang() }));
   }
   function tick() {
     if (!alive) return;

@@ -1,4 +1,5 @@
 // calendar.js — streaks + month heatmap + day list.
+import { activeLang } from '../lang.js';
 import { html, raw, localDateStr, parseLocalDate, formatMonthTitle, formatDateJa, secondsByDate, pad2, formatDuration } from '../util.js';
 import { icons } from './icons.js';
 import { entryItem, emptyState } from './common.js';
@@ -38,7 +39,7 @@ export async function render(root, app) {
       const lvl = q ? (sec >= minSec * 3 ? 3 : sec >= minSec * 2 ? 2 : 1) : sec > 0 || sessionDays.has(ds) ? 'p' : 0;
       const missed = !q && ds < today && first && ds >= first;
       const cls = ['cal-cell', `lv-${lvl}`, ds === today && 'today', missed && 'missed', ds === selected && 'sel', ds > today && 'future'].filter(Boolean).join(' ');
-      const label = `${month + 1}月${d}日: ${q ? 'done' : sec || sessionDays.has(ds) ? 'too short' : missed ? 'missed' : 'no entry'}`;
+      const label = `${activeLang() === 'ko' ? `${month + 1}월 ${d}일` : `${month + 1}月${d}日`}: ${q ? 'done' : sec || sessionDays.has(ds) ? 'too short' : missed ? 'missed' : 'no entry'}`;
       cells.push(html`<button class="${cls}" data-day="${ds}" aria-label="${label}" ${ds === selected ? raw('aria-pressed="true"') : ''}><span>${d}</span></button>`);
     }
     const dayEntries = entries.filter((e) => e.date === selected).sort((a, b) => a.createdAt - b.createdAt);

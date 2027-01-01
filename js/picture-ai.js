@@ -7,14 +7,14 @@
 // No scores. Everything the learner is meant to SAY (natural, fixes[].natural, add[].ja, model) must SOUND NATIVE
 // (ai.js CARD_RULE). Transport = ai.js generateJson (model fallback, retries, key in the x-goog-api-key header only).
 
+import { activeLang, hasStudyText } from './lang.js';
 import { AIError, generateJson, blobToBase64, asText, asArray, isObj } from './ai.js';
 
 export { AIError };
 
 export const pictureConfig = { timeoutMs: 90000, maxTokens: 6144, maxModels: 3, maxImageBytes: 4 * 1024 * 1024, maxAudioBytes: 12 * 1024 * 1024 };
 
-const JA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
-const hasJa = (s) => JA_RE.test(String(s ?? ''));
+const hasJa = (s) => hasStudyText(s); // the study language: Japanese, or Hangul in Korean mode
 const clip = (v, n) => asText(v).replace(/[ \t]+/g, ' ').trim().slice(0, n).trim();
 const S = (description) => ({ type: 'string', description });
 const bad = (msg) => new AIError('bad_response', msg);
@@ -100,7 +100,7 @@ export function normalisePicture(raw, { typed = '' } = {}) {
   const heard = ['speech', 'silence', 'not_japanese'].includes(raw.heard) ? raw.heard : 'speech';
   let transcript = clip(raw.transcript, 1500);
   if (typed && !hasJa(transcript)) transcript = clip(typed, 1500);
-  if (heard === 'not_japanese') throw new AIError('no_speech', 'That didn’t sound like Japanese.');
+  if (heard === 'not_japanese') throw new AIError('no_speech', `That didn’t sound like ${activeLang() === 'ko' ? 'Korean' : 'Japanese'}.`);
   if (heard === 'silence' || !hasJa(transcript)) throw new AIError('no_speech', 'Gemini couldn’t hear a description.');
   const model = clip(raw.model, 600);
   if (!hasJa(model)) throw bad('Picture: no model description');
@@ -133,7 +133,7 @@ export async function describePicture({ apiKey, model, image, wavBlob, text = ''
   if (!/^image\//.test(img.mimeType || '')) img.mimeType = 'image/jpeg';
   const audio = typed ? null : await toInline(wavBlob ? { blob: wavBlob, mimeType: 'audio/wav' } : null, pictureConfig.maxAudioBytes, 'recording');
   if (!typed && !audio?.data) throw new AIError('no_speech', 'Nothing to check yet — record or type a description.');
-  if (typed && !hasJa(typed)) throw new AIError('no_speech', 'Type your description in Japanese.');
+  if (typed && !hasJa(typed)) throw new AIError('no_speech', `Type your description in ${activeLang() === 'ko' ? 'Korean' : 'Japanese'}.`);
   const parts = buildPictureParts({ image: img, audio, typed, hints, scene, level });
   let data;
   try {

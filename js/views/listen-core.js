@@ -3,7 +3,12 @@
 //   listenStats()      Trends aggregation: clips per week, average dictation score, what you miss most
 //   listenPseudoEntries() finished clips → pseudo-entries so computeStreaks() (unchanged, pure) counts their day
 //   windowFor()/nextWindow() which part of a video Gemini analyses; markMissed() highlight ranges in a line
+import { activeLang } from '../lang.js';
 import { weekKey, addDays, localDateStr } from '../util.js';
+
+/** Clip level as shown: JLPT for Japanese; plain words in Korean mode (the N5–N1 value is then only a sort order). */
+const KO_LEVEL = { N5: 'Beginner', N4: 'Upper beginner', N3: 'Intermediate', N2: 'Advanced', N1: 'Advanced' };
+export const levelTag = (l) => (activeLang() === 'ko' ? KO_LEVEL[l] || '' : l || '');
 
 export const KINDS = ['learner', 'everyday', 'travel', 'news'];
 export const KIND_INFO = {
@@ -87,7 +92,7 @@ export function suggestClip({ videos = [], channels = [], log = [], level = 'N3'
   const chById = new Map((channels || []).map((c) => [c.id, c]));
   const done = new Set((log || []).filter((r) => !isWatch(r)).map((r) => r?.videoId).filter(Boolean)); // just-watch ≠ studied
   const skipSet = new Set([...(skip || []), ...(exclude || [])]);
-  const me = lv(level);
+  const me = lv(activeLang() === 'ko' ? 'N5' : level); // the level setting is the Japanese one
   const open = (videos || []).filter((v) => v && typeof v.id === 'string' && !done.has(v.id) && !skipSet.has(v.id));
   // Long videos (known length > maxSec — from the library or learned from the player) only when nothing shorter is left.
   const short = open.filter((v) => !(videoDuration(v, durations) > maxSec));
@@ -113,7 +118,7 @@ export function suggestClip({ videos = [], channels = [], log = [], level = 'N3'
   const video = cands[0];
   if (!video) return null;
   const channel = chById.get(video.channel) || null;
-  const lvl = video.level || channel?.level || '';
+  const lvl = levelTag(video.level || channel?.level || '');
   const reason = lastAt[kind] === -Infinity
     ? `${KIND_INFO[kind].en}${lvl ? ` · ${lvl}` : ''} — a kind you haven’t tried yet`
     : `${KIND_INFO[kind].en}${lvl ? ` · ${lvl}` : ''} — next in your rotation`;
@@ -248,7 +253,7 @@ export function listenCardSpec(word, clip, line) {
   const reading = String(word?.reading || '').trim();
   const ja = String(line?.ja || '').trim();
   const ctx = ja && ja.includes(w) ? ja.split(w).join('＿＿') : '';
-  const front = `${meaning ? `“${meaning}”` : '(heard in a clip)'} → 日本語?${ctx ? ` · 「${ctx}」` : ''}`;
+  const front = `${meaning ? `“${meaning}”` : '(heard in a clip)'} → ${activeLang() === 'ko' ? '한국어' : '日本語'}?${ctx ? ` · 「${ctx}」` : ''}`;
   const back = `${w}${reading && reading !== w ? `（${reading}）` : ''}${ja ? ` — ${ja}` : ''}`;
   const title = String(clip?.title || '').trim();
   return { front, back, answer: w, note: title ? `Heard in: ${title}` : 'Heard in a listening clip', kind: 'listen' };
@@ -322,12 +327,12 @@ export function watchRecord({ startedAt, videoId, title = '', seconds = 0, rate 
 // ---------- "Continue watching" (per device, localStorage map { videoId: { t, title, at } }) ----------
 const WATCH_RESUME_MAX = 20;
 /** Remember where a video was left (drops it when near the end). -> new map */
-export function putWatchResume(map, videoId, { t = 0, title = '', at = Date.now(), duration = 0 } = {}) {
+export function putWatchResume(map, videoId, { t = 0, title = '', at = Date.now(), duration = 0, lang = '' } = {}) {
   const next = { ...(map && typeof map === 'object' ? map : {}) };
   delete next[videoId];
   const pos = Math.floor(Number(t) || 0);
   const d = Number(duration) || 0;
-  if (pos >= 15 && !(d > 0 && pos >= d - 20)) next[videoId] = { t: pos, title: String(title || ''), at };
+  if (pos >= 15 && !(d > 0 && pos >= d - 20)) next[videoId] = { t: pos, title: String(title || ''), at, ...(lang ? { lang } : {}) };
   const keys = Object.keys(next).sort((a, b) => (next[a].at || 0) - (next[b].at || 0));
   for (const k of keys.slice(0, Math.max(0, keys.length - WATCH_RESUME_MAX))) delete next[k];
   return next;
@@ -353,7 +358,7 @@ export const ytLink = (videoId, t = 0) => `https://youtu.be/${videoId}?t=${Math.
  */
 export function lineCardSpec(line, { videoId = '', title = '', register = '' } = {}) {
   const ja = String(line?.ja || '').trim();
-  if (!ja || !/[\u3040-\u30ff\u3400-\u9fff]/.test(ja)) return null;
+  if (!ja || !/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/.test(ja)) return null;
   const t = Math.max(0, Number(line?.t) || 0);
   const end = Math.max(t + 0.5, Number(line?.end) || t + 4);
   const reading = String(line?.reading || '').trim();

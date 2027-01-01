@@ -5,6 +5,7 @@
 //   afterRoute(app, view, main, { param, prevView })  document.title + focus the new screen's heading
 //   captureFocus(root)         → restore(): put focus back on the "same" control after an innerHTML repaint
 //   playPitchMelody('LHHH')    low/high tones per mora (Web Audio)
+import { activeLang } from './lang.js';
 import { announce, screenTitle, splitJapanese, hasJapanese, isMostlyJapanese, japaneseRatio, describePitch, html, raw } from './util.js';
 
 export { announce };
@@ -28,6 +29,10 @@ export function applyPrefs(app) {
 // lang tagging — Japanese that views render (model / user text) gets lang="ja" so screen readers switch voice
 // ---------------------------------------------------------------------------------------------------------------
 const SKIP_SEL = 'script, style, svg, textarea, input, select, option, code, pre, [contenteditable="true"], .sr-only, [data-no-lang]';
+/** Swap a text node for its tagged pieces. In a flex / grid box they stay one item, so a sentence never breaks apart. */
+function swapText(n, p, frag) {
+  if (/flex|grid/.test(getComputedStyle(p).display)) { const w = document.createElement('span'); w.append(frag); n.replaceWith(w); } else n.replaceWith(frag);
+}
 const BIG = new Set(['BODY', 'MAIN', 'HTML']);
 const effLang = (el) => (el.closest('[lang]')?.getAttribute('lang') || 'en').toLowerCase();
 
@@ -61,7 +66,7 @@ export function tagLanguage(root) {
         sp.textContent = x.text;
         frag.appendChild(sp);
       }
-      n.replaceWith(frag); changed++;
+      swapText(n, p, frag); changed++;
     } else if (lang.startsWith('ja') && !p.hasAttribute('lang') && /[A-Za-z]{4,}/.test(n.data)
       && japaneseRatio(p.textContent) < 0.15 && /[A-Za-z]{4,}/.test(p.textContent)) {
       p.setAttribute('lang', 'en'); changed++; // English inside a Japanese block (e.g. a gloss in a card)
@@ -92,7 +97,7 @@ function tagKorean(n, p, lang) {
   }
   if (!any) return 0;
   if (i < s.length) frag.appendChild(document.createTextNode(s.slice(i)));
-  n.replaceWith(frag);
+  swapText(n, p, frag);
   return 1;
 }
 
@@ -110,7 +115,7 @@ function labelWordLines(root) {
     if (p.getAttribute('aria-label') === text) continue;
     p.setAttribute('role', 'group');
     p.setAttribute('aria-label', text);
-    if (!p.hasAttribute('lang')) p.setAttribute('lang', 'ja');
+    if (!p.hasAttribute('lang')) p.setAttribute('lang', KO_RE.test(text) ? 'ko' : 'ja');
   }
 }
 
@@ -293,7 +298,7 @@ function settingsCard(app) {
     ${chk('reduceMotion', 'Reduce motion', 'Turns off animations in the app (your phone’s own setting is followed too).', !!s.reduceMotion)}
     ${chk('listenAutoplay', 'Auto-play listening cards', 'In Review, play each listening card’s sentence as soon as it appears.', s.listenAutoplay !== false)}
     ${chk('dyslexiaFont', 'Easier reading spacing', 'More space between letters, words and lines.', !!s.dyslexiaFont)}
-    ${chk('readSpaces', 'Spaces between words in Read (分かち書き)', 'Graded reading shows a small gap between words.', !!s.readSpaces)}
+    ${chk('readSpaces', activeLang() === 'ko' ? 'Spaces between words in Read' : 'Spaces between words in Read (分かち書き)', 'Graded reading shows a small gap between words.', !!s.readSpaces)}
     <p class="small muted">Sound effects can be turned on or off under Sound above.</p>`;
 }
 function mountSettings(app, main) {

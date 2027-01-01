@@ -1,5 +1,8 @@
 // views/guide.js — #/welcome (3-step first run), #/help (what each part is for + shortcuts), #/search (everything).
 // Pure logic lives in js/guide.js. Styles: css/guide.css (+ lessons.css .seg / .goal, shared).
+import { activeLang } from '../lang.js';
+import { localiseStatic } from '../ko-ui.js';
+import { goalsFor } from '../lessons-engine.js';
 import { html, raw, formatDateShort } from '../util.js';
 import * as G from '../guide.js';
 import { icons } from './icons.js';
@@ -8,6 +11,8 @@ let SFX = null;
 import('../sfx.js').then((m) => { SFX = m; }, () => {});
 const tap = (app) => { try { SFX?.play('tap', { app }); } catch { /* */ } };
 
+/** Help text comes from js/guide.js as data; in Korean mode it goes through the same label swap as templates. */
+const loc = (t) => (activeLang() === 'ko' ? localiseStatic(t) : t);
 const FALLBACK_GOALS = {
   travel: { ja: '旅行', en: 'Travel', desc: 'Hotels, restaurants, transport — plus the keigo staff use with you' },
   friends: { ja: '友だち', en: 'Friends & daily life', desc: 'Casual talk, plans, feelings' },
@@ -19,7 +24,7 @@ const FALLBACK_GOALS = {
 export async function renderWelcome(root, app) {
   let content = null;
   try { content = await app.loadContent(); } catch { /* lessons optional */ }
-  const goals = content?.GOALS || FALLBACK_GOALS;
+  const goals = goalsFor(content?.GOALS || FALLBACK_GOALS);
   const s = app.settings;
   const draft = {
     level: s.level || 'N3', goals: Array.isArray(s.lessonGoals) && s.lessonGoals.length ? s.lessonGoals.slice() : ['travel', 'friends'],
@@ -104,7 +109,7 @@ export async function renderWelcome(root, app) {
       }
       await app.setSetting('onboardedAt', Date.now());
       tap(app);
-      app.toast('All set — tap the red button and talk about the prompt. 頑張って！');
+      app.toast(`All set — tap the red button and talk about the prompt. ${activeLang() === 'ko' ? '화이팅!' : '頑張って！'}`);
       app.navigate('#/today');
     } catch (e) {
       saving = false; paint();
@@ -167,10 +172,10 @@ export function renderHelp(root, app) {
     <header class="page-head"><div><p class="eyebrow">Help</p><h1>What’s what</h1></div>
       <a class="btn btn-secondary btn-small" href="#/search">${raw(icons.search)} Search</a></header>
     <p class="muted gd-intro">Only <b>Today</b> matters day to day — its checklist sends you to the rest. Here’s what each part is for.</p>
-    ${G.FEATURES.map((grp) => html`<section class="gd-group"><h2 class="section-title">${grp.hub}</h2>
+    ${G.FEATURES.map((grp) => html`<section class="gd-group"><h2 class="section-title">${loc(grp.hub)}</h2>
       <ul class="gd-feats">${grp.items.map((f) => html`<li><a class="card gd-feat" href="${f.href}">
         <span class="gd-ja" lang="ja" aria-hidden="true">${f.ja}</span>
-        <span class="grow"><b>${f.en}</b><span class="small">${f.what}</span><span class="small muted gd-when">${f.when}</span></span>${raw(icons.chevR)}</a></li>`)}</ul></section>`)}
+        <span class="grow"><b>${f.en}</b><span class="small">${loc(f.what)}</span><span class="small muted gd-when">${f.when}</span></span>${raw(icons.chevR)}</a></li>`)}</ul></section>`)}
     <section class="gd-group"><h2 class="section-title">Keyboard ${mac ? '' : '(Mac / PC)'}</h2>
       <div class="card"><dl class="gd-keys">${G.SHORTCUTS.map(([k, d]) => html`<div><dt>${k.split(' or ').map((x, i) => html`${i ? ' or ' : ''}${x.split(' ').map((y, j) => html`${j ? ' ' : ''}<kbd>${y}</kbd>`)}`)}</dt><dd>${d}</dd></div>`)}</dl></div></section>
     <section class="gd-group"><h2 class="section-title">More</h2>

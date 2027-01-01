@@ -1,4 +1,5 @@
 // today.js — prompt, record button, pipeline progress, today's entries.
+import { activeLang } from '../lang.js';
 import { html, raw, formatDateJa, formatDuration, localDateStr } from '../util.js';
 import { promptForDay, promptList, randomIndex, REGISTERS, normRegister, normPack } from '../prompts.js';
 import { quietOn, setQuiet, quietMinChars, countChars, inAppDueCount } from '../daily.js';
@@ -40,7 +41,7 @@ const REC_ERRORS = {
 const STEPS = [
   ['save', 'Saved to your phone', '保存'],
   ['decode', 'Preparing the audio', '変換'],
-  ['measure', 'Measuring pace, pauses & pitch', '分析'],
+  ['measure', 'Measuring pace, pauses & voice', '分析'],
   ['ai', 'Getting feedback from Gemini', '添削'],
 ];
 
@@ -162,7 +163,7 @@ export async function render(root, app) {
   function paintScaffold() {
     const el = $('[data-n5scaffold]');
     if (!el) return;
-    if (app.settings.level !== 'N5') { el.hidden = true; el.innerHTML = ''; return; }
+    if (app.settings.level !== 'N5' || app.lang?.() === 'ko') { el.hidden = true; el.innerHTML = ''; return; }
     import('./howsay.js').then((m) => { if (el.isConnected) m.mountScaffold(el, app, prompt); }, (e) => console.warn('N5 scaffold unavailable', e?.message || e));
   }
   // ---------- v8 quiet mode: type (or mouth) the entry; counts by characters ----------
@@ -192,7 +193,7 @@ export async function render(root, app) {
   function paintStreak() {
     const s = app.streaks();
     const el = $('[data-streak]');
-    el.innerHTML = `${icons.flame}<span>${s.current}</span><small lang="ja">日</small>`;
+    el.innerHTML = `${icons.flame}<span>${s.current}</span><small lang="${activeLang()}">${activeLang() === 'ko' ? '일' : '日'}</small>`;
     el.classList.toggle('done', s.todayDone);
     el.setAttribute('aria-label', `Current streak ${s.current} days${s.todayDone ? ', today done' : ''}`);
   }

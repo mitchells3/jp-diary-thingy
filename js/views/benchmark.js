@@ -34,7 +34,7 @@ export async function render(root, app) {
   function recorderHtml(st) {
     const p = st.prompt;
     return html`<section class="card bench-rec" data-bench-rec>
-      <p class="label">${st.count ? `Benchmark #${st.count + 1}` : 'Your first benchmark'} · ${p.level}</p>
+      <p class="label">${st.count ? `Benchmark #${st.count + 1}` : 'Your first benchmark'}${p.level ? ` · ${p.level}` : ''}</p>
       <p lang="ja" class="bench-prompt">${p.ja}</p>
       <p class="muted">${p.en}</p>
       <p class="small muted">Talk for about 1–2 minutes. No notes, no retakes — this is a snapshot of how you speak today. It’s saved as a normal diary entry too.</p>

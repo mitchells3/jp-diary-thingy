@@ -7,6 +7,7 @@
 //     pretest?:'right'|'close'|'other', doneDates?:string[] /* local dates a lesson on it was finished */,
 //     targetId?:string /* the 今日の目標 target made at lock-in */ }
 
+import { activeLang } from './lang.js';
 import { review as srsReview } from './srs.js';
 import { targetKey } from './targets.js';
 import { levelDistance, levelRank, normLevel } from './level.js';
@@ -33,6 +34,15 @@ export const FALLBACK_GOALS = {
   jlpt: { ja: '学校', en: 'JLPT / exams', desc: 'Core vocab and grammar for your JLPT level' },
   work: { ja: '仕事', en: 'Part-time work', desc: 'Keigo you say: customers, phone, your manager' },
 };
+
+/** The goals that have words in this language. Korean starter words only cover travel and friends. */
+export function goalsFor(goals = FALLBACK_GOALS, lang = activeLang()) {
+  if (lang !== 'ko') return goals;
+  return {
+    travel: { ja: '여행', en: 'Travel', desc: 'Cafés, restaurants, hotels, shopping, transport' },
+    friends: { ja: '친구', en: 'Friends & daily life', desc: 'Greetings, introductions, plans, feelings' },
+  };
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // small helpers
@@ -308,7 +318,7 @@ export function grammarQueue({ points = [], progress = [], mistakes = [], target
     const st = prog.get(p.id)?.status;
     if (st && st !== 'new') continue; // taught already
     if (easy(p)) later.push({ id: p.id, point: p, source: 'curriculum', reason: `Easier review (${p.level}) — tap “I know this” to skip`, score: 0 });
-    else out.push({ id: p.id, point: p, source: 'curriculum', reason: 'Tae Kim order', score: 0 });
+    else out.push({ id: p.id, point: p, source: 'curriculum', reason: activeLang() === 'ko' ? 'Next on the beginner path' : 'Tae Kim order', score: 0 });
   }
   return out.concat(later);
 }
@@ -318,6 +328,7 @@ export function grammarQueue({ points = [], progress = [], mistakes = [], target
  * (today: N5 — the grammar starts at late N4). '' when nothing to say.
  */
 export function levelNote(level, points = []) {
+  if (activeLang() === 'ko') return '';
   const l = normLevel(level);
   if (l !== 'N5' || arr(points).some((p) => p?.level === 'N5')) return '';
   return 'Lessons start at late N4 — an N5 starter track is coming. Until then, take the first points slowly; your diary feedback is pitched at N5.';
@@ -577,6 +588,9 @@ function patternMatch(point, text) {
   return '';
 }
 
+/** 'Korean' / 'Japanese' for a grammar point or word (content items carry `lang`; ids start with it too). */
+const studyName = (x) => (x?.lang === 'ko' || /^ko\./.test(s(x?.id)) ? 'Korean' : 'Japanese');
+
 /**
  * Raw active-recall card specs for a finished grammar lesson (the app runs each through ai.fixRecallCard).
  * 2 cloze (fill) + 1 say-it + 1 fix-it if the pretest / say step had an error.
@@ -601,7 +615,7 @@ export function grammarCardSpecs(point, { wrong = null } = {}) {
   }
   const sayEx = arr(point?.examples).find((e) => s(e.en) && s(e.ja) && !out.some((c) => c.back.startsWith(s(e.ja)))) || arr(point?.examples)[0];
   if (sayEx?.ja && sayEx?.en) {
-    out.push({ kind: 'grammar', front: `Say it in Japanese (use ${title}): “${s(sayEx.en)}”`, back: s(sayEx.ja), answer: s(sayEx.ja), note: s(point.meaning) });
+    out.push({ kind: 'grammar', front: `Say it in ${studyName(point)} (use ${title}): “${s(sayEx.en)}”`, back: s(sayEx.ja), answer: s(sayEx.ja), note: s(point.meaning) });
   }
   if (wrong && s(wrong.said) && s(wrong.corrected) && normaliseAnswer(wrong.said) !== normaliseAnswer(wrong.corrected)) {
     out.push({ kind: 'grammar', front: `Fix it: 「${s(wrong.said)}」`, back: `${s(wrong.corrected)}${wrong.note ? ` — ${s(wrong.note)}` : ''}`, answer: s(wrong.corrected), note: `${title} · you said this in a lesson` });
@@ -615,7 +629,7 @@ export function vocabCardSpec(item, example = null) {
   const ctx = [s(item?.topic) ? s(item.topic) : '', s(ex.en) ? `e.g. “${s(ex.en)}”` : ''].filter(Boolean).join(' · ');
   return {
     kind: 'vocab',
-    front: `Say it in Japanese: ${s(item?.meaning)}${ctx ? `\n(${ctx})` : ''}`,
+    front: `Say it in ${studyName(item)}: ${s(item?.meaning)}${ctx ? `\n(${ctx})` : ''}`,
     back: `${s(item?.word)}（${s(item?.reading)}） — ${s(ex.ja)}`.replace(/ — $/, ''),
     answer: s(item?.word),
     note: item?.hear?.ja ? `You’ll hear: ${s(item.hear.ja)}` : '',

@@ -7,7 +7,7 @@ import { html, raw } from '../util.js';
 import { icons } from './icons.js';
 import { speak, stopSpeaking, unlockTTS, isTTSAvailable } from '../tts.js';
 import { cardsFromAnalysis } from '../srs.js';
-import { currentLang, tagLang } from '../lang.js';
+import { currentLang, tagLang, activeLang, hasStudyText } from '../lang.js';
 import { KEIGO_FORMS, KEIGO_VERBS, KEIGO_DRILL, EMAIL_PHRASES, checkKeigo, keigoDeck, keigoModel, recordKeigo, keigoSummary } from '../content/ja-business.js';
 import { scaffoldFor } from '../content/ja-n5.js';
 
@@ -76,7 +76,7 @@ export function normaliseHowSay(raw, makeErr = null) {
       register: HOWSAY_REGISTERS.includes(o.register) ? o.register : 'polite',
       who: clip(o.who, 60), when: clip(o.when, 240), en: clip(o.en, 240),
     };
-  }).filter((o) => o.ja && HAS_JA.test(o.ja) && !seen.has(o.ja) && seen.add(o.ja)).slice(0, 3);
+  }).filter((o) => o.ja && hasStudyText(o.ja) && !seen.has(o.ja) && seen.add(o.ja)).slice(0, 3);
   if (!options.length) {
     const msg = 'Gemini didn’t return a usable answer';
     throw typeof makeErr === 'function' ? makeErr(msg) : Object.assign(new Error(msg), { code: 'bad_response' });
@@ -103,7 +103,7 @@ export function howsayCardSpec(question, opt) {
   const who = opt.who ? `To ${opt.who.replace(/^to\s+/i, '')}` : 'Say it';
   const prompt = /[a-z]/i.test(question) ? question : (opt.en || question);
   return {
-    front: `${who} (${reg}): “${clip(prompt, 160)}” → 日本語?`,
+    front: `${who} (${reg}): “${clip(prompt, 160)}” → ${activeLang() === 'ko' ? '한국어' : '日本語'}?`,
     back: `${opt.ja}${opt.reading ? `（${opt.reading}）` : ''}\n${opt.when ? `${opt.when} ` : ''}(${reg}${opt.who ? `, ${opt.who}` : ''})`,
     answer: opt.ja, note: 'From “How do I say…?”', kind: 'vocab',
   };
@@ -120,7 +120,7 @@ export function howsayErrorText(e) {
 }
 
 // ───────────────────────────── small helpers ─────────────────────────────
-const RECENT_KEY = 'hn-howsay-recent';   // per device (not exported): last answers, re-openable without a new call
+const recentKey = () => (activeLang() === 'ko' ? 'hn-howsay-recent-ko' : 'hn-howsay-recent');   // per device (not exported): last answers, re-openable without a new call
 const KEIGO_KEY = 'hn-keigo-history';    // per device: drill results
 const lsJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? d; } catch { return d; } };
 const lsPut = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
@@ -150,14 +150,14 @@ export async function render(root, app, param) {
   const newDeck = () => { ks.deck = keigoDeck(KEIGO_DRILL, { forms: ks.forms, n: 8, seed: Date.now() % 100000, history: ks.history }); ks.i = 0; ks.answer = ''; ks.result = null; ks.score = 0; ks.round++; };
   newDeck();
 
-  const tabs = () => html`<nav class="hs-tabs" aria-label="How do I say sections">
+  const tabs = () => currentLang(app) === 'ko' ? '' : html`<nav class="hs-tabs" aria-label="How do I say sections">
     ${[['ask', '言い方', 'How do I say…?'], ['keigo', '敬語', 'Keigo drill'], ['email', 'メール', 'Email & chat']].map(([id, ja, en]) =>
       html`<a class="hs-tab${tab === id ? ' on' : ''}" href="#/howsay${id === 'ask' ? '' : `/${id}`}" ${tab === id ? raw('aria-current="page"') : ''}><span lang="ja">${ja}</span> <span>${en}</span></a>`)}
   </nav>`;
 
   function askBody() {
     const hasKey = !!app.settings.apiKey;
-    const recent = lsJson(RECENT_KEY, []) || [];
+    const recent = lsJson(recentKey(), []) || [];
     return html`
       <form class="card hs-form" data-askform>
         <label for="hs-q" class="ls-card-title">What do you want to say?</label>
@@ -259,8 +259,8 @@ export async function render(root, app, param) {
       const ai = await app.loadAI();
       const res = await askHowSay(ai, { apiKey: app.settings.apiKey, model: app.settings.model, text: st.q, who: st.who, level: app.settings.level || 'N3', signal: st.ctl.signal });
       st.res = res;
-      const recent = (lsJson(RECENT_KEY, []) || []).filter((r) => !(r.q === st.q && r.who === st.who));
-      lsPut(RECENT_KEY, [{ q: st.q, who: st.who, at: Date.now(), res }, ...recent].slice(0, 8));
+      const recent = (lsJson(recentKey(), []) || []).filter((r) => !(r.q === st.q && r.who === st.who));
+      lsPut(recentKey(), [{ q: st.q, who: st.who, at: Date.now(), res }, ...recent].slice(0, 8));
     } catch (e) {
       if (!alive) return;
       st.err = howsayErrorText(e);
@@ -300,7 +300,7 @@ export async function render(root, app, param) {
     if (b.dataset.who) { st.q = root.querySelector('[data-hsq]')?.value || st.q; st.who = b.dataset.who; paint(); return; }
     if (b.matches('[data-cancel]')) { st.ctl?.abort(); return; }
     if (b.dataset.recent != null) {
-      const r = (lsJson(RECENT_KEY, []) || [])[Number(b.dataset.recent)];
+      const r = (lsJson(recentKey(), []) || [])[Number(b.dataset.recent)];
       if (r?.res?.options?.length) { st.q = r.q; st.who = r.who || 'any'; st.res = r.res; st.made = new Set(); st.err = ''; paint(); }
       return;
     }

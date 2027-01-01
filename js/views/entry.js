@@ -8,6 +8,7 @@ import { icons } from './icons.js';
 import { statusPill, addFixCard } from './common.js';
 import { retellReady, summariseTake } from '../retell.js';
 import { createRepeatHost, splitSentences, stopAllRepeats } from '../repeat.js';
+import { activeLang } from '../lang.js';
 import { contrastForNote } from '../content/ja-pairs.js';
 import { createTutorHost, diffRows, severityTag } from './tutor.js';
 import { chunkDiff, attachCorrections, correctionSpans, rankPronunciation, inferSeverity, SEVERITY_LABEL,
@@ -34,7 +35,7 @@ const PRON_LABEL = { long_vowel: 'long vowel', sokuon: 'small っ', n: 'ん', r:
 
 const ts = (sec) => formatDuration(sec);
 /** v7: link from a pronunciation / pitch note to its minimal-pair drill (#/sounds/<contrast>). */
-const soundLink = (cid) => (cid ? html`<a class="snd-link" href="#/sounds/${cid}" data-sound-link="${cid}">Practise this sound →</a>` : '');
+const soundLink = (cid) => (cid && activeLang() !== 'ko' ? html`<a class="snd-link" href="#/sounds/${cid}" data-sound-link="${cid}">Practise this sound →</a>` : '');
 
 function seekBtn(t, label = ts(t), cls = 'ts-btn') {
   return html`<button class="${cls}" data-seek="${Number(t) || 0}" aria-label="Play from ${ts(t)}">${raw(icons.play)}<span>${label}</span></button>`;

@@ -9,6 +9,7 @@
 // Needs a Gemini key (Gemini writes the transcript + questions) and internet (YouTube). Library: js/content/ja-listening.js.
 import { html, raw, formatDateShort } from '../util.js';
 import { parseYouTubeUrl } from '../yt.js';
+import { activeLang } from '../lang.js';
 import * as L from './listen-core.js';
 import { renderClip, loadLibrary, unfinishedClips } from './listen-player.js';
 import { renderWatch, weeklyCard, continueWatching, watchHref } from './listen-watch.js';
@@ -132,12 +133,12 @@ export async function render(root, app, param) {
           ${kinds.map((k) => html`<button type="button" class="lsn-kind-btn" data-kind="${k}" aria-pressed="${ui.kind === k}"><span lang="ja">${L.KIND_INFO[k].ja}</span> ${L.KIND_INFO[k].en}</button>`)}
         </div>
         ${channelsHere.length > 1 ? html`<label class="field"><span>Channel</span><select class="input" data-channel>
-          <option value="">All channels</option>${channelsHere.map((c) => html`<option value="${c.id}" ${ui.channel === c.id ? 'selected' : ''}>${c.name}${c.level ? ` · ${c.level}` : ''}</option>`)}</select></label>` : ''}
+          <option value="">All channels</option>${channelsHere.map((c) => html`<option value="${c.id}" ${ui.channel === c.id ? 'selected' : ''}>${c.name}${c.level ? ` · ${L.levelTag(c.level)}` : ''}</option>`)}</select></label>` : ''}
         ${ui.channel && chById.get(ui.channel)?.note ? html`<p class="small muted">${chById.get(ui.channel).note}</p>` : ''}
         <ul class="lsn-list">${shown.slice(0, 40).map((v) => html`<li><a class="lsn-item${done.has(v.id) ? ' done' : ''}" href="${clipHref(v.id, v.start)}">
             ${thumbImg(v.id, 'lsn-item-thumb', 96, 54)}
             <span class="lsn-item-main"><span class="lsn-item-title">${v.title || 'YouTube video'}</span>
-              <span class="small muted">${chById.get(v.channel)?.name || ''}${v.level ? ` · ${v.level}` : ''}${L.lengthLabel(L.videoDuration(v, app.settings.listenDurations)) ? ` · ${L.lengthLabel(L.videoDuration(v, app.settings.listenDurations))}` : ''}${done.has(v.id) ? ' · done' : ''}</span></span></a></li>`)}</ul>
+              <span class="small muted">${chById.get(v.channel)?.name || ''}${v.level ? ` · ${L.levelTag(v.level)}` : ''}${L.lengthLabel(L.videoDuration(v, app.settings.listenDurations)) ? ` · ${L.lengthLabel(L.videoDuration(v, app.settings.listenDurations))}` : ''}${done.has(v.id) ? ' · done' : ''}</span></span></a></li>`)}</ul>
         ${!shown.length ? html`<p class="small muted">Nothing here yet.</p>` : ''}
       </section>` : ''}
       <section class="card lsn-history" aria-labelledby="lsn-hist-h">

@@ -2,11 +2,13 @@
 // Route: #/lessons/known. Grammar is grouped by curriculum band (Tae Kim's guide, more N3, N2, N1, spoken Japanese);
 // words by goal → topic. Saving writes progress records: ticked → 'known'; unticked (was 'known') → 'new'.
 // Items learned in lessons ('learning' / 'mastered') are shown as learned and not changed here.
+import { activeLang } from '../lang.js';
 import { html, raw } from '../util.js';
 import * as E from '../lessons-engine.js';
 import { icons } from './icons.js';
 import { topicLabel, loadLessonContent } from './lessons.js';
 
+const KO_BANDS = [{ id: 'ko', label: 'Beginner path', sub: 'Korean starter grammar, in order', test: () => true }];
 const BANDS = [
   { id: 'tk', label: 'Tae Kim’s guide', sub: 'Late N4 → N3, in his order', test: (o) => o < 10000 },
   { id: 'n3', label: 'More N3', sub: 'Beyond Tae Kim', test: (o) => o >= 10000 && o < 20000 },
@@ -32,7 +34,7 @@ export async function render(root, app) {
   let tab = 'grammar';
   const open = new Set(['tk']);
 
-  const grammarGroups = BANDS.map((b) => ({ ...b, list: points.filter((p) => b.test(Number(p.order) || 0)) })).filter((g) => g.list.length);
+  const grammarGroups = (activeLang() === 'ko' ? KO_BANDS : BANDS).map((b) => ({ ...b, list: points.filter((p) => b.test(Number(p.order) || 0)) })).filter((g) => g.list.length);
   const wordGroups = [];
   for (const [gid, g] of Object.entries(content.goals || {})) {
     const byTopic = new Map();

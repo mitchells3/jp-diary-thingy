@@ -64,7 +64,8 @@
 .lp-card { display: flex; flex-direction: column; gap: 10px; margin: 0 0 12px; }
 .lp-card-label { font-size: 0.78rem; color: var(--muted); }
 .lp-card-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.lp-q { font-size: 1.05rem; line-height: 1.55; display: flex; flex-direction: column; gap: 4px; }
+.lp-q { font-size: 1.05rem; line-height: 1.55; display: block; white-space: pre-line; }
+.lp-q > .lp-q-en { display: block; margin-bottom: 4px; }
 .lp-q-en { font-size: 0.86rem; color: var(--muted); }
 .lp-answer {
   border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--line)); background: var(--accent-soft); border-radius: 12px;

@@ -9,6 +9,7 @@ import { html, raw, localDateStr } from '../util.js';
 import { createPlayer, RATES, isNotEmbeddable } from '../yt.js';
 import { createRepeatHost, stopAllRepeats } from '../repeat.js';
 import { icons } from './icons.js';
+import { activeLang, langOf } from '../lang.js';
 import * as L from './listen-core.js';
 import { clipSnapshot, putClipResume, getClipResume, applyClipResume, unfinishedClipList } from '../daily.js';
 
@@ -22,19 +23,20 @@ const STEPS = [null,
   { en: 'Gist', ja: '大意' }, { en: 'Detail', ja: '詳細' }, { en: 'Dictation', ja: '書き取り' },
   { en: 'Transcript', ja: 'スクリプト' }, { en: 'Shadow', ja: 'シャドーイング' }];
 const coded = (message, code, extra = {}) => Object.assign(new Error(message), { code, ...extra });
-const hasJa = (s) => /[\u3040-\u30ff\u3400-\u9fff]/.test(String(s || ''));
+const hasJa = (s) => /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/.test(String(s || ''));
 
 // ---------- v8: resume a clip mid-way (per device; localStorage, not exported) ----------
 const RESUME_KEY = 'hn-listen-resume';
 function readResume() { try { return JSON.parse(localStorage.getItem(RESUME_KEY) || '{}') || {}; } catch { return {}; } }
 function writeResume(map) { try { localStorage.setItem(RESUME_KEY, JSON.stringify(map)); } catch { /* private mode / full */ } }
 /** Unfinished clips, newest first: [{ key, videoId, windowStart, title, step, at }] (Listen home shows "Continue"). */
-export function unfinishedClips() { return unfinishedClipList(readResume()); }
+export function unfinishedClips() { const m = readResume(); return unfinishedClipList(m).filter((c) => langOf(m[c.key]) === activeLang()); }
 /** Forget a clip's saved progress. */
 export function forgetClipProgress(key) { writeResume(putClipResume(readResume(), key, null)); }
 
 // ---------- shared loaders (also used by listen.js) ----------
-let aiP = null, libP = null, sfxP = null;
+let aiP = null, sfxP = null;
+const libP = {};
 /** js/listening-ai.js — rejects (code no_module) if it can't load. */
 export function loadListenAI() {
   if (!aiP) {
@@ -42,15 +44,16 @@ export function loadListenAI() {
   }
   return aiP;
 }
-/** js/content/ja-listening.js — never rejects: { channels, videos } (empty when unavailable). */
+/** js/content/<study language>-listening.js — never rejects: { channels, videos } (empty when unavailable). */
 export function loadLibrary() {
-  if (!libP) {
-    libP = import('../content/ja-listening.js').then((m) => ({
+  const lang = activeLang();
+  if (!libP[lang]) {
+    libP[lang] = import(lang === 'ko' ? '../content/ko-listening.js' : '../content/ja-listening.js').then((m) => ({
       channels: Array.isArray(m.LISTEN_CHANNELS) ? m.LISTEN_CHANNELS.filter((c) => c && c.id) : [],
       videos: Array.isArray(m.LISTEN_VIDEOS) ? m.LISTEN_VIDEOS.filter((v) => v && /^[A-Za-z0-9_-]{11}$/.test(String(v.id))) : [],
-    }), (e) => { console.warn('listening library unavailable', e?.message || e); libP = null; return { channels: [], videos: [] }; });
+    }), (e) => { console.warn('listening library unavailable', e?.message || e); libP[lang] = null; return { channels: [], videos: [] }; });
   }
-  return libP;
+  return libP[lang];
 }
 /** Sound effects (js/sfx.js) when present — never throws. */
 export function sfx(name) {
@@ -69,7 +72,7 @@ export function listenErrorMessage(e) {
     case 'model': return 'The selected Gemini model can’t read YouTube videos for this key. Pick another model in Settings, or retry.';
     case 'network': return e?.status >= 500 ? 'Gemini’s servers are busy right now. Retry in a moment.' : 'Couldn’t reach Gemini. Check your connection and retry.';
     case 'bad_response': return 'Gemini sent an answer the app couldn’t use for this clip. Retry, or try another part of the video.';
-    case 'no_speech': return 'There’s no clear Japanese speech in this part of the video (music, silence or another language).';
+    case 'no_speech': return `There’s no clear ${activeLang() === 'ko' ? 'Korean' : 'Japanese'} speech in this part of the video (music, silence or another language).`;
     case 'is_song': return 'This is a song. Songs are studied in 歌 Songs (key words, notes and Catch the word) rather than transcribed here.';
     case 'too_large': return 'This part of the video is too long for Gemini — try another clip.';
     case 'aborted': return 'Cancelled.';
@@ -378,7 +381,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
     clearTimeout(resumeTimer);
     resumeTimer = setTimeout(() => {
       const snap = st.clip ? clipSnapshot(st, { videoId, windowStart, title: libVideo?.title || st.clip?.title || st.clip?.meta?.title || '' }) : null;
-      if (snap && (snap.step > 1 || snap.gist != null || snap.heard)) writeResume(putClipResume(readResume(), resumeKey(), snap));
+      if (snap && (snap.step > 1 || snap.gist != null || snap.heard)) writeResume(putClipResume(readResume(), resumeKey(), { ...snap, lang: activeLang() }));
     }, 250);
   }
   offs.push(() => clearTimeout(resumeTimer));

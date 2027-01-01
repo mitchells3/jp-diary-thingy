@@ -18,6 +18,7 @@
 //   words:[{ word, reading, meaning, t /*s, approx first occurrence or null*/, example, exampleEn, register:'everyday'|'song'|'written', songNote }],
 //   notes:[{ title, explain, example, exampleEn }], rejected /*count of fields the lyric guard dropped*/ }
 
+import { activeLang, hasStudyText } from './lang.js';
 import { AIError, generateJson, generationConfig, asText, asArray, isObj } from './ai.js';
 
 export { AIError };
@@ -33,11 +34,10 @@ export const songConfig = {
 
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const LIST_RE = /^[A-Za-z0-9_-]{10,80}$/;
-const JA_CH = '\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Han}ー々〆〜ヶ';
-const JA_RE = new RegExp(`[${JA_CH}]`, 'u');
+const JA_CH = '\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Han}\\p{Script=Hangul}ー々〆〜ヶ'; // Hangul too: the lyric guard covers Korean songs
 /** A Japanese run: Japanese chars, allowing ONE space / 、 / ・ between them (lyric lines are often spaced). */
 const jaRunRe = (n) => new RegExp(`(?:[${JA_CH}][\\s\\u3000、・,]?){${n},}`, 'u');
-const hasJa = (s) => JA_RE.test(String(s ?? ''));
+const hasJa = (s) => hasStudyText(s); // the study language: Japanese, or Hangul in Korean mode
 const clip = (v, n) => asText(v).replace(/\s+/g, ' ').trim().slice(0, n).trim();
 const S = (description) => ({ type: 'string', description });
 const bad = (msg) => new AIError('bad_response', msg);
@@ -217,7 +217,7 @@ function timeOf(v, maxT) {
 export function normaliseSong(raw, { durationSec = 0 } = {}) {
   if (!isObj(raw)) throw bad('Song: invalid response');
   const music = MUSIC.includes(raw.music) ? raw.music : 'japanese';
-  if (music !== 'japanese') throw new AIError('no_speech', music === 'not_song' ? 'This doesn’t seem to be a song.' : 'No Japanese vocals found in this song.');
+  if (music !== 'japanese') throw new AIError('no_speech', music === 'not_song' ? 'This doesn’t seem to be a song.' : `No ${activeLang() === 'ko' ? 'Korean' : 'Japanese'} vocals found in this song.`);
   let rejected = 0;
   const safe = (s, opts) => { const ok = lyricGuard(s, opts); if (!ok) rejected++; return ok; };
   const maxT = Number(durationSec) > 0 ? Number(durationSec) : 0;
@@ -381,7 +381,7 @@ export function songCardSpec(w, song = {}) {
   const title = clip(song.titleJa || song.title, 60);
   const cloze = ex && ex.includes(word) ? ex.split(word).join('＿＿') : '';
   const label = w.register === 'written' ? WRITTEN_LABEL : w.register === 'song' ? '(song word)' : '';
-  const front = cloze ? `Fill the gap (“${meaning}”${label ? ` ${label}` : ''}): 「${cloze}」` : `“${meaning}”${label ? ` ${label}` : ''} → 日本語?${title ? ` (a word from ${title})` : ''}`;
+  const front = cloze ? `Fill the gap (“${meaning}”${label ? ` ${label}` : ''}): 「${cloze}」` : `“${meaning}”${label ? ` ${label}` : ''} → ${activeLang() === 'ko' ? '한국어' : '日本語'}?${title ? ` (a word from ${title})` : ''}`;
   const reading = w.reading && w.reading !== word ? `（${w.reading}）` : '';
   const exPart = ex ? ` — ${ex}${w.exampleEn ? ` (${clip(w.exampleEn, 160)})` : ''}${w.register === 'written' ? ` ${WRITTEN_LABEL}` : ' (casual, friends)'}` : '';
   const note = w.songNote ? ` · ${clip(w.songNote, 240)}` : '';

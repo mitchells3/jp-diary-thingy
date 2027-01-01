@@ -8,7 +8,7 @@
 import { html, raw, localDateStr, formatDateShort } from '../util.js';
 import { speak, unlockTTS, stopSpeaking } from '../tts.js';
 import { createRepeatHost, stopAllRepeats } from '../repeat.js';
-import { currentLang } from '../lang.js';
+import { currentLang, activeLang } from '../lang.js';
 import { inputModes } from './listen.js';
 import {
   READING_KINDS, READING_LENGTHS, KIND_INFO, LENGTH_INFO, sentencesOf, isWordToken, showFurigana, readingChars, rubyParts,
@@ -75,7 +75,7 @@ export function readingInputs({ vocab = [], grammar = [], progress = [], cards =
     .concat(starterWords(vocab, level).filter((v) => !seen.has(v.id) && !knownIds.includes(v.id)))
     .slice(0, 160).map((v) => ({ id: v.id, word: v.word, reading: v.reading, meaning: v.meaning }));
   return {
-    targetWords: targets.map((v) => ({ id: v.id, word: v.word, reading: v.reading, meaning: v.meaning })),
+    targetWords: targets.map((v) => ({ id: v.id, word: v.word, reading: v.reading, meaning: v.meaning, ...(v.forms ? { forms: v.forms } : {}) })),
     grammarPoints: grammarPoints.map((g) => ({ id: g.id, title: g.title, meaning: g.meaning, detect: g.detect })),
     knownWords,
   };
@@ -83,6 +83,7 @@ export function readingInputs({ vocab = [], grammar = [], progress = [], cards =
 
 /** Starter "known" words for a level: vocab tagged with a band below the learner's level, closest band first. */
 export function starterWords(vocab = [], level = 'N3') {
+  if (vocab[0]?.lang === 'ko') return vocab.filter((v) => Number(v.importance) === 1).slice(0, 100); // no JLPT tags: the most basic words
   const bands = levelProfile(level).knownBands;
   return vocab.filter((v) => v && bands.includes(v.jlpt))
     .map((v, i) => ({ v, i })).sort((a, b) => levelRank(b.v.jlpt) - levelRank(a.v.jlpt) || a.i - b.i).map((x) => x.v);
@@ -239,7 +240,7 @@ async function renderHome(root, app) {
       <section class="card rd-pick" aria-labelledby="rd-pick-h">
         <span id="rd-pick-h" class="ls-card-title">Pick your own</span>
         <div class="rd-chips" role="group" aria-label="Genre">${READING_KINDS.map((k) => html`<button type="button" class="lsn-kind-btn" data-kind="${k}" aria-pressed="${ui.kind === k}"><span lang="ja">${KIND_INFO[k].ja}</span> ${KIND_INFO[k].en}</button>`)}</div>
-        <div class="rd-seg" role="group" aria-label="Length">${READING_LENGTHS.map((l) => html`<button type="button" class="rd-seg-btn" data-length="${l}" aria-pressed="${ui.length === l}">${LENGTH_INFO[l].en} <span class="small muted">${LENGTH_INFO[l].desc}</span></button>`)}</div>
+        <div class="rd-seg" role="group" aria-label="Length">${READING_LENGTHS.map((l) => html`<button type="button" class="rd-seg-btn" data-length="${l}" aria-pressed="${ui.length === l}">${LENGTH_INFO[l].en} <span class="small muted">${(activeLang() === 'ko' ? LENGTH_INFO[l].desc.replace(' · 読解', '') : LENGTH_INFO[l].desc)}</span></button>`)}</div>
         ${busy === 'custom' ? loading('your text') : html`<button type="button" class="btn btn-secondary btn-wide" data-gencustom ${cantGen || busy ? raw('aria-disabled="true"') : ''}>Write it · ${LENGTH_INFO[ui.length].en} ${KIND_INFO[ui.kind].en.toLowerCase()}</button>`}
         ${ui.error && ui.error.where === 'custom' ? html`<p class="small lsn-err" role="alert">${ui.error.msg}</p>` : ''}
       </section>
@@ -253,8 +254,8 @@ async function renderHome(root, app) {
         <button type="button" class="btn btn-secondary btn-wide" data-paste-open>Open in the reader</button>
         ${ui.error && ui.error.where === 'paste' ? html`<p class="small lsn-err" role="alert">${ui.error.msg}</p>` : ''}
       </section>
-      <a class="card rt-week-card rd-exam-link" href="#/exam" data-exam-link><span class="ls-card-title"><span lang="ja">模試</span> · Exam practice</span>
-        <span class="small muted">JLPT-style 言語知識 · 読解 · 聴解, timed or untimed</span><span class="rt-week-go" aria-hidden="true">›</span></a>
+      ${currentLang(app) === 'ko' ? '' : html`<a class="card rt-week-card rd-exam-link" href="#/exam" data-exam-link><span class="ls-card-title"><span lang="ja">模試</span> · Exam practice</span>
+        <span class="small muted">JLPT-style 言語知識 · 読解 · 聴解, timed or untimed</span><span class="rt-week-go" aria-hidden="true">›</span></a>`}
       <section class="card rd-history" aria-labelledby="rd-hist-h">
         <div class="ls-plan-head"><span id="rd-hist-h" class="ls-card-title">Your reads</span>
           ${recs.length ? html`<span class="small muted">${recs.filter((r) => r.finishedAt).length} finished</span>` : ''}</div>
@@ -683,7 +684,7 @@ async function renderPaste(root, app, recIn) {
       ${qs.map((q, j) => {
         const choice = ans[j] ?? null;
         return html`<div class="rd-q">${q.type && QUESTION_TYPE_INFO[q.type] ? html`<span class="rd-qtype"><span lang="ja">${QUESTION_TYPE_INFO[q.type].ja}</span> · ${QUESTION_TYPE_INFO[q.type].en}</span>` : ''}
-          <span class="lp-q" lang="${/[\u3040-\u30ff\u4e00-\u9fff]/.test(q.prompt) ? 'ja' : 'en'}">${q.prompt}</span>
+          <span class="lp-q" lang="${/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7a3]/.test(q.prompt) ? 'ja' : 'en'}">${q.prompt}</span>
           <div class="mcq" role="group">${q.options.map((o, oi) => {
             const done = choice != null, picked = choice === oi;
             const cls = done ? (oi === q.answer ? ' right' : picked ? ' wrong' : ' dim') : '';

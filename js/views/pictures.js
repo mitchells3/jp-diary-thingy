@@ -10,7 +10,9 @@ import { html, raw, localDateStr } from '../util.js';
 import { speak, unlockTTS, stopSpeaking, isTTSAvailable } from '../tts.js';
 import { createRepeatHost, stopAllRepeats } from '../repeat.js';
 import { inputModes } from './listen.js';
-import { PICTURE_SCENES, PICTURE_SHOTS, PICTURES } from '../content/ja-pictures.js';
+import * as JA from '../content/ja-pictures.js';
+import * as KO from '../content/ko-pictures.js';
+import { activeLang } from '../lang.js';
 import { findShotPictures, attribution } from '../pictures-commons.js';
 import { describePicture, pictureCardSpecs, pictureErrorMessage } from '../picture-ai.js';
 
@@ -36,6 +38,11 @@ const ls = () => { try { return typeof localStorage !== 'undefined' ? localStora
 export function readLog() { try { const v = JSON.parse(ls()?.getItem(LOG_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } }
 function writeLog(list) { try { ls()?.setItem(LOG_KEY, JSON.stringify(list.slice(-200))); } catch { /* */ } }
 
+/** Photos follow the study language: Japan in Japanese mode, Korea in Korean mode. */
+const shotList = () => (activeLang() === 'ko' ? KO.PICTURE_SHOTS : JA.PICTURE_SHOTS);
+const sceneMap = () => (activeLang() === 'ko' ? KO.PICTURE_SCENES : JA.PICTURE_SCENES);
+const { PICTURES } = JA;
+
 /** Season of a date (Japan): newyear (Dec 28 – Jan 7), spring (Mar–May), summer (Jun–Aug), autumn (Sep–Nov), winter. */
 export function seasonOf(date = new Date()) {
   const m = date.getMonth() + 1, d = date.getDate();
@@ -47,7 +54,7 @@ export function seasonOf(date = new Date()) {
  * Next shot to describe: never-done shots first (then least recently done), in-season or season-less shots before
  * out-of-season ones, the learner's goals first, rotating by date so it changes daily. Pure.
  */
-export function pickShot({ shots = PICTURE_SHOTS, log = [], scene = '', goals = [], date = localDateStr(), season = seasonOf(), exclude = [] } = {}) {
+export function pickShot({ shots = shotList(), log = [], scene = '', goals = [], date = localDateStr(), season = seasonOf(), exclude = [] } = {}) {
   const ex = new Set(exclude);
   const pool = shots.filter((s) => (!scene || s.scene === scene) && !ex.has(s.id));
   const list = pool.length ? pool : shots.filter((s) => !scene || s.scene === scene);
@@ -125,17 +132,17 @@ function head(sub = '') {
 export async function render(root, app, sub = '') {
   const [shotId, nRaw] = String(sub || '').split('/');
   const goals = Array.isArray(app.settings.lessonGoals) ? app.settings.lessonGoals : [];
-  let shot = shotId ? PICTURE_SHOTS.find((s) => s.id === shotId) : null;
-  if (!shot) shot = pickShot({ log: readLog(), goals, scene: app.settings.picScene || '' }) || PICTURE_SHOTS[0];
+  let shot = shotId ? shotList().find((s) => s.id === shotId) : null;
+  if (!shot) shot = pickShot({ log: readLog(), goals, scene: sceneMap()[app.settings.picScene] ? app.settings.picScene : '' }) || shotList()[0];
   let alive = true, abort = null, ctrl = null, recTimer = 0, autoStop = 0, attemptUrl = null, playEl = null;
   const host = createRepeatHost(app, { context: 'pictures' });
   const st = {
-    scene: app.settings.picScene || '', pics: [], idx: Math.max(0, Number(nRaw) || 0), load: 'loading', loadErr: '',
+    scene: sceneMap()[app.settings.picScene] ? app.settings.picScene : '', pics: [], idx: Math.max(0, Number(nRaw) || 0), load: 'loading', loadErr: '',
     mode: 'speak' /* speak | type */, rec: 'idle' /* idle | starting | recording */, level: 0, recErr: '',
     busy: false, err: '', result: null, typed: '', open: new Set(), cardsAdded: false, imgFailed: false,
   };
   const pic = () => st.pics[st.idx % Math.max(1, st.pics.length)] || null;
-  const sceneInfo = () => PICTURE_SCENES[shot.scene] || { ja: '', en: '' };
+  const sceneInfo = () => sceneMap()[shot.scene] || { ja: '', en: '' };
 
   function setRecording(on) {
     app.isRecording = on;
@@ -153,7 +160,7 @@ export async function render(root, app, sub = '') {
         <button type="button" class="btn btn-ghost btn-small" data-nextshot>Another scene</button></div></div>`;
     }
     return html`<figure class="pt-figure">
-      <img class="pt-img" src="${p.thumb}" alt="${`A photo of ${sceneInfo().en.toLowerCase()} in Japan${p.desc ? `: ${p.desc}` : ''}`.slice(0, 200)}" data-img>
+      <img class="pt-img" src="${p.thumb}" alt="${`A photo of ${sceneInfo().en.toLowerCase()} in ${activeLang() === 'ko' ? 'Korea' : 'Japan'}${p.desc ? `: ${p.desc}` : ''}`.slice(0, 200)}" data-img>
       <figcaption class="pt-attr small muted">Photo: ${p.author || 'Unknown author'} ·
         ${p.licenceUrl ? html`<a href="${p.licenceUrl}" target="_blank" rel="noopener license">${p.licence}</a>` : html`${p.licence}`} ·
         <a href="${p.page}" target="_blank" rel="noopener" data-commons>Wikimedia Commons</a></figcaption>
@@ -221,7 +228,7 @@ export async function render(root, app, sub = '') {
     root.innerHTML = String(html`${head()}${inputModes('pictures')}
       <div class="pt-scenes" role="group" aria-label="Scene">
         <button type="button" class="lsn-kind-btn" data-scene="" aria-pressed="${!st.scene}">Any</button>
-        ${Object.entries(PICTURE_SCENES).map(([k, v]) => html`<button type="button" class="lsn-kind-btn" data-scene="${k}" aria-pressed="${st.scene === k}"><span lang="ja">${v.ja}</span></button>`)}
+        ${Object.entries(sceneMap()).map(([k, v]) => html`<button type="button" class="lsn-kind-btn" data-scene="${k}" aria-pressed="${st.scene === k}"><span lang="ja">${v.ja}</span></button>`)}
       </div>
       <section class="card pt-card" aria-labelledby="pt-h">
         <div class="ls-plan-head"><span id="pt-h" class="ls-card-title"><span lang="ja">${sc.ja}</span> · ${sc.en}</span>

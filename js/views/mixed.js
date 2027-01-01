@@ -15,7 +15,7 @@ const CHECK = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" strok
 const CROSS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg>';
 const TYPE_LABEL = { mcq: 'Which fits?', fill: 'Fill in the blank', transform: 'Rewrite it' };
 const NEXT_LABEL = { mcq: 'multiple choice', fill: 'fill in the blank', transform: 'rewrite' };
-const JA_RE = /[\u3040-\u30ff\u3400-\u9fff]/;
+const JA_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/;
 
 // Sound effects (js/sfx.js, lazy; silent if it can't load).
 let SFX = null;

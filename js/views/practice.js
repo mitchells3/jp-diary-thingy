@@ -1,5 +1,6 @@
 // practice.js — 練習 menu: resume banner, conversation scenarios, drill sets, past sessions.
 // Scenario text comes from js/practice-ai.js; session text from Gemini — everything goes through html``.
+import { activeLang } from '../lang.js';
 import { html, raw, formatDateJa, formatTime, averageScore, completedUserTurns, sessionQualifies } from '../util.js';
 import { unlockTTS } from '../tts.js';
 import { icons } from './icons.js';
@@ -100,7 +101,7 @@ export async function render(root, app) {
         : emptyState('No sessions yet', 'Pick a conversation or drill above.')}`);
     const s = app.streaks();
     const el = root.querySelector('[data-streak]');
-    el.innerHTML = `${icons.flame}<span>${s.current}</span><small lang="ja">日</small>`;
+    el.innerHTML = `${icons.flame}<span>${s.current}</span><small lang="${activeLang()}">${activeLang() === 'ko' ? '일' : '日'}</small>`;
     el.classList.toggle('done', s.todayDone);
     el.setAttribute('aria-label', `Current streak ${s.current} days${s.todayDone ? ', today done' : ''}`);
   }

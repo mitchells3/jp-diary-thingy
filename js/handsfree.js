@@ -13,7 +13,7 @@ import { cardSpeech } from './daily.js';
 
 export const GAP_MIN = 3, GAP_MAX = 8, GAP_DEFAULT = 4;
 export const AFTER_ANSWER_MS = 1600; // a moment after the answer to tap "Again" before it's graded Good
-const JA_RE = /[\u3040-\u30ff\u3400-\u9fff]/;
+const JA_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/;
 const arr = (x) => (Array.isArray(x) ? x : []);
 
 export const clampGap = (s) => Math.max(GAP_MIN, Math.min(GAP_MAX, Math.round(Number(s) || GAP_DEFAULT)));
@@ -21,7 +21,7 @@ export const clampGap = (s) => Math.max(GAP_MIN, Math.min(GAP_MAX, Math.round(Nu
 /** The English part of a cue: drop "→ 日本語?", bracketed Japanese, lines that are Japanese. */
 export function englishPart(s) {
   return String(s || '').split('\n')
-    .map((l) => l.replace(/→?\s*日本語\s*[?？]?/g, '').replace(/[（(][^)）]*[\u3040-\u30ff\u3400-\u9fff][^)）]*[)）]/g, ''))
+    .map((l) => l.replace(/→?\s*(日本語|한국어)\s*[?？]?/g, '').replace(/[（(][^)）]*[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3][^)）]*[)）]/g, ''))
     .filter((l) => !JA_RE.test(l))
     .map((l) => l.replace(/^\s*(say it|in japanese)\s*:\s*/i, '').replace(/[→:]\s*$/, '').replace(/\s+/g, ' ').trim())
     .filter(Boolean).join('. ').slice(0, 220);
@@ -34,7 +34,7 @@ export function englishPart(s) {
  *  English cue (say-it) → prompt: the English cue (needs an English voice) · answer: the Japanese
  * Cloze fronts (＿＿) and cards with no Japanese at all are left out.
  */
-const jaClean = (t) => String(t || '').replace(/\s*[（(][^)）\u3040-\u30ff\u3400-\u9fff]*[)）]/g, '').trim(); // drop "(casual, friends)" notes
+const jaClean = (t) => String(t || '').replace(/\s*[（(][^)）\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]*[)）]/g, '').trim(); // drop "(casual, friends)" notes
 export function cardScript(card) {
   const s = rawScript(card);
   if (!s) return null;

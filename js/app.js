@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { localDateStr, computeStreaks, collectRecentMistakes, nextPaint, escapeHtml, html, sleep,
   sessionPseudoEntries, sessionHistory, summaryTurns, completedUserTurns, collectSessionMistakes, round,
   HUB_TABS, hubForView, tabForView, hubTarget, rememberTab } from './util.js';
-import { currentLang, byLang, ensureLang, tagLang, bindActiveLang } from './lang.js';
+import { LANGS, currentLang, byLang, ensureLang, tagLang, bindActiveLang, cardCue, langOf } from './lang.js';
 import { cardsFromAnalysis } from './srs.js';
 import * as T from './targets.js';
 import { lessonPseudoEntries, syncMastery, normaliseProgress, targetFromPoint } from './lessons-engine.js';
@@ -11,6 +11,7 @@ import { configureTTS } from './tts.js';
 import { checkReminder } from './reminders.js';
 import { reviewableCards, inAppDueCount, createResendQueue, resendCandidates, countChars, quietMinChars } from './daily.js';
 import { icons } from './views/icons.js';
+import { KO_LABELS } from './ko-ui.js';
 import * as a11y from './a11y.js'; // v8: focus/title/live region/lang tagging
 import * as todayView from './views/today.js';
 import * as practiceView from './views/practice.js';
@@ -498,7 +499,7 @@ async function analyzeEntryById(id, { onStep = () => {}, force = false, signal: 
     entry = await app.patchEntry(id, { status: 'analyzing', error: null });
     try {
       const ai = await loadAI();
-      const others = app.entries.filter((e) => e.id !== id);
+      const others = app.langEntries().filter((e) => e.id !== id);
       const analysis = await ai.analyzeEntry({
         apiKey,
         model: model || ai.DEFAULT_MODEL,
@@ -568,7 +569,7 @@ async function analyzeTypedEntry(entry, { onStep = () => {}, signal } = {}) {
     if (typeof ai.analyzeTextEntry !== 'function') throw Object.assign(new Error('This version can’t analyse typed entries yet.'), { code: 'model' });
     const analysis = await ai.analyzeTextEntry({
       apiKey, model: model || ai.DEFAULT_MODEL, text: entry.text, prompt: entry.prompt || { ja: '', en: '' }, level: level || 'N3',
-      recentMistakes: collectRecentMistakes(app.entries.filter((e) => e.id !== id), 15), target: entry.target || null,
+      recentMistakes: collectRecentMistakes(app.langEntries().filter((e) => e.id !== id), 15), target: entry.target || null,
       activeTargets: app.langTargets().filter((t) => t.status === 'active').map((t) => t.ja), register: entry.register || '', signal,
     });
     try {
@@ -601,7 +602,7 @@ async function practiceBase() {
   return { P, base: { apiKey, model: model || ai?.DEFAULT_MODEL || undefined, level: level || 'N3', feedbackStyle: app.settings.feedbackStyle || 'notes' } };
 }
 function recentMistakesAll() {
-  return [...collectRecentMistakes(app.entries, 10), ...collectSessionMistakes(app.sessions, 5)];
+  return [...collectRecentMistakes(app.langEntries(), 10), ...collectSessionMistakes(app.langSessions(), 5)];
 }
 /** Full scenario (incl. aiRole) from practice-ai.js, falling back to the session's snapshot. */
 function scenarioFor(s) {
@@ -882,7 +883,7 @@ const turnResend = createResendQueue({
 app.turnResend = turnResend;
 function resendTurns() {
   if (!app.settings.apiKey || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
-  const ids = resendCandidates(app.sessions, { busy: app.turnBusy });
+  const ids = resendCandidates(app.langSessions(), { busy: app.turnBusy });
   if (ids.length) turnResend.run(ids).catch(() => {});
 }
 
@@ -904,7 +905,7 @@ async function runQueue() {
   queueRunning = true;
   clearTimeout(queueTimer);
   try {
-    const pending = app.entries
+    const pending = app.langEntries() // the other language's entries wait: feedback prompts follow the study language
       .filter((e) => !e.analysis && !e.remoteAudio && ['saved', 'error', 'analyzing'].includes(e.status) && !app.inFlight.has(e.id)) // remoteAudio: synced from another device (audio stays there)
       .filter((e) => (sessionFailures.get(e.id) || 0) < 1)
       .sort((a, b) => a.createdAt - b.createdAt);
@@ -1106,6 +1107,20 @@ function renderShell() {
   renderTabs(lastTabs.hub === 'learn' ? 'learn' : 'output');
 }
 
+/** The app's accent labels are Japanese, or Korean while studying Korean. */
+const shellLabel = (ja) => (currentLang(app) === 'ko' ? KO_LABELS[ja] || ja : ja);
+let shownLang = null;
+/** Header labels + <html data-study-lang> for the study language (renderTabs redraws the tab bar). */
+function applyShellLang() {
+  const lang = currentLang(app);
+  if (shownLang === lang) return;
+  shownLang = lang; shownHub = null;
+  document.documentElement.dataset.studyLang = lang;
+  for (const b of document.querySelectorAll('.hub-btn[data-hub]')) { const t = b.querySelector('.hub-ja'); t.lang = lang; t.textContent = shellLabel(HUBS[b.dataset.hub].label); }
+  const brand = document.querySelector('[data-brand]');
+  if (brand) { const t = [...brand.childNodes].find((n) => n.nodeType === 3); if (t) t.data = shellLabel('話'); brand.lang = lang; }
+}
+
 function renderTabs(hub) {
   if (shownHub === hub) return;
   shownHub = hub;
@@ -1114,7 +1129,7 @@ function renderTabs(hub) {
   nav.dataset.tabsHub = hub;
   nav.setAttribute('aria-label', `${HUBS[hub].en} tabs`);
   nav.innerHTML = HUB_TABS[hub].map((id) => { const t = TAB_INFO[id]; return `<a href="#/${id}" class="tab" data-tab="${id}">
-      ${t.icon}<span class="tab-ja" aria-hidden="true">${t.label}</span><span class="tab-en">${t.en}</span>
+      ${t.icon}<span class="tab-ja" aria-hidden="true">${shellLabel(t.label)}</span><span class="tab-en">${t.en}</span>
       ${id === 'review' ? '<span class="tab-badge" hidden></span>' : ''}</a>`; }).join('');
   updateReviewBadge();
 }
@@ -1122,7 +1137,9 @@ function renderTabs(hub) {
 /** Header + tab bar state for the current route. */
 function updateChrome(view) {
   const hub = hubForView(view);
-  if (hub) renderTabs(hub);
+  const keepHub = shownHub || 'output';
+  applyShellLang();
+  if (hub || !shownHub) renderTabs(hub || keepHub);
   const tab = tabForView(view);
   if (tab) saveLastTabs(rememberTab(lastTabs, view));
   document.querySelectorAll('.tab').forEach((t) => {
@@ -1170,7 +1187,14 @@ function updateReviewBadge() {
 let cleanup = null;
 let routeSeq = 0;
 let prevView = null; // v8: for a11y.afterRoute (first-run sound question after the welcome)
-const JA_ONLY_VIEWS = new Set(['listen', 'sounds', 'exam']); // listen covers #/listen/read, songs, pictures, watch
+/** Screens whose material is Japanese (JLPT exam, minimal pairs, keigo): Korean mode opens its own instead. */
+function koRedirect(view, param) {
+  const p = String(param || '');
+  if (view === 'sounds') return '#/hangul';
+  if (view === 'exam') return '#/lessons';
+  if (view === 'howsay' && p) return '#/howsay';
+  return '';
+}
 
 async function route() {
   const hash = location.hash || '#/today';
@@ -1181,6 +1205,8 @@ async function route() {
     history.replaceState(null, '', app.recordingHash || '#/today');
     return;
   }
+  const instead = currentLang(app) === 'ko' ? koRedirect(view, param) : '';
+  if (instead) { location.replace(instead); return; } // hashchange routes again
   const seq = ++routeSeq;
   app.routeCount = (app.routeCount || 0) + 1;
   if (typeof cleanup === 'function') { try { cleanup(); } catch (e) { console.warn(e); } }
@@ -1195,10 +1221,6 @@ async function route() {
     const c = await VIEWS[view].render(main, app, param ? decodeURIComponent(param) : undefined);
     if (seq !== routeSeq) { if (typeof c === 'function') c(); return; }
     cleanup = c;
-    // v8 wave 3: screens whose material is still Japanese-only say so while studying Korean
-    if (currentLang(app) === 'ko' && JA_ONLY_VIEWS.has(view) && !main.querySelector('[data-jaonly]')) {
-      main.insertAdjacentHTML('afterbegin', '<p class="card small muted ja-only-note" data-jaonly role="note">This section is Japanese only for now: its material is Japanese even while you study Korean.</p>');
-    }
   } catch (e) {
     console.error(e);
     main.innerHTML = `<div class="card error-card"><h2>Something went wrong</h2><p>${escapeHtml(e?.message || e)}</p></div>`;
@@ -1249,6 +1271,17 @@ function registerSW() {
 }
 
 // ---------- boot ----------
+/** Korean cards made before v41 asked to "Say it in Japanese". Only those fronts are rewritten; safe to run every start. */
+async function fixKoreanCues() {
+  const changed = app.cards.filter((c) => langOf(c) === 'ko' && cardCue(c.front, 'ko') !== c.front)
+    .map((c) => ({ ...c, front: cardCue(c.front, 'ko'), ...(c.ankiNoteId ? { ankiDirty: true } : {}) }));
+  if (!changed.length) return;
+  await app.db.putCards(changed);
+  const byId = new Map(changed.map((c) => [c.id, c]));
+  app.cards = app.cards.map((c) => byId.get(c.id) || c);
+  app.emit('cards');
+}
+
 /**
  * One-time fix for cards made before the active-recall rule: where a card's front contains its own answer,
  * blank that spot out (＿＿). Non-destructive — cards that can't be fixed automatically are left as they are.
@@ -1291,7 +1324,7 @@ async function fixThinCards() {
   try {
     const ai = await loadAI();
     if (!ai.isThinCue || !ai.writeCardCues) return;
-    const thin = app.cards.filter((c) => ai.isThinCue(c) && !cueFixFailed.has(c.id));
+    const thin = app.langCards().filter((c) => ai.isThinCue(c) && !cueFixFailed.has(c.id));
     for (let k = 0; k < thin.length; k += 40) {
       const batch = thin.slice(k, k + 40);
       let fronts = {};
@@ -1312,7 +1345,7 @@ async function fixThinCards() {
         app.cards = app.cards.map((c) => byId.get(c.id) || c);
         app.emit('cards');
         const inAnki = changed.filter((c) => c.ankiDirty).length;
-        app.toast(`Rewrote ${changed.length} flashcard${changed.length > 1 ? 's' : ''} that only showed a blank — they now give the meaning to say in Japanese.${inAnki ? ` Send to Anki to update ${inAnki} there.` : ''}`);
+        app.toast(`Rewrote ${changed.length} flashcard${changed.length > 1 ? 's' : ''} that only showed a blank — they now give the meaning to say in ${LANGS[currentLang(app)].en}.${inAnki ? ` Send to Anki to update ${inAnki} there.` : ''}`);
       }
     }
   } finally { cueFixRunning = false; }
@@ -1361,6 +1394,7 @@ async function boot() {
   window.addEventListener('hashchange', () => { const m = document.getElementById('modal'); if (m?.open) { try { m.close('cancel'); } catch { /* ignore */ } } });
   window.addEventListener('hashchange', route);
   document.addEventListener('keydown', globalKeys);
+  await fixKoreanCues().catch((e) => console.warn('Korean card cues not fixed', e));
   await route();
   loadAudio().catch(() => {}); // warm the cache so the record button is instant
   migrateRecallCards().catch((e) => console.warn('card recall migration skipped', e)).finally(() => scheduleCueFix(3000));
@@ -1386,7 +1420,7 @@ async function boot() {
     runQueue();
     app.emit('visible');
   });
-  app.on('settings', ({ key }) => { if (key === 'apiKey') { runQueue(); resendTurns(); } if (key === 'reminderTime' || key === 'reminderMorning') refreshReminder(); if (key === 'reviewInAnki') updateReviewBadge(); });
+  app.on('settings', ({ key }) => { if (key === 'language') { route(); runQueue(); setTimeout(resendTurns, 600); scheduleCueFix(); } if (key === 'apiKey') { runQueue(); resendTurns(); } if (key === 'reminderTime' || key === 'reminderMorning') refreshReminder(); if (key === 'reviewInAnki') updateReviewBadge(); });
   setTimeout(resendTurns, 2500); // turns that failed offline in an earlier visit
 }
 

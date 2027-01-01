@@ -108,7 +108,9 @@ async function renderInner(root, app, rerender) {
   const sndPicks = pickDrills({ entries, stats: app.settings?.[PRON_STATS_KEY] });
   const sndTried = sndPicks.filter((d) => sndStats[d.id]);
   const sndFlag = sndPicks.filter((d) => d.count > 0).slice(0, 3);
-  const soundsCard = html`<section class="card snd-trends" data-sounds-trends>
+  const soundsCard = app.lang?.() === 'ko' ? html`<section class="card snd-trends"><h2 class="card-title"><span lang="ko">소리</span> Sounds to practise</h2>
+      <p class="small muted">Letters, final consonants (받침) and how sounds change between syllables.</p>
+      <a class="btn btn-secondary btn-small" href="#/hangul">Open the Hangul trainer</a></section>` : html`<section class="card snd-trends" data-sounds-trends>
       <h2 class="card-title"><span lang="ja">音</span> Sounds to practise</h2>
       ${sndFlag.length ? html`<p class="small">From your diary feedback: ${sndFlag.map((d, i) => html`${i ? ', ' : ''}<a href="#/sounds/${d.id}">${d.label.toLowerCase()}</a> (${d.count}×)`)}</p>`
         : html`<p class="small muted">Minimal-pair drills (long vowels, っ, pitch accent…) with native recordings where available.</p>`}

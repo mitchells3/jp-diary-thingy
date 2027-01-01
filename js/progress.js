@@ -7,6 +7,7 @@
 //   speechMeasures  — on-device measures for one entry (rate, pauses, fillers, longest run)
 //   grammarUsed     — distinct grammar points used correctly in an entry (lessons-engine detect rules, as retention.js)
 //   benchmark*      — a fixed prompt per level, recorded every 30 days, compared side by side
+import { activeLang } from './lang.js';
 import { inferSeverity } from './feedback.js';
 import { usesPoint, mistakeFor } from './lessons-engine.js';
 
@@ -179,7 +180,10 @@ export const BENCHMARK_PROMPTS = {
   N2: { id: 'bm-n2', level: 'N2', ja: '最近気になっている話題について、自分の意見とその理由を話してください。', en: 'Talk about a topic that’s been on your mind lately: your opinion and why.' },
   N1: { id: 'bm-n1', level: 'N1', ja: '今の生活で一つ変えたいことを挙げて、なぜそう思うのか、どう変えていきたいかを話してください。', en: 'Name one thing you’d like to change about your life now: why, and how you’d go about it.' },
 };
+/** v41: Korean has one starter prompt of its own. */
+export const KO_BENCHMARK_PROMPT = { id: 'bm-ko', level: '', ja: '자기소개를 하고 보통 하루를 어떻게 보내는지 이야기해 주세요.', en: 'Introduce yourself and talk about a normal day for you.' };
 export function benchmarkPrompt(level = 'N3') {
+  if (activeLang() === 'ko') return KO_BENCHMARK_PROMPT;
   const k = String(level || '').toUpperCase().match(/N[1-5]/)?.[0] || 'N3';
   return BENCHMARK_PROMPTS[k];
 }

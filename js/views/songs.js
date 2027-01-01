@@ -11,6 +11,7 @@ import { captureFocus } from '../a11y.js';
 import { createPlayer, loadYouTubeAPI, NOCOOKIE_HOST, isNotEmbeddable } from '../yt.js';
 import { speak, unlockTTS, stopSpeaking, isTTSAvailable } from '../tts.js';
 import { inputModes } from './listen.js';
+import { langOf, activeLang } from '../lang.js';
 import {
   parseSongUrl, lyricsUrl, playlistUrl, analyzeSong, createCatchGame, songCardSpec, fmtSec, CATCH,
 } from '../songs.js';
@@ -78,11 +79,11 @@ function head(sub = '') {
 
 export async function getSongs(app) {
   const all = await app.db.getAllClips().catch(() => []);
-  return all.filter((c) => c && typeof c.id === 'string' && c.id.startsWith('song:') && !c.hidden);
+  return all.filter((c) => c && typeof c.id === 'string' && c.id.startsWith('song:') && !c.hidden && langOf(c) === app.lang());
 }
 async function getSong(app, videoId) { return (await app.db.getClip(songKey(videoId)).catch(() => null)) || null; }
 async function saveSong(app, rec) {
-  const r = { kind: 'song', lines: [], lang: 'ja', ...rec, id: songKey(rec.videoId) };
+  const r = { kind: 'song', lines: [], lang: app.lang(), ...rec, id: songKey(rec.videoId) };
   await app.db.putClip(r);
   app.emit('songs');
   return r;
@@ -97,10 +98,12 @@ async function upsertSong(app, videoId, patch = {}) {
   return saveSong(app, next);
 }
 
-const playlists = (app) => (Array.isArray(app.settings.songPlaylists) ? app.settings.songPlaylists : []);
+const allPlaylists = (app) => (Array.isArray(app.settings.songPlaylists) ? app.settings.songPlaylists : []);
+const playlists = (app) => allPlaylists(app).filter((p) => langOf(p) === app.lang());
 async function savePlaylist(app, pl) {
-  const list = playlists(app).filter((p) => p.id !== pl.id);
-  await app.setSetting('songPlaylists', [{ ...pl, at: Date.now() }, ...list].slice(0, 12));
+  const lang = app.lang();
+  const mine = [{ ...pl, lang, at: Date.now() }, ...playlists(app).filter((p) => p.id !== pl.id)].slice(0, 12);
+  await app.setSetting('songPlaylists', [...mine, ...allPlaylists(app).filter((p) => langOf(p) !== lang)]);
 }
 
 function songErrorMessage(e) {
@@ -110,7 +113,7 @@ function songErrorMessage(e) {
     case 'network': return e?.status >= 500 ? 'Gemini’s servers are busy right now. Retry in a moment.' : 'Couldn’t reach Gemini. Check your connection and retry.';
     case 'model': return 'The selected Gemini model can’t read YouTube videos for this key. Pick another model in Settings, or retry.';
     case 'video_private': return 'Gemini can only read public YouTube videos — this one seems private, unlisted or region-locked.';
-    case 'no_speech': return `${e.message || 'No Japanese vocals found.'} Breakdowns work on songs sung in Japanese.`;
+    case 'no_speech': return `${e.message || 'No vocals found.'} Breakdowns work on songs sung in ${activeLang() === 'ko' ? 'Korean' : 'Japanese'}.`;
     case 'bad_response': return 'Gemini’s breakdown didn’t pass the app’s checks (too few usable words, or it looked like lyrics). Retry — it usually works the second time.';
     case 'aborted': return 'Cancelled.';
     default: return `Couldn’t break down this song: ${String(e?.message || 'unknown error').slice(0, 160)}`;
@@ -182,7 +185,7 @@ async function renderHome(root, app) {
         <span id="md-pls-h" class="ls-card-title">Playlists</span>
         ${pls.length ? html`<ul class="md-pl-list">${pls.map((p) => html`<li><a class="md-pl" href="${plHref(p.id)}"><span class="md-pl-icon" aria-hidden="true">♪</span>
             <span class="md-pl-main"><span>${p.title || 'Playlist'}</span><span class="small muted">${p.count ? `${p.count} songs` : 'Open to list the songs'}</span></span></a></li>`)}</ul>`
-          : playlistIdLooksComplete(SUGGESTED_PLAYLIST.id) ? html`<a class="md-pl" href="${plHref(SUGGESTED_PLAYLIST.id)}" data-suggested><span class="md-pl-icon" aria-hidden="true">♪</span>
+          : app.lang() === 'ja' && playlistIdLooksComplete(SUGGESTED_PLAYLIST.id) ? html`<a class="md-pl" href="${plHref(SUGGESTED_PLAYLIST.id)}" data-suggested><span class="md-pl-icon" aria-hidden="true">♪</span>
             <span class="md-pl-main"><span>${SUGGESTED_PLAYLIST.title}</span><span class="small muted">The playlist you shared — tap to list its songs</span></span></a>`
           : html`<p class="small muted">Paste a playlist link above (YouTube Music: ⋮ → Share → Copy link) to list its songs.</p>`}
       </section>
@@ -315,7 +318,7 @@ async function renderPlaylist(root, app, listId) {
       const origin = /^https?:/.test(location.origin) ? location.origin : undefined;
       player = new YT.Player(slot, {
         host: NOCOOKIE_HOST, width: '100%', height: '100%',
-        playerVars: { listType: 'playlist', list: listId, playsinline: 1, rel: 0, modestbranding: 1, cc_load_policy: 0, iv_load_policy: 3, enablejsapi: 1, hl: 'ja', ...(origin ? { origin } : {}) },
+        playerVars: { listType: 'playlist', list: listId, playsinline: 1, rel: 0, modestbranding: 1, cc_load_policy: 0, iv_load_policy: 3, enablejsapi: 1, hl: app.lang(), ...(origin ? { origin } : {}) },
         events: {
           onReady: () => {
             let tries = 0;

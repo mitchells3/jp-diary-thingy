@@ -1,5 +1,6 @@
 // srs.js — SM-2-lite spaced repetition. PURE (no DOM / no DB), node-testable.
 import { startOfLocalDay } from './util.js';
+import { activeLang, cardCue } from './lang.js';
 
 export const GRADES = ['again', 'hard', 'good', 'easy'];
 const MIN_EASE = 1.3;
@@ -36,10 +37,11 @@ export function cardsFromAnalysis(analysisCards, sourceEntryId, existing = [], n
   const seen = new Set(existing.map((c) => normaliseFront(c.front)));
   const out = [];
   for (const c of analysisCards || []) {
-    const key = normaliseFront(c?.front);
+    const front = cardCue(c?.front, activeLang());
+    const key = normaliseFront(front);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    out.push(newCard({ ...c, sourceEntryId }, now + out.length));
+    out.push(newCard({ ...c, front, sourceEntryId }, now + out.length));
   }
   return out;
 }

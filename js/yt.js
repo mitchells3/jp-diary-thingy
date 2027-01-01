@@ -13,6 +13,7 @@
 // annotations off (iv_load_policy 3). Segment playback = seekTo + polling getCurrentTime (100 ms) to stop at the end.
 
 const API_URL = 'https://www.youtube.com/iframe_api';
+import { activeLang } from './lang.js';
 export const NOCOOKIE_HOST = 'https://www.youtube-nocookie.com';
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
@@ -116,7 +117,7 @@ export function createPlayer(container, { videoId, start = 0, rate = 1, onError,
       height: '100%',
       playerVars: {
         playsinline: 1, rel: 0, modestbranding: 1, cc_load_policy: 0, iv_load_policy: 3, controls: 1, fs: fs ? 1 : 0,
-        start: Math.max(0, Math.floor(start)), enablejsapi: 1, hl: 'ja', ...(origin ? { origin } : {}),
+        start: Math.max(0, Math.floor(start)), enablejsapi: 1, hl: activeLang(), ...(origin ? { origin } : {}),
       },
       events: {
         onReady: () => {

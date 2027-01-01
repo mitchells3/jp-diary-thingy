@@ -39,6 +39,7 @@
 //     https://discuss.ai.google.dev/t/429-resource-exhausted-at-0-03-of-quota-reproducible-across-projects-tiers-and-endpoints/177317
 
 import { levelProfile, readingsRule } from './level.js';
+import { activeLang } from './lang.js';
 import { adaptBody } from './ko-adapt.js'; // v8 Korean track
 export const API_BASE = 'https://generativelanguage.googleapis.com';
 
@@ -117,7 +118,7 @@ export function fixRecallCard(card) {
   if (!front || !back) return null;
   // The tested expression: explicit `answer`; otherwise try the Japanese run at the start of the back
   // ("お水だけでお願いします。 Adding the honorific…") and the first chunk before " — ", "(", "：" or a newline.
-  const leadJa = (back.match(/^[\s「『]*([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー〜～・、々0-9０-９]+)/u) || [])[1] || '';
+  const leadJa = (back.match(/^[\s「『]*([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー〜～・、々0-9０-９]+)/u) || [])[1] || '';
   const candidates = [String(card.answer ?? '').trim(), leadJa.replace(/[、]+$/, '').trim(), back.split(/\s[—–-]\s|[（(：:\n]/)[0].trim()]
     .filter((c, i, arr) => c && arr.indexOf(c) === i);
   const frontN = recallNorm(front);
@@ -144,14 +145,14 @@ const num = (description) => ({ type: 'number', description });
 const score = (description) => ({ type: 'integer', minimum: 0, maximum: 100, description });
 
 /** Japanese characters on a front outside the ＿＿ blanks. */
-const jaContext = (front) => (String(front || '').replace(/＿+/g, '').match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length;
+const jaContext = (front) => (String(front || '').replace(/＿+/g, '').match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu) || []).length;
 /**
  * A cloze front whose blank swallowed the whole sentence ("＿＿。(→ state desire + reason)"): nothing but a vague
  * hint is left to recall from. These get a proper English cue from writeCardCues when a key is available.
  */
 export function isThinCue(card) {
   const f = String(card?.front ?? '');
-  return f.includes('＿') && jaContext(f) < 2 && !/→\s*日本語/.test(f);
+  return f.includes('＿') && jaContext(f) < 2 && !/→\s*(日本語|한국어)/.test(f);
 }
 
 export const CUE_SCHEMA = {
@@ -182,8 +183,8 @@ export async function writeCardCues({ apiKey, model, cards = [], signal, onProgr
     const meaning = String(x?.meaning || '').trim().replace(/^["“]|["”]$/g, '');
     const hint = String(x?.hint || '').trim();
     if (!c || meaning.length < 3) continue;
-    const front = `“${meaning}” → 日本語?${hint ? ` (${hint})` : ''}`;
-    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(front.replace('日本語', ''))) continue;
+    const front = `“${meaning}” → ${activeLang() === 'ko' ? '한국어' : '日本語'}?${hint ? ` (${hint})` : ''}`;
+    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(front.replace(/日本語|한국어/, ''))) continue;
     out[c.id] = front;
   }
   return out;
@@ -228,7 +229,7 @@ ${lines}`;
     if (front === c.front && back === c.back) continue;
     // keep active recall: the first Japanese chunk of the new back must not appear on the new front
     const ans = (back.match(/^[\s「『]*([^\s。！？!?（(]+)/u) || [])[1] || '';
-    if (ans && ans.length >= 2 && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(ans) && front.includes(ans)) continue;
+    if (ans && ans.length >= 2 && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(ans) && front.includes(ans)) continue;
     out.push({ id: c.id, front, back, reason });
   }
   return out;

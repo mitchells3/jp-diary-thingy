@@ -1,6 +1,9 @@
 // util.js — pure helpers (no DOM access at import time; node-testable).
 // Local dates are ALWAYS built from getFullYear/getMonth/getDate — never toISOString().
 
+import { activeLang } from './lang.js';
+import { localiseStatic, localiseLabel } from './ko-ui.js';
+
 export function pad2(n) { return String(n).padStart(2, '0'); }
 
 /** 'YYYY-MM-DD' in the device's local time zone. */
@@ -45,6 +48,7 @@ const EN_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 
 export function formatDateJa(dateStr) {
   const d = parseLocalDate(dateStr);
+  if (activeLang() === 'ko') return `${d.getMonth() + 1}월 ${d.getDate()}일 (${'일월화수목금토'[d.getDay()]})`;
   return `${d.getMonth() + 1}月${d.getDate()}日（${JA_DOW[d.getDay()]}）`;
 }
 export function formatDateShort(dateStr) {
@@ -52,7 +56,7 @@ export function formatDateShort(dateStr) {
   return `${EN_MON[d.getMonth()]} ${d.getDate()}`;
 }
 export function formatMonthTitle(year, month0) {
-  return `${year}年${month0 + 1}月`;
+  return activeLang() === 'ko' ? `${year}년 ${month0 + 1}월` : `${year}年${month0 + 1}月`;
 }
 export function formatTime(ms) {
   const d = new Date(ms);
@@ -85,11 +89,20 @@ export function escapeHtml(v) {
 /** Tagged template that escapes every interpolation unless wrapped with raw(). */
 export function html(strings, ...vals) {
   let out = '';
-  strings.forEach((s, i) => {
+  koMode = activeLang() === 'ko'; // Korean mode: the app's own labels are Korean (js/ko-ui.js); values stay as written
+  const parts = koMode ? koStrings(strings) : strings;
+  parts.forEach((s, i) => {
     out += s;
     if (i < vals.length) out += toHtml(vals[i]);
   });
   return new RawHtml(out);
+}
+let koMode = false;
+const koCache = new WeakMap();
+function koStrings(strings) {
+  let t = koCache.get(strings);
+  if (!t) { t = strings.map(localiseStatic); koCache.set(strings, t); }
+  return t;
 }
 class RawHtml { constructor(s) { this.s = s; } toString() { return this.s; } }
 export function raw(s) { return new RawHtml(String(s ?? '')); }
@@ -97,7 +110,7 @@ function toHtml(v) {
   if (v == null || v === false) return '';
   if (v instanceof RawHtml) return v.s;
   if (Array.isArray(v)) return v.map(toHtml).join('');
-  return escapeHtml(v);
+  return escapeHtml(koMode && typeof v === 'string' ? localiseLabel(v) : v);
 }
 
 /** Character-level diff (LCS) for short strings → [{type:'same'|'del'|'ins', text}] */
@@ -436,7 +449,7 @@ export function untimedChoices(words, index, rand = Math.random) {
 }
 
 /** "<Screen> · 話し日記" for document.title. */
-export function screenTitle(name) { const n = String(name ?? '').replace(/\s+/g, ' ').trim(); return n ? `${n} · 話し日記` : '話し日記 Hanashi Nikki'; }
+export function screenTitle(name) { const n = String(name ?? '').replace(/\s+/g, ' ').trim(); const ko = activeLang() === 'ko'; return n ? `${n} · ${ko ? 'Hanashi Nikki' : '話し日記'}` : ko ? 'Hanashi Nikki' : '話し日記 Hanashi Nikki'; }
 
 /**
  * Say `text` through the app's visually-hidden polite live region (#a11y-live, created on demand).

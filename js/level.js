@@ -12,9 +12,12 @@
 //   readingsRule(level)         → when to add (kana) readings after kanji in English feedback text
 //   levelDistance(item, level)  → 0 at the learner's level or one above, 1 unknown, 2 one below, 3+ further away
 
+import { activeLang } from './lang.js';
+
 export const LEVELS = ['N5', 'N4', 'N3', 'N2', 'N1'];
 
 export function normLevel(level) {
+  if (activeLang() === 'ko') return 'N5'; // the level setting is the Japanese one; Korean is a beginner track
   const l = String(level || '').trim().toUpperCase();
   return LEVELS.includes(l) ? l : 'N3';
 }

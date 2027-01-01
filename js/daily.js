@@ -12,6 +12,7 @@
 // Row: { id, label, ja, state:'done'|'todo'|'partial'|'skipped'|'na', detail, minutes, href, optional, canSkip }
 //   'na' = nothing to do today (no plan / no cards due); it counts as finished but not as done.
 import { localDateStr } from './util.js';
+import { activeLang } from './lang.js';
 import { REVIEW_BATCH } from './guide.js';
 
 export const DAILY_ORDER = ['diary', 'lesson', 'review', 'input', 'extra'];
@@ -46,6 +47,7 @@ export function dailyItems({
   listenLog = [], readings = [], pronStats = null, mixedAvailable = false, skip = [], hasKey = true, online = true,
   quiet = false, quietChars = 0, budget = null, sessions = [], watchLeft = 0,
 } = {}) {
+  const ko = activeLang() === 'ko'; // Korean mode: the Hangul trainer stands in for the Japanese sound drills
   const min = Number(minSeconds) || 60;
   const bp = budgetPlan(budget); // v8 time box (null = the classic full day)
   const skipped = new Set(arr(skip));
@@ -143,8 +145,8 @@ export function dailyItems({
   const extraDone = mixedDone || soundsDone || practiced;
   const extraLater = !bp.extra && !extraDone;
   items.push({
-    id: 'extra', label: bp.practice ? 'Practice, fluency or mixed' : mixedAvailable ? 'Mixed review or sounds' : 'Sound drill', ja: 'おまけ', optional: true, canSkip: !extraLater,
-    href: bp.practice ? '#/practice' : mixedAvailable ? '#/lessons/mixed' : '#/sounds',
+    id: 'extra', label: bp.practice ? 'Practice, fluency or mixed' : mixedAvailable ? `Mixed review or ${ko ? 'Hangul' : 'sounds'}` : ko ? 'Hangul trainer' : 'Sound drill', ja: 'おまけ', optional: true, canSkip: !extraLater,
+    href: bp.practice ? '#/practice' : mixedAvailable ? '#/lessons/mixed' : ko ? '#/hangul' : '#/sounds',
     state: extraDone ? 'done' : extraLater ? 'later' : skipped.has('extra') ? 'skipped' : 'todo',
     minutes: extraDone ? 0 : bp.practice ? 8 : 3,
     detail: practiced ? 'Practice done' : mixedDone ? 'Mixed review done' : soundsDone ? 'Sound drill done'
@@ -238,7 +240,7 @@ export function prefetchTexts({ grammar = [], words = [], max = 40 } = {}) {
   const out = [], seen = new Set();
   const add = (t) => {
     const s = String(t || '').trim();
-    if (!s || s.length > 300 || seen.has(s) || !/[\u3040-\u30ff\u3400-\u9fff]/.test(s)) return;
+    if (!s || s.length > 300 || seen.has(s) || !/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/.test(s)) return;
     seen.add(s); out.push(s);
   };
   for (const p of arr(grammar)) {
@@ -392,7 +394,7 @@ export function createResendQueue({ send, isOnline = () => true, onDone = () => 
 }
 
 // ---------- review cards: what the play button says ----------
-const JA_RE = /[\u3040-\u30ff\u3400-\u9fff]/;
+const JA_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/;
 const firstJa = (s) => {
   for (const line of String(s || '').split('\n')) {
     const t = line.split(/\s[—–]\s/)[0].trim();
@@ -410,7 +412,7 @@ export function cardSpeech(card) {
   const backJa = card?.kind === 'listen' ? (String(card?.audioText || '').trim() || firstJa(back)) : firstJa(back);
   const cloze = /[＿_]{2,}/.test(front);
   const fJa = cloze ? '' : firstJa(front);
-  const sayIt = !fJa || /日本語\s*[?？]/.test(front);
+  const sayIt = !fJa || /(日本語|한국어)\s*[?？]/.test(front);
   return { front: sayIt || cloze ? '' : fJa, back: backJa, sayIt: sayIt || cloze };
 }
 

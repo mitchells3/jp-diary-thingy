@@ -3,6 +3,7 @@
 // DEVICE (js/audio-analysis.js: pace, pauses, speaking-time ratio); the done screen compares the rounds. Optional: one
 // Gemini call for a transcript of round 3 + 2 natural upgrades. Quiet mode (settings.quietMode today) → typed variant.
 // History: settings.fluencyLog (js/fluency.js fluencyRecord). All text goes through html`` (escaped).
+import { activeLang } from '../lang.js';
 import { html, raw, localDateStr, formatDateShort } from '../util.js';
 import * as F from '../fluency.js';
 import { promptForDay, promptList, normPack, normRegister, randomIndex } from '../prompts.js';
@@ -38,7 +39,7 @@ export async function render(root, app) {
   const today = localDateStr();
   let alive = true, ctrl = null, timer = 0, autoStop = 0, abort = null;
   const urls = [];
-  const opts = { pack: normPack(app.settings.promptPack), register: normRegister(app.settings.diaryRegister) };
+  const opts = { pack: normPack(app.settings.promptPack), register: normRegister(app.settings.diaryRegister), lang: activeLang() };
   const daily = promptForDay(today, { ...opts, todayPrompt: app.settings.todayPrompt });
   const st = {
     phase: 'setup', // setup | ready | live | analysing | between | done

@@ -1,6 +1,7 @@
 // feedback-prefs.js — v8 Pedagogy: the small "Feedback options" panel shown on entries, practice sessions and Trends.
 // Settings keys: tryFirst (default true), narrowFocus (false), feedbackStyle ('notes' | 'recast' | 'explicit'),
 // showPitchScores (false). Everything is stored with app.setSetting, so it's included in backups.
+import { activeLang } from '../lang.js';
 import { html } from '../util.js';
 import { feedbackPrefs, FEEDBACK_STYLES, FEEDBACK_STYLE_LABEL } from '../feedback.js';
 
@@ -20,7 +21,7 @@ export function prefsPanel(app, { show = ['tryFirst', 'narrow', 'style', 'pitch'
         ${FEEDBACK_STYLES.map((k) => html`<label class="fbp-radio"><input type="radio" name="fbp-style" value="${k}" data-fbstyle ${p.style === k ? 'checked' : ''}>
           <span><b>${FEEDBACK_STYLE_LABEL[k][0]}</b>${k === 'notes' ? html` <span class="small muted">(default)</span>` : ''}<br><span class="small muted">${FEEDBACK_STYLE_LABEL[k][1]}</span></span></label>`)}
       </fieldset>` : ''}
-      ${show.includes('pitch') ? row('showPitchScores', 'Show pitch-accent scores', 'Off by default: judging pitch from a phone recording is unreliable. Pitch notes still appear, marked “AI guess”.', p.showPitch) : ''}
+      ${show.includes('pitch') && activeLang() !== 'ko' ? row('showPitchScores', 'Show pitch-accent scores', 'Off by default: judging pitch from a phone recording is unreliable. Pitch notes still appear, marked “AI guess”.', p.showPitch) : ''}
     </div></details>`;
 }
 

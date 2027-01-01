@@ -296,7 +296,7 @@ function mcqButtons(name, options, answer, choice, lang) {
   return html`<div class="mcq" role="group">${options.map((o, i) => {
     const picked = choice === i, done = choice != null;
     const cls = done ? (i === answer ? ' right' : picked ? ' wrong' : ' dim') : '';
-    return html`<button type="button" class="mcq-opt${cls}" data-mcq="${name}" data-i="${i}" ${done ? raw('aria-disabled="true"') : ''} lang="${/[\u3040-\u30ff\u3400-\u9fff]/.test(o) ? lang : 'en'}">${done && i === answer ? raw(CHECK) : done && picked ? raw(CROSS) : ''}<span>${o}</span></button>`;
+    return html`<button type="button" class="mcq-opt${cls}" data-mcq="${name}" data-i="${i}" ${done ? raw('aria-disabled="true"') : ''} lang="${/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/.test(o) ? lang : 'en'}">${done && i === answer ? raw(CHECK) : done && picked ? raw(CROSS) : ''}<span>${o}</span></button>`;
   })}</div>`;
 }
 
@@ -341,8 +341,8 @@ export async function renderGrammar(root, app, id) {
   // ---------- warm-up items (due review cards; lesson cards first) ----------
   if (!st.warm) {
     // Skip cards whose front is only a blank + vague hint (being rewritten in the background; see app fixThinCards).
-    const thin = (c) => { const f = String(c.front || ''); return f.includes('＿') && !/→\s*日本語/.test(f)
-      && (f.replace(/＿+/g, '').match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length < 2; };
+    const thin = (c) => { const f = String(c.front || ''); return f.includes('＿') && !/→\s*(日本語|한국어)/.test(f)
+      && (f.replace(/＿+/g, '').match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu) || []).length < 2; };
     const due = dueCards(app.reviewCards ? app.reviewCards() : app.langCards()).filter((c) => c.lessonId !== id && !thin(c));
     const pick = [...due.filter((c) => c.lessonId), ...due.filter((c) => !c.lessonId)].slice(0, 2);
     st.warm = { items: pick.map((c) => ({ cardId: c.id, type: c.kind === 'listen' ? 'listen' : c.kind === 'vocab' && data.content.byId.get(c.lessonId)?.word ? 'mcq' : 'recall' })), res: {} };
@@ -393,7 +393,7 @@ export async function renderGrammar(root, app, id) {
         body = html`<span class="lp-q">“${item.meaning}”</span>
           ${mcqButtons(`warm:${c.id}`, words, words.indexOf(item.word), r.choice ?? null, lang)}`;
       } else {
-        body = html`<span class="lp-q" lang="${/[\u3040-\u30ff\u3400-\u9fff]/.test(c.front) ? lang : 'en'}">${c.front}</span>
+        body = html`<span class="lp-q" lang="${/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/.test(c.front) ? lang : 'en'}">${c.front}</span>
           ${r.revealed ? html`<div class="lp-answer" lang="${lang}">${ans.text}${ans.reading ? html` <span class="muted small">（${ans.reading}）</span>` : ''}
               <button type="button" class="icon-btn lp-play" data-speak="${ans.text}" aria-label="Hear it">${raw(SPEAKER)}</button></div>
               ${r.typed ? html`<p class="small muted">You typed: <span lang="${lang}">${r.typed}</span></p>` : ''}

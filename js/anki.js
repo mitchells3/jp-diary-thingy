@@ -303,7 +303,7 @@ async function ensureModelAndDeck(url, deck, opts) {
 /** The Japanese to read aloud for a card's answer side (or '' if there's nothing sensible to say). */
 export function audioTextFor(card) {
   if (card?.kind === 'listen' && String(card.audioText || '').trim().length <= 200 && String(card.audioText || '').trim()) return String(card.audioText).trim();
-  const hasJa = (s) => /[\u3040-\u30ff\u3400-\u9fff]/.test(s);
+  const hasJa = (s) => /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/.test(s);
   const clean = (s) => String(s || '').replace(/[【】]/g, '').replace(/[（(][^）)]*[）)]/g, '').replace(/\b[LH]{2,}\b|[A-Za-z].*$/g, '').replace(/＿+/g, '').trim().replace(/[\s=＝→\-–—:：,、]+$/, '');
   const first = String(card?.back || '').split(/\s[—–-]\s|\n|[：:]/)[0];
   let t = hasJa(first) ? clean(first) : '';
