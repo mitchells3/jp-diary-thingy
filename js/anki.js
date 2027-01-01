@@ -24,14 +24,14 @@ export const langCards = (app) => (typeof app?.langCards === 'function' ? app.la
 export const deckName = (app) => String(app?.settings?.ankiDeck || '').trim() || DEFAULT_DECK;
 
 // v8: one deck per language (+ optional extra decks by card type or source).
-export const DEFAULT_LANG_DECKS = { ja: DEFAULT_DECK, ko: 'personall' }; // ko: mitchell's own deck
-const OLD_KO_DECK = '말하기 일기 Hanashi Nikki · 한국어'; // the default before v44; saved copies of it count as “not set”
+export const DEFAULT_LANG_DECKS = { ja: DEFAULT_DECK, ko: 'personal' }; // ko: mitchell's own deck
+const OLD_KO_DECKS = ['말하기 일기 Hanashi Nikki · 한국어', 'personall']; // earlier defaults; saved copies count as “not set”
 export const cleanDeck = (v) => String(v || '').replace(/[\t\r\n"]/g, ' ').trim();
 /** The language's main deck. Japanese keeps the old single "Deck" setting so existing setups don't move. */
 export function langDeck(app, lang = 'ja') {
   const map = app?.settings?.ankiDecks || {};
   const set = cleanDeck(map[lang]);
-  if (set && !(lang === 'ko' && set === OLD_KO_DECK)) return set;
+  if (set && !(lang === 'ko' && OLD_KO_DECKS.includes(set))) return set;
   if (lang === 'ja') return deckName(app);
   return DEFAULT_LANG_DECKS[lang] || `${DEFAULT_DECK} · ${lang}`;
 }
@@ -292,7 +292,7 @@ export const MODEL_TEMPLATES = [{
 }];
 
 /**
- * The deck in Anki that a name means. Pure. Anki's own spelling wins (“Korean::Personall” for “personall”), so cards land
+ * The deck in Anki that a name means. Pure. Anki's own spelling wins (“Korean::Personal” for “personal”), so cards land
  * in the existing deck instead of a new one beside it. → full deck name, or null when Anki has no such deck.
  */
 export function findDeck(name, existing, lang = '') {
