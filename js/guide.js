@@ -220,6 +220,6 @@ export const SHORTCUTS = [
   ['Space or Enter', 'Review: show the answer'],
   ['1 2 3 4', 'Review: Again / Hard / Good / Easy'],
   ['Enter', 'Lessons, mixed review, dictation: check your answer'],
-  ['Space', 'Songs: tap along'],
+  ['Space', 'Songs: tap along · Stories: pause / resume'],
   ['Esc', 'Close help / search'],
 ];

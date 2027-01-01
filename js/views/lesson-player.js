@@ -9,6 +9,7 @@ import * as E from '../lessons-engine.js';
 import { review as srsReview, dueCards, listenText } from '../srs.js';
 import { speak, stopSpeaking, unlockTTS, isTTSAvailable, activeEngine, japaneseVoiceInfo } from '../tts.js';
 import { mountRepeat, stopAllRepeats, repeatErrorMessage } from '../repeat.js';
+import { createStoryPlayer } from '../story-player.js';
 import { MASTER_AFTER } from '../targets.js';
 import { icons } from './icons.js';
 import { lessonData, dropFromPlan, replaceWordInPlan, isDoneToday, topicLabel, lessonSettings } from './lessons.js';
@@ -484,13 +485,12 @@ export async function renderGrammar(root, app, id) {
   // the comprehension question answered from listening, then the text appears with the pattern highlighted.
   // Revealed once the question is answered (or, with no question, once it has played) — or on "Show text" —
   // or straight away (with a note) when no voice can play here.
-  let storyTok = 0;
-  let listenUi = {};   // { loading, playing, slow } — not saved
+  const story = createStoryPlayer({ normalRate: () => normalRate(), slowRate: () => slowRate(), onChange: () => { if (kit.alive && st.step === 3) paint(); } });
   const listenSt = () => st.listen || (st.listen = {});
   /** The personalised story, unless the learner already started on the built-in examples. */
   function storyGen() { return listenSt().src !== 'static' && st.gen?.story?.ja ? st.gen : null; }
   function currentComp() { const g = storyGen(); return g?.comprehension?.options?.length ? g.comprehension : E.staticComprehension(point); }
-  const storyText = (g) => (g ? g.story.ja : (point.examples || []).map((e) => e.ja).join('　'));
+  const storyText = (g) => (g ? [g.story.ja] : [(point.examples || []).map((e) => e.ja).join(lang === 'ko' ? ' ' : '　')]);
   const normalRate = () => Number(app.settings.ttsRate) || 0.95;
   const slowRate = () => { const n = normalRate(); return n > 0.85 ? 0.8 : Math.max(0.6, Math.round((n - 0.15) * 100) / 100); };
   function storyRevealed() {
@@ -511,32 +511,17 @@ export async function renderGrammar(root, app, id) {
     const L = listenSt();
     lockSource();
     const text = storyText(storyGen());
-    try { unlockTTS(); } catch { /* */ }
-    stopAllRepeats(); stopSpeaking();
-    const tok = ++storyTok;
+    stopAllRepeats();
     L.tapped = true;
-    listenUi = { loading: true, slow };
-    save(); paint();
-    let started = false;
-    const r = await speak(text, { rate: slow ? slowRate() : normalRate(),
-      onStart: () => { if (tok !== storyTok) return; started = true; listenUi = { playing: true, slow }; if (kit.alive && st.step === 3) paint(); } });
-    if (tok !== storyTok || !kit.alive) return; // replaced by another play / the learner moved on
-    listenUi = {};
-    if (r === true) L.played = true;
-    else if (!started && !L.played) L.failed = true;   // nothing could play
+    save();
+    const r = await story.play(text, { slow });
+    if (!r || !kit.alive) return; // replaced by another play / the learner moved on
+    if (r.ended) L.played = true;
+    else if (!r.started && !L.played) L.failed = true;   // nothing could play
     save();
     if (st.step === 3) paint();
   }
-  function storyControls(g) {
-    const L = listenSt();
-    const what = g ? 'story' : 'examples';
-    const status = listenUi.loading ? html`<span class="small muted" role="status"><span class="spin" aria-hidden="true"></span> Getting the voice…</span>`
-      : listenUi.playing ? html`<span class="small muted" role="status">Playing${listenUi.slow ? ' slowly' : ''}…</span>` : '';
-    return html`<div class="lp-listen-row">
-        <button type="button" class="btn btn-secondary btn-small" data-story-play aria-label="Play the ${what} again">${raw(PLAY)} Play again</button>
-        <button type="button" class="btn btn-ghost btn-small" data-story-slow aria-label="Play the ${what} slower">Slower</button>
-        ${status}</div>`;
-  }
+  const storyControls = (g) => story.controls(g ? 'story' : 'examples');
   function stepStory() {
     const L = listenSt();
     const g = storyGen();
@@ -552,7 +537,7 @@ export async function renderGrammar(root, app, id) {
         ${waiting ? html`<p class="small muted lp-listen-note"><span class="spin" aria-hidden="true"></span> Writing a short story about you…</p>`
           : L.tapped ? '' : html`<p class="small muted lp-listen-note">No text yet. Listen and catch what you can${comp ? ', then answer the question below' : ''}.</p>`}
         ${L.tapped ? storyControls(g)
-          : html`<button type="button" class="lp-bigplay" data-story-play aria-label="Play the ${what}" ${waiting ? 'disabled' : ''}>${raw(PLAY)}<span>Listen</span></button>`}
+          : html`<button type="button" class="lp-bigplay" data-story="play" aria-label="Play the ${what}" ${waiting ? 'disabled' : ''}>${raw(PLAY)}<span>Listen</span></button>`}
         <button type="button" class="lp-link" data-story-show>Show text</button>
       </section>`;
     } else if (g) {
@@ -816,7 +801,7 @@ export async function renderGrammar(root, app, id) {
 
   async function go(step) {
     stopSpeaking(); stopAllRepeats(); kit.cancelRec();
-    storyTok++; listenUi = {}; // a story still playing is stopped above; don't treat that as "couldn't play"
+    story.stop(); // a story still playing is stopped above; don't treat that as "couldn't play"
     if (step > st.step && step < 7) kit.sfx('step'); // step 7 plays 'complete' once it's saved
     st.step = Math.max(1, Math.min(7, step));
     if (st.step === 5) buildChecks();
@@ -866,10 +851,12 @@ export async function renderGrammar(root, app, id) {
         }
       }
       save(); paint();
-    } else if (b.matches('[data-story-play]')) {
-      playStory(false);
-    } else if (b.matches('[data-story-slow]')) {
-      playStory(true);
+    } else if (b.dataset.story === 'toggle') {
+      story.toggle();
+    } else if (b.dataset.story === 'back') {
+      story.back();
+    } else if (b.dataset.story) {
+      playStory(b.dataset.story === 'slow');
     } else if (b.matches('[data-story-show]')) {
       lockSource(); listenSt().shown = true; kit.sfx('flip'); save(); paint();
     } else if (b.dataset.wshow) {
@@ -908,8 +895,10 @@ export async function renderGrammar(root, app, id) {
   save();
   paint();
   if (st.step === 3) checkVoice();
+  const onKey = (ev) => { if (st.step === 3) story.onKey(ev); };
+  document.addEventListener('keydown', onKey);
   if (st.step === 7 && !st.lock) await safeLockIn();
-  return () => { kit.destroy(); };
+  return () => { document.removeEventListener('keydown', onKey); kit.destroy(); story.stop(); };
 }
 
 // ===============================================================================================================

@@ -6,10 +6,11 @@
 // opens offline. A finished read counts toward the streak (app.streaks) and marks its target words as seen (progress
 // lastSeenAt). All model text goes through html`` (escaped).
 import { html, raw, localDateStr, formatDateShort } from '../util.js';
-import { speak, unlockTTS, stopSpeaking } from '../tts.js';
+import { speak, unlockTTS, stopSpeaking, isTTSAvailable } from '../tts.js';
 import { createRepeatHost, stopAllRepeats } from '../repeat.js';
 import { currentLang, activeLang } from '../lang.js';
 import { inputModes } from './listen.js';
+import { createStoryPlayer } from '../story-player.js';
 import {
   READING_KINDS, READING_LENGTHS, KIND_INFO, LENGTH_INFO, sentencesOf, isWordToken, showFurigana, readingChars, rubyParts,
   DAILY_KINDS, QUESTION_TYPE_INFO, pasteProblem, buildPasteText, pageText, spliceSentenceTokens, pasteConfig,
@@ -368,6 +369,19 @@ async function renderReader(root, app, id) {
     saving: false,
   };
 
+  const rate = () => Number(app.settings.ttsRate) || 0.95;
+  const story = createStoryPlayer({ normalRate: rate, slowRate: () => (rate() > 0.85 ? 0.8 : Math.max(0.6, rate() - 0.15)),
+    onChange: () => { if (!alive) return; const el = root.querySelector('[data-storybar]'); if (el) el.innerHTML = String(storyBar()); } });
+  let heard = false;
+  const storyBar = () => story.controls('story', { replay: heard });
+  async function playStory(slow) {
+    stopAllRepeats(); host.haltAll();
+    const r = await story.play(T.paragraphs.map((ts) => ts.map((t) => t.text).join('')), { slow });
+    if (!r || !alive) return;
+    if (r.started) { heard = true; paint(); }
+    else app.toast('The voice couldn’t play here. Check the voice in Settings.', { kind: 'warn' });
+  }
+
   function tokenHtml(t, p, i) {
     if (!isWordToken(t)) return html`${t.text}`;
     const furi = showFurigana(t, st.furi, [...targetIds]);
@@ -443,6 +457,7 @@ async function renderReader(root, app, id) {
           ${T.titleEn ? html`<span class="small muted">${T.titleEn}</span>` : ''}</div>
         <div class="rd-furi" role="group" aria-label="Furigana"><span class="small muted">Furigana</span>
           ${FURI.map(([m, l]) => html`<button type="button" class="rd-seg-btn sm" data-furi="${m}" aria-pressed="${st.furi === m}">${l}</button>`)}</div>
+        ${isTTSAvailable() ? html`<div data-storybar>${storyBar()}</div>` : ''}
         <div class="rd-text${msg ? ' rd-chat' : ''}${T.kind === 'notice' ? ' rd-notice' : ''}" lang="ja">
           ${T.paragraphs.map((toks, p) => html`<div class="rd-para">
             <p class="rd-p">${toks.map((t, i) => tokenHtml(t, p, i))}</p>
@@ -506,6 +521,12 @@ async function renderReader(root, app, id) {
   root.addEventListener('click', (ev) => {
     const b = ev.target.closest('button, a');
     if (!b || !root.contains(b)) return;
+    if (b.dataset.story) {
+      if (b.dataset.story === 'toggle') story.toggle();
+      else if (b.dataset.story === 'back') story.back();
+      else playStory(b.dataset.story === 'slow');
+      return;
+    }
     if (b.dataset.furi) { st.furi = b.dataset.furi; app.setSetting('readFurigana', st.furi).catch(() => {}); paint(); return; }
     if (b.matches('.rd-w')) {
       const p = Number(b.dataset.p), i = Number(b.dataset.i);
@@ -538,11 +559,11 @@ async function renderReader(root, app, id) {
     if (b.matches('[data-finish]')) { finish(); return; }
     if (b.matches('[data-again]')) { st.phase = 'questions'; st.answers = []; paint(); }
   });
-  const onKey = (ev) => { if (ev.key === 'Escape' && st.sel) { st.sel = null; st.aloud = false; paint(); } };
+  const onKey = (ev) => { if (ev.key === 'Escape' && st.sel) { st.sel = null; st.aloud = false; paint(); } else story.onKey(ev); };
   if (typeof document !== 'undefined') document.addEventListener('keydown', onKey);
   paint();
   return () => {
-    alive = false; offs.forEach((f) => f()); stopAllRepeats(); host.destroy(); stopSpeaking();
+    alive = false; story.stop(); offs.forEach((f) => f()); stopAllRepeats(); host.destroy(); stopSpeaking();
     if (typeof document !== 'undefined') document.removeEventListener('keydown', onKey);
   };
 }

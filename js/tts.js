@@ -24,7 +24,7 @@ export function configureTTS(c) { Object.assign(cfg, c || {}); }
 
 let gem = null;               // lazily imported ./gemini-tts.js
 let audioCtx = null;
-let gemCurrent = null;        // { sources, resolve, abort }
+let gemCurrent = null;        // the Gemini line being played (see stopSources)
 const audioCache = new Map(); // key -> { buffer }
 const CACHE_MAX = 80;
 
@@ -220,46 +220,80 @@ export async function ttsCoolingDown() {
 function stopGemini() {
   if (!gemCurrent) return;
   const g = gemCurrent; gemCurrent = null;
+  clearTimeout(g.timer);
   try { g.abort?.abort(); } catch { /* */ }
-  for (const src of g.sources || []) { try { src.stop(); } catch { /* */ } }
+  stopSources(g);
   g.resolve?.(false);
 }
 
+// A Gemini line is a list of audio chunks (one when it is saved, several while streaming). Knowing where each chunk
+// sits on the line lets us pause, resume and go back: stop the sounds, then start again from a position.
+//   me: { chunks: [{ buf, at }], total, all: every chunk is in, segs: [{ src, from, to, pos }], nextAt, paused, pos }
+function stopSources(me) {
+  for (const s of me.segs) { try { s.src.stop(); } catch { /* */ } }
+  me.segs = [];
+}
+function playChunk(ctx, me, c, skip = 0) {
+  const now = ctx.currentTime;
+  if (me.nextAt < now + 0.03) me.nextAt = now + 0.06; // small cushion so chunks don't click
+  const src = ctx.createBufferSource();
+  src.buffer = c.buf;
+  src.connect(ctx.destination);
+  src.start(me.nextAt, skip);
+  const seg = { src, from: me.nextAt, to: me.nextAt + c.buf.duration - skip, pos: c.at + skip };
+  me.segs.push(seg);
+  me.nextAt = seg.to;
+}
+function addChunk(ctx, me, buf) {
+  const c = { buf, at: me.total };
+  me.chunks.push(c); me.total += buf.duration;
+  if (!me.paused) playChunk(ctx, me, c);
+}
+/** Seconds into the line. */
+function linePos(ctx, me) {
+  if (me.paused) return me.pos;
+  const now = ctx.currentTime;
+  const seg = me.segs.filter((s) => s.from <= now).pop();
+  return seg ? Math.min(seg.pos + now - seg.from, seg.pos + seg.to - seg.from) : me.segs[0]?.pos || 0;
+}
+function playFrom(ctx, me, pos) {
+  stopSources(me);
+  me.paused = false; me.nextAt = 0;
+  for (const c of me.chunks) if (c.at + c.buf.duration > pos) playChunk(ctx, me, c, Math.max(0, pos - c.at));
+  if (me.all) armEnd(ctx, me);
+}
+/** Finish the line when its last chunk has played (checks the audio clock: it stands still while the phone interrupts us). */
+function armEnd(ctx, me) {
+  clearTimeout(me.timer);
+  if (me.paused || gemCurrent !== me) return;
+  const left = me.nextAt - ctx.currentTime;
+  if (left <= 0) { gemCurrent = null; me.resolve?.(true); return; }
+  me.timer = setTimeout(() => armEnd(ctx, me), Math.max(30, left * 1000 + 20));
+}
+function untilEnd(ctx, me) {
+  me.all = true;
+  return new Promise((resolve) => { me.resolve = resolve; armEnd(ctx, me); });
+}
+
 function playBuffer(ctx, me, buffer, onStart) {
-  return new Promise((resolve) => {
-    me.resolve = resolve;
-    try {
-      const src = ctx.createBufferSource();
-      src.buffer = buffer;
-      src.connect(ctx.destination);
-      me.sources = [src];
-      src.onended = () => { if (gemCurrent === me) { gemCurrent = null; resolve(true); } };
-      src.start();
-      try { onStart?.(); } catch { /* */ }
-    } catch {
-      if (gemCurrent === me) gemCurrent = null;
-      resolve('fallback');
-    }
-  });
+  try { addChunk(ctx, me, buffer); } catch {
+    if (gemCurrent === me) gemCurrent = null;
+    return Promise.resolve('fallback');
+  }
+  const end = untilEnd(ctx, me);
+  try { onStart?.(); } catch { /* */ }
+  return end;
 }
 
 /** Stream: play chunks back-to-back as they arrive. Resolves true / false, or 'retry' if it failed before any audio. */
 async function playStream(ctx, me, key, text, { rate, style, onStart }) {
   gem = gem || await import('./gemini-tts.js');
   const ai = await cfg.loadAI();
-  const parts = []; let total = 0, rateHz = 24000, nextAt = 0, started = false, lastSrc = null;
-  me.sources = [];
+  const parts = []; let total = 0, rateHz = 24000, started = false;
   const onChunk = (samples, sr) => {
     if (gemCurrent !== me) return;
     rateHz = sr; parts.push(samples); total += samples.length;
-    const src = ctx.createBufferSource();
-    src.buffer = toBuffer(ctx, samples, sr);
-    src.connect(ctx.destination);
-    const now = ctx.currentTime;
-    if (nextAt < now + 0.03) nextAt = now + 0.06; // small cushion so chunks don't click
-    src.start(nextAt);
-    nextAt += src.buffer.duration;
-    me.sources.push(src); lastSrc = src;
+    addChunk(ctx, me, toBuffer(ctx, samples, sr));
     if (!started) { started = true; try { onStart?.(); } catch { /* */ } }
   };
   try {
@@ -275,12 +309,8 @@ async function playStream(ctx, me, key, text, { rate, style, onStart }) {
     remember(key, toBuffer(ctx, all, rateHz));
     diskPut(key, all, rateHz);
   }
-  if (!lastSrc) return 'retry';
-  return new Promise((resolve) => {
-    me.resolve = resolve;
-    const left = Math.max(0, nextAt - ctx.currentTime);
-    setTimeout(() => { if (gemCurrent === me) { gemCurrent = null; resolve(true); } }, left * 1000 + 30);
-  });
+  if (!me.chunks.length) return 'retry';
+  return untilEnd(ctx, me);
 }
 
 async function speakGemini(text, { rate = 0.95, style = '', onStart } = {}) {
@@ -288,7 +318,7 @@ async function speakGemini(text, { rate = 0.95, style = '', onStart } = {}) {
   if (!ctx) return 'fallback';
   try { ctx.resume?.(); } catch { /* */ } // inside the tap when called from one (iOS)
   const key = voiceKey(text, { rate, style });
-  const me = { sources: [], resolve: null, abort: new AbortController() };
+  const me = { chunks: [], total: 0, all: false, segs: [], nextAt: 0, paused: false, pos: 0, timer: 0, resolve: null, abort: new AbortController() };
   gemCurrent = me;
 
   // 1) Saved or prefetched audio: instant.
@@ -444,6 +474,39 @@ export function stopSpeaking() {
   try { if (s && (s.speaking || s.pending)) s.cancel(); } catch { /* ignore */ }
 }
 
+/** Pause what is being said; false when nothing has started yet. Gemini voice: exact spot. Device voice: the sentence. */
+export function pauseSpeaking() {
+  const g = gemCurrent;
+  if (g) {
+    if (g.paused || !g.chunks.length) return false;
+    g.pos = linePos(audioCtx, g); g.paused = true;
+    clearTimeout(g.timer); stopSources(g);
+    return true;
+  }
+  return !!current?.pause?.();
+}
+export function resumeSpeaking() {
+  const g = gemCurrent;
+  if (g) {
+    if (!g.paused) return false;
+    try { audioCtx.resume?.(); } catch { /* */ }
+    playFrom(audioCtx, g, g.pos);
+    return true;
+  }
+  return !!current?.resume?.();
+}
+/** Go back `sec` seconds (device voice: to the sentence before). Stays paused when paused. */
+export function skipBack(sec = 5) {
+  const g = gemCurrent;
+  if (g) {
+    if (!g.chunks.length) return false;
+    const pos = Math.max(0, linePos(audioCtx, g) - sec);
+    if (g.paused) g.pos = pos; else playFrom(audioCtx, g, pos);
+    return true;
+  }
+  return !!current?.back?.();
+}
+
 /** Split long text at sentence ends (Chrome cuts utterances off after ~15s). */
 export function chunkText(text, max = 120) {
   const parts = String(text || '').replace(/\s+/g, ' ').trim().match(/[^。！？!?]+[。！？!?」』）)]*|.+$/g) || [];
@@ -472,20 +535,30 @@ export function speak(text, opts = {}) {
   return deviceSpeak(text, opts);
 }
 
-function deviceSpeak(text, { rate = 0.95, onStart } = {}) {
+function deviceSpeak(text, { rate = 0.95, onStart, sentences = false } = {}) {
   if (!deviceAvailable()) return Promise.resolve(false);
   const ko = isKoreanText(text); // v8 Korean
-  const chunks = ko ? chunkKo(text) : chunkText(text);
+  const max = sentences ? 1 : 120; // one sentence at a time, so pause and back land on a sentence
+  const chunks = ko ? chunkKo(text, max) : chunkText(text, max);
   if (!chunks.length) return Promise.resolve(false);
   stopSpeaking();
   return new Promise((resolve) => {
     const me = { resolve, timer: 0 };
     current = me;
     const r = Math.max(0.5, Math.min(1.5, Number(rate) || 0.95));
-    let i = 0, started = false;
+    let i = 0, started = false, run = 0; // run: a pause / jump makes the sentence being said stale
+    const halt = () => { run++; clearTimeout(me.timer); try { synth().cancel(); } catch { /* */ } };
+    me.pause = () => { if (me.paused || !started) return false; me.paused = true; halt(); i = Math.max(0, i - 1); return true; };
+    me.resume = () => { if (!me.paused) return false; me.paused = false; next(); return true; };
+    me.back = () => {
+      if (!started) return false;
+      if (me.paused) { i = Math.max(0, i - 1); return true; }
+      halt(); i = Math.max(0, i - 2); next(); return true;
+    };
     const finish = (ok) => { if (current !== me) return; current = null; clearTimeout(me.timer); resolve(ok); };
     const next = () => {
-      if (current !== me) return;
+      if (current !== me || me.paused) return;
+      const mine = ++run;
       if (i >= chunks.length) { finish(true); return; }
       const t = chunks[i++];
       let u;
@@ -495,8 +568,8 @@ function deviceSpeak(text, { rate = 0.95, onStart } = {}) {
         if (ko ? cachedKoVoice : cachedVoice) u.voice = ko ? cachedKoVoice : cachedVoice;
         u.rate = r;
         u.onstart = () => { if (!started) { started = true; try { onStart?.(); } catch { /* */ } } };
-        u.onend = () => next();
-        u.onerror = (e) => { if (e?.error === 'interrupted' || e?.error === 'canceled') finish(false); else next(); };
+        u.onend = () => { if (mine === run) next(); };
+        u.onerror = (e) => { if (mine !== run) return; if (e?.error === 'interrupted' || e?.error === 'canceled') finish(false); else next(); };
         // Safety net: some engines never fire end (no voice installed, headless, iOS background).
         clearTimeout(me.timer);
         me.timer = setTimeout(() => { try { synth().cancel(); } catch { /* */ } finish(false); }, 4000 + (t.length * 400) / r);

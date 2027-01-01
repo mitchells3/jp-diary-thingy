@@ -255,6 +255,7 @@
 .lp-listen .lp-link { align-self: center; }
 .lp-listen-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
 .lp-card:not(.lp-listen) .lp-listen-row { justify-content: flex-start; }
+[data-storybar] .lp-listen-row { justify-content: flex-start; }
 .lp-listen-row .btn svg { width: 14px; height: 14px; vertical-align: -2px; margin-right: 2px; }
 .lp-answer-col { flex-direction: column; align-items: flex-start; gap: 2px; }
 @media (prefers-reduced-motion: reduce) { .lp-bigplay { transition: none; } }
