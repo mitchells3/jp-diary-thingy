@@ -208,7 +208,7 @@ export async function render(root, app, param) {
         <p class="hs-kform-badge"><span lang="ja">${KEIGO_FORMS[it.form].ja}</span> · ${KEIGO_FORMS[it.form].en}</p>
         <p class="hs-kplain" id="hs-kq" lang="ja">${it.plain}</p>
         <p class="small muted">${it.en}</p>
-        <form data-kform-answer class="hs-kanswer"><input class="input" lang="ja" data-kans value="${ks.answer}" placeholder="${KEIGO_FORMS[it.form].ja}で…" aria-label="Your answer in ${KEIGO_FORMS[it.form].en} Japanese" autocomplete="off" ${ks.result ? 'readonly' : ''}>
+        <form data-kform-answer class="hs-kanswer"><input class="input" lang="ja" data-say-into="" data-kans value="${ks.answer}" placeholder="${KEIGO_FORMS[it.form].ja}で…" aria-label="Your answer in ${KEIGO_FORMS[it.form].en} Japanese" autocomplete="off" ${ks.result ? 'readonly' : ''}>
           ${ks.result ? html`<button type="button" class="btn btn-primary" data-knext>Next</button>` : html`<button class="btn btn-primary" type="submit">Check</button><button type="button" class="btn btn-ghost btn-small" data-kreveal>Show answer</button>`}</form>
         ${ks.result ? html`<div class="hs-kres hs-k-${ks.result.verdict}" role="status">
           <p><b>${{ right: '✓ Right', close: '△ Close', wrong: '✗ Not quite', empty: '—', reveal: 'Answer' }[ks.result.verdict]}</b>${ks.result.note ? html` — ${ks.result.note}` : ''}</p>

@@ -12,6 +12,7 @@ import { checkReminder } from './reminders.js';
 import { reviewableCards, inAppDueCount, createResendQueue, resendCandidates, countChars, quietMinChars } from './daily.js';
 import { icons } from './views/icons.js';
 import { KO_LABELS } from './ko-ui.js';
+import { initSpeakAnswer } from './speak-answer.js';
 import * as a11y from './a11y.js'; // v8: focus/title/live region/lang tagging
 import * as todayView from './views/today.js';
 import * as practiceView from './views/practice.js';
@@ -1355,6 +1356,7 @@ function scheduleCueFix(ms = 6000) { clearTimeout(cueFixTimer); cueFixTimer = se
 async function boot() {
   bindActiveLang(() => currentLang(app)); // v8 Korean: ai.js / tts ask the study language
   renderShell();
+  try { initSpeakAnswer(app); } catch (e) { console.warn('say-your-answer init failed', e); }
   try { a11y.initA11y(app); } catch (e) { console.warn('a11y init failed', e); } // v8: skip link, live region, prefs, lang tags
   let ttsFallbackToldAt = 0;
   configureTTS({

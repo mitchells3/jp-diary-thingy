@@ -105,7 +105,7 @@ function makeKit(root, app, { repaint }) {
   };
 
   // ---------- answer box (say / type) ----------
-  kit.answerBox = (slot, { say = 'Tap to answer', type = 'or type it', placeholder = app.lang?.() === 'ko' ? '한국어로…' : '日本語で…', allowSay = true } = {}) => {
+  kit.answerBox = (slot, { say = 'Tap to answer', type = 'or type it', placeholder = app.lang?.() === 'ko' ? '한국어로…' : '日本語で…', allowSay = true, sayInto = '' } = {}) => {
     const u = kit.ui[slot] || (kit.ui[slot] = { typing: !allowSay, text: '' });
     const recHere = kit.rec.slot === slot && kit.rec.phase !== 'idle';
     const recording = recHere && kit.rec.phase === 'recording';
@@ -115,7 +115,7 @@ function makeKit(root, app, { repaint }) {
           ${recHere && kit.rec.phase === 'starting' ? 'disabled' : ''}>${raw(recording ? STOP : MIC)}<span>${recording ? 'Done' : recHere ? 'Starting mic…' : say}</span></button>
         <span class="ans-live" data-ans-live ${recording ? '' : 'hidden'}><span class="ans-meter" aria-hidden="true"><i data-ans-lvl></i></span><span class="ans-time" data-ans-time>0:00</span></span>` : ''}
       ${u.typing ? html`<form class="ans-form" data-ans-form="${slot}">
-          <textarea class="input ans-text" data-ans-text="${slot}" rows="2" lang="${app.lang?.() === 'ko' ? 'ko' : 'ja'}" placeholder="${placeholder}" aria-label="Type your answer">${u.text}</textarea>
+          <textarea class="input ans-text" data-ans-text="${slot}" rows="2" lang="${app.lang?.() === 'ko' ? 'ko' : 'ja'}" placeholder="${placeholder}" aria-label="Type your answer" ${allowSay ? '' : html`data-say-into="${sayInto}"`}>${u.text}</textarea>
           <button class="btn btn-secondary btn-small" type="submit">Check</button></form>`
         : html`<button type="button" class="ans-type" data-ans-type="${slot}">${type}</button>`}
       ${u.err ? html`<p class="ans-err small" role="alert">${u.err}</p>` : ''}
@@ -608,7 +608,7 @@ export async function renderGrammar(root, app, id) {
       body = html`${mcqButtons(`chk:${i}`, c.options, c.answer, a ? a.value : null, lang)}`;
     } else {
       body = a ? html`<div class="lp-answer" lang="${lang}">${a.value}</div>`
-        : html`${c.instruction ? html`<p class="small muted">${c.instruction}</p>` : ''}${kit.answerBox(`chk:${i}`, { allowSay: false, placeholder: 'Type your answer…' })}`;
+        : html`${c.instruction ? html`<p class="small muted">${c.instruction}</p>` : ''}${kit.answerBox(`chk:${i}`, { allowSay: false, sayInto: c.type === 'fill' ? c.prompt : '', placeholder: 'Type your answer…' })}`;
     }
     return html`<section class="card lp-card"><span class="lp-q" lang="${lang}">${c.promptEn ? html`<span class="lp-q-en" lang="en">${c.promptEn}</span>` : ''}${c.prompt}</span>
         ${body}

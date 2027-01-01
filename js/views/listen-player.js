@@ -290,7 +290,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
           <button type="button" class="btn btn-secondary btn-small" data-playline>${raw(PLAY)} Play line</button>
           <button type="button" class="btn btn-ghost btn-small${d.looping ? ' on' : ''}" data-loop aria-pressed="${d.looping ? 'true' : 'false'}">${raw(LOOP)} Loop${d.looping ? ' on' : ''}</button>
         </div>
-        ${!r ? html`<textarea class="input lsn-dict-input" data-dictinput lang="ja" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="聞こえたとおりに書いてください" aria-label="What you heard">${d.typed}</textarea>
+        ${!r ? html`<textarea class="input lsn-dict-input" data-dictinput data-say-into="" lang="ja" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="聞こえたとおりに書いてください" aria-label="What you heard">${d.typed}</textarea>
           ${d.error ? verdictLine('bad', d.error) : ''}
           <div class="btn-row"><button type="button" class="btn btn-primary" data-dictcheck ${d.busy ? 'disabled' : ''}>${d.busy ? 'Checking…' : 'Check'}</button></div>
           <button type="button" class="lp-link" data-dictgiveup>I can’t catch it — show me</button>` : ''}</section>
@@ -790,6 +790,8 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
     $('.lsn-player').hidden = true;
   }
   analyse();
+  const onSay = () => { if (st.dict?.looping) { st.dict.looping = false; } player?.stop(); };
+  document.addEventListener('say:start', onSay);
   const onKeyOrOnline = app.on('settings', ({ key } = {}) => { if (key === 'apiKey' && app.settings.apiKey && !player) { $('.lsn-player').hidden = false; mountPlayer(); } });
   offs.push(onKeyOrOnline);
   const onOnline2 = () => { if (!player && app.settings.apiKey) { $('.lsn-player').hidden = false; mountPlayer(); } };
@@ -802,6 +804,7 @@ export async function renderClip(root, app, videoId, windowStartRaw) {
     offs.forEach((f) => f());
     window.removeEventListener('online', onOnline);
     window.removeEventListener('online', onOnline2);
+    document.removeEventListener('say:start', onSay);
     stopAllRepeats();
     host.destroy();
     player?.destroy();

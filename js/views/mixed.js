@@ -101,7 +101,7 @@ export async function render(root, app) {
     } else {
       body = html`${c.instruction ? html`<p class="small muted">${c.instruction}</p>` : ''}
         <div class="ans"><form class="ans-form" data-mx-form>
-          <textarea class="input ans-text" data-mx-text rows="2" lang="ja" placeholder="Type your answer…" aria-label="Type your answer">${draft}</textarea>
+          <textarea class="input ans-text" data-mx-text data-say-into="${c.type === 'fill' ? c.prompt : ''}" rows="2" lang="ja" placeholder="Type your answer…" aria-label="Type your answer">${draft}</textarea>
           <button class="btn btn-secondary btn-small" type="submit">Check</button></form>
           ${err ? html`<p class="ans-err small" role="alert">${err}</p>` : ''}</div>`;
     }

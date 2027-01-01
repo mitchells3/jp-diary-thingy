@@ -285,3 +285,8 @@
 .nat-cols p { margin: 4px 0; }
 .nat-front { font-size: .9em; color: var(--muted, #6e665b); }
 @media (max-width: 420px) { .nat-cols { grid-template-columns: 1fr; } }
+
+/* "Say your answer" under answer boxes (js/speak-answer.js) */
+.sa { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.sa .sa-mic { width: 100%; min-height: 46px; font-size: 0.95rem; }
+.sa .sa-heard { margin: 0; text-align: center; }
