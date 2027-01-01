@@ -13,7 +13,7 @@ import { inputModes } from './listen.js';
 import { createStoryPlayer } from '../story-player.js';
 import {
   READING_KINDS, READING_LENGTHS, KIND_INFO, LENGTH_INFO, sentencesOf, isWordToken, showFurigana, readingChars, rubyParts,
-  DAILY_KINDS, QUESTION_TYPE_INFO, pasteProblem, buildPasteText, pageText, spliceSentenceTokens, pasteConfig,
+  DAILY_KINDS, QUESTION_TYPE_INFO, pasteProblem, buildPasteText, pageText, spliceSentenceTokens, pasteConfig, splitSpaces,
 } from '../reading-ai.js';
 import { levelProfile, levelRank } from '../level.js';
 
@@ -351,7 +351,8 @@ async function renderReader(root, app, id) {
     return undefined;
   }
   if (rec.kind === 'paste') { host.destroy(); return renderPaste(root, app, rec); }
-  const T = rec.text;
+  // Korean reads saved before v41 can have spaces stuck to the words, which would vanish on screen.
+  const T = rec.lang === 'ko' ? { ...rec.text, paragraphs: rec.text.paragraphs.map(splitSpaces) } : rec.text;
   let content = null;
   app.loadContent().then((c) => { content = c; if (alive && st.sel) paint(); }).catch(() => {});
   const bankWord = (tok) => {
@@ -455,8 +456,8 @@ async function renderReader(root, app, id) {
       <section class="card rd-reader" aria-labelledby="rd-title">
         <div class="rd-titlebar"><h2 id="rd-title" class="rd-title" lang="ja">${T.title}</h2>
           ${T.titleEn ? html`<span class="small muted">${T.titleEn}</span>` : ''}</div>
-        <div class="rd-furi" role="group" aria-label="Furigana"><span class="small muted">Furigana</span>
-          ${FURI.map(([m, l]) => html`<button type="button" class="rd-seg-btn sm" data-furi="${m}" aria-pressed="${st.furi === m}">${l}</button>`)}</div>
+        ${activeLang() === 'ko' ? '' : html`<div class="rd-furi" role="group" aria-label="Furigana"><span class="small muted">Furigana</span>
+          ${FURI.map(([m, l]) => html`<button type="button" class="rd-seg-btn sm" data-furi="${m}" aria-pressed="${st.furi === m}">${l}</button>`)}</div>`}
         ${isTTSAvailable() ? html`<div data-storybar>${storyBar()}</div>` : ''}
         <div class="rd-text${msg ? ' rd-chat' : ''}${T.kind === 'notice' ? ' rd-notice' : ''}" lang="ja">
           ${T.paragraphs.map((toks, p) => html`<div class="rd-para">
@@ -724,8 +725,8 @@ async function renderPaste(root, app, recIn) {
       <section class="card rd-reader" aria-labelledby="rd-title">
         <div class="rd-titlebar"><h2 id="rd-title" class="rd-title" lang="ja">${T().title}</h2>
           <span class="small muted">${readingChars(T())} characters · saved on this device only${n > 1 ? ` · page ${st.page + 1} of ${n}` : ''}</span></div>
-        <div class="rd-furi" role="group" aria-label="Furigana"><span class="small muted">Furigana</span>
-          ${FURI.map(([m, l]) => html`<button type="button" class="rd-seg-btn sm" data-furi="${m}" aria-pressed="${st.furi === m}">${l}</button>`)}</div>
+        ${activeLang() === 'ko' ? '' : html`<div class="rd-furi" role="group" aria-label="Furigana"><span class="small muted">Furigana</span>
+          ${FURI.map(([m, l]) => html`<button type="button" class="rd-seg-btn sm" data-furi="${m}" aria-pressed="${st.furi === m}">${l}</button>`)}</div>`}
         <div class="rd-text" lang="ja">${Array.from({ length: b - a }, (_, j) => paraHtml(a + j))}</div>
         <p class="small muted rd-hint">Tap a word to look it up (Gemini explains its sentence once — then it works offline). Tap … after a sentence for its translation and grammar.</p>
         ${n > 1 ? html`<div class="rd-pager"><button type="button" class="btn btn-ghost btn-small" data-pg="-1" ${st.page === 0 ? 'disabled' : ''}>‹ Previous</button>

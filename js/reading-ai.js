@@ -214,7 +214,7 @@ export function normaliseQuestion(q) {
 }
 
 /** Korean tokens: a space stuck to a word becomes its own token, so taps and word matches see the bare word. */
-function splitSpaces(toks) {
+export function splitSpaces(toks) {
   return toks.flatMap((t) => {
     const m = t.text.match(/^(\s*)(\S[\s\S]*\S|\S)(\s*)$/);
     if (!m || (!m[1] && !m[3])) return [t];
